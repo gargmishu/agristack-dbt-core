@@ -31,6 +31,7 @@ from src.services.ai.ai_mock_fixtures import (
     STATUS_CHECK_KEYWORDS,
     SUBSIDY_CLAIM_KEYWORDS,
 )
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.http_transport import (
     ServiceHttpTransport,
     ServiceTransportConfig,
@@ -48,6 +49,7 @@ __all__ = [
 
 _DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = 2.0
 _ENTITY_EXTRACT_PATH: Final[str] = "/v1/extract"
+_PM_KISAN_FIXTURE_KEYWORD: Final[str] = "pm kisan"
 
 
 class SlmExtractor(Protocol):
@@ -162,7 +164,7 @@ class MockSlmExtractor:
     async def extract_entities(
         self, session_id: str, unprocessed_content: str, language_locale: str
     ) -> ExtractedEntityPayload | None:
-        """Simulates intent classification and entity parsing with deterministic mock rules."""
+        """Parses real vernacular entities dynamically with deterministic mock fallbacks."""
         if not unprocessed_content.strip() or "error" in unprocessed_content.lower():
             return None
 
@@ -173,21 +175,74 @@ class MockSlmExtractor:
                 "SLM detected adversarial injection keywords for session=%s",
                 session_id,
             )
+            return ExtractedEntityPayload(
+                application_intent=MOCK_SLM_RULES["default_fallback"].intent,
+                ai_confidence_score=0.0,
+                domain_entities={},
+                is_adversarial_attempt=True,
+                is_structured_menu_bypass=False,
+            )
+
+        return self._resolve_non_adversarial_payload(unprocessed_content, content_lower)
+
+    # -------------------------------------------------------------------------
+    # Private Helpers (Strictly at Bottom)
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_non_adversarial_payload(
+        unprocessed_content: str,
+        content_lower: str,
+    ) -> ExtractedEntityPayload:
+        """Resolves dynamic vernacular entities or deterministic mock fixture rules."""
+        if any(keyword in content_lower for keyword in MISSING_ENTITY_KEYWORDS):
+            missing_rule = MOCK_SLM_RULES["missing_entity"]
+            return ExtractedEntityPayload(
+                application_intent=missing_rule.intent,
+                ai_confidence_score=missing_rule.confidence_score,
+                domain_entities=missing_rule.entities,
+                is_adversarial_attempt=False,
+                is_structured_menu_bypass=False,
+            )
+
+        parsed_payload = VernacularEntityParser.parse_citizen_text(unprocessed_content)
+
+        if _PM_KISAN_FIXTURE_KEYWORD in content_lower:
+            subsidy_rule = MOCK_SLM_RULES["subsidy_claim"]
+            merged_entities = dict(subsidy_rule.entities)
+            if parsed_payload is not None:
+                merged_entities.update(parsed_payload.domain_entities)
+            return ExtractedEntityPayload(
+                application_intent=subsidy_rule.intent,
+                ai_confidence_score=subsidy_rule.confidence_score,
+                domain_entities=merged_entities,
+                is_adversarial_attempt=False,
+                is_structured_menu_bypass=False,
+            )
+
+        if parsed_payload is not None:
+            is_status_only = any(
+                keyword in content_lower for keyword in STATUS_CHECK_KEYWORDS
+            ) and not any(keyword in content_lower for keyword in SUBSIDY_CLAIM_KEYWORDS)
+            if is_status_only:
+                status_rule = MOCK_SLM_RULES["status_check"]
+                return parsed_payload.model_copy(
+                    update={"ai_confidence_score": status_rule.confidence_score}
+                )
+            return parsed_payload
 
         if any(keyword in content_lower for keyword in SUBSIDY_CLAIM_KEYWORDS):
             rule = MOCK_SLM_RULES["subsidy_claim"]
         elif any(keyword in content_lower for keyword in STATUS_CHECK_KEYWORDS):
             rule = MOCK_SLM_RULES["status_check"]
-        elif any(keyword in content_lower for keyword in MISSING_ENTITY_KEYWORDS):
-            rule = MOCK_SLM_RULES["missing_entity"]
         else:
             rule = MOCK_SLM_RULES["default_fallback"]
 
         return ExtractedEntityPayload(
             application_intent=rule.intent,
-            ai_confidence_score=0.0 if is_adversarial else rule.confidence_score,
-            domain_entities={} if is_adversarial else rule.entities,
-            is_adversarial_attempt=is_adversarial,
+            ai_confidence_score=rule.confidence_score,
+            domain_entities=rule.entities,
+            is_adversarial_attempt=False,
             is_structured_menu_bypass=False,
         )
 

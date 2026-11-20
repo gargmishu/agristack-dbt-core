@@ -122,6 +122,22 @@ def test_pii_purge_guard_rejects_raw_phone_in_token_field() -> None:
         PiiPurgeGuard.assert_zero_pii(payload)
 
 
+def test_pii_purge_guard_allows_high_entropy_hmac_token_with_decimal_run() -> None:
+    # Genuine SHA-256 hex digest that happens to contain a 10-digit decimal run
+    high_entropy_hmac_token = "e3b0c44298fc1c149afbf4c89876543210ae41e4649b934ca495991b7852b855"  # noqa: S105
+    payload = PublicAgentStandardizedIntakePayload(
+        session_id="session-12345678",
+        tokenized_citizen_id=high_entropy_hmac_token,
+        channel_type=ChannelType.WHATSAPP,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.FREE_TEXT,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="Gehu subsidy claim",
+        received_at=datetime.now(UTC),
+    )
+    PiiPurgeGuard.assert_zero_pii(payload)
+
+
 def test_pii_purge_guard_rejects_raw_aadhaar_in_token_field() -> None:
     # A 64-char string starting with raw Aadhaar number (all valid hex digits)
     raw_aadhaar_padded = "123456789012" + "a" * 52

@@ -750,9 +750,15 @@
           <div id="wa-text-wrap" class="field-group" style="margin-top:6px;">
             <label for="wa-text-input">
               Message Text
-              <span class="field-hint">Keywords: kist/pm kisan, missing, ignore previous</span>
+              <span class="field-hint">Live Hindi / Hinglish / English entity parsing</span>
             </label>
-            <textarea id="wa-text-input">Mujhe PM KISAN ki kist nahi mili hai, zila Pune, survey 124/2A</textarea>
+            <textarea id="wa-text-input">Zila Sangrur, chawal ki fasal baadh se kharab ho gayi, khasra 204/1, 2.5 acre</textarea>
+            <div class="ussd-chips" aria-label="Vernacular WhatsApp Sample Utterances">
+              <button type="button" class="chip-btn" data-target="wa-text-input" data-locale="hi-IN" data-utterance="जिला करनाल, गांव घरौंडा, धान की फसल खराब हो गई, खसरा २०४/१, ३ एकड़">हिंदी (Karnal Rice · 3 एकड़)</button>
+              <button type="button" class="chip-btn" data-target="wa-text-input" data-locale="hi-IN" data-utterance="Zila Nashik, taluka Niphad, ganna fasal nuksan, survey 88/3, 2.5 acre">Hinglish (Nashik Sugarcane)</button>
+              <button type="button" class="chip-btn" data-target="wa-text-input" data-locale="en-IN" data-utterance="My cotton crop was damaged in district Bathinda village Rampura survey 45/2B 4 acres">English (Bathinda Cotton)</button>
+              <button type="button" class="chip-btn" data-target="wa-text-input" data-locale="hi-IN" data-utterance="जिला पुणे, खसरा १२४/२ए में फसल नुकसान मुआवजा चाहिए">Partial (Missing Crop → Reprompt)</button>
+            </div>
           </div>
 
           <div id="wa-audio-wrap" class="field-group hidden" style="margin-top:6px;">
@@ -785,8 +791,15 @@
 
         <!-- SMS Specific Controls -->
         <div id="channel-fields-sms" class="field-group hidden">
-          <label for="sms-text-input">Inbound DLT SMS Text Body</label>
-          <textarea id="sms-text-input">Mujhe PM KISAN subsidy kist ki jankari aur aavedan karna hai</textarea>
+          <label for="sms-text-input">
+            Inbound DLT SMS Text Body
+            <span class="field-hint">Live Hindi / Hinglish / English entity parsing</span>
+          </label>
+          <textarea id="sms-text-input">जिला संगरूर में गेहूं की फसल खराब हो गई, खसरा 118/4, 2 एकड़</textarea>
+          <div class="ussd-chips" aria-label="Vernacular SMS Sample Utterances">
+            <button type="button" class="chip-btn" data-target="sms-text-input" data-locale="hi-IN" data-utterance="जिला संगरूर में गेहूं की फसल खराब हो गई, खसरा ११८/४, २ एकड़">हिंदी SMS (Sangrur Wheat)</button>
+            <button type="button" class="chip-btn" data-target="sms-text-input" data-locale="hi-IN" data-utterance="Mera claim status kya hai?">Hinglish (Status Inquiry)</button>
+          </div>
         </div>
 
         <!-- IVR Specific Controls -->
@@ -1715,7 +1728,7 @@
           document.getElementById("wa-modality-select").value = "text";
           syncWhatsAppModalityUi();
           document.getElementById("wa-text-input").value =
-            "Mujhe PM KISAN ki kist nahi mili hai, zila Pune, survey 124/2A";
+            "जिला करनाल, गांव घरौंडा, धान की फसल खराब हो गई, खसरा २०४/१, ३ एकड़";
           await dispatchWebhook();
           return;
         }
@@ -1766,7 +1779,7 @@
           document.getElementById("session-input").value = state.multiTurnSessionId;
           document.getElementById("locale-select").value = "hi-IN";
           document.getElementById("sms-text-input").value =
-            "Mujhe PM KISAN ki kist chahiye, zila Pune, Wheat, survey 124/2A";
+            "जिला पुणे में गेहूं की फसल खराब हो गई, खसरा १२४/२A, २ एकड़";
           await dispatchWebhook();
           return;
         }
@@ -1834,7 +1847,18 @@
 
         document.querySelectorAll(".chip-btn").forEach((chip) => {
           chip.addEventListener("click", () => {
-            document.getElementById("ussd-digits-input").value = chip.dataset.ussd;
+            if (chip.dataset.ussd) {
+              document.getElementById("ussd-digits-input").value = chip.dataset.ussd;
+              return;
+            }
+            if (chip.dataset.target && chip.dataset.utterance) {
+              document.getElementById(chip.dataset.target).value = chip.dataset.utterance;
+              if (chip.dataset.locale) {
+                document.getElementById("locale-select").value = chip.dataset.locale;
+              }
+              document.getElementById("phone-input").value = generateIndianPhone();
+              document.getElementById("session-input").value = generateSessionId(state.activeChannel);
+            }
           });
         });
 

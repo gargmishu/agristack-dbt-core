@@ -95,6 +95,34 @@ async def test_mock_slm_extractor_fallback_rule() -> None:
 
 
 @pytest.mark.asyncio
+async def test_mock_slm_extractor_parses_dynamic_hindi_and_hinglish_entities() -> None:
+    extractor = MockSlmExtractor()
+    hindi_result = await extractor.extract_entities(
+        "sess_hindi_01",
+        "जिला करनाल, गांव घरौंडा, धान की फसल खराब हो गई, खसरा २०४/१, ३ एकड़",
+        "hi-IN",
+    )
+    assert hindi_result is not None
+    assert hindi_result.application_intent == ApplicationIntent.APPLY_SUBSIDY
+    assert hindi_result.domain_entities == {
+        DomainEntityKey.CROP_NAME: "Rice",
+        DomainEntityKey.DISTRICT: "Karnal",
+        DomainEntityKey.VILLAGE: "घरौंडा",
+        DomainEntityKey.SURVEY_NUMBER: "204/1",
+        DomainEntityKey.LAND_SIZE_ACRES: 3.0,
+    }
+
+    partial_result = await extractor.extract_entities(
+        "sess_partial_01",
+        "Zila Nashik mein fasal nuksan muawza chahiye",
+        "hi-IN",
+    )
+    assert partial_result is not None
+    assert partial_result.domain_entities == {DomainEntityKey.DISTRICT: "Nashik"}
+    assert DomainEntityKey.CROP_NAME not in partial_result.domain_entities
+
+
+@pytest.mark.asyncio
 async def test_live_slm_extractor_endpoint_success() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers.get("Authorization") == "Bearer slm_secret_token"

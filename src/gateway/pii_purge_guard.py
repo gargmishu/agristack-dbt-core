@@ -19,7 +19,10 @@ logger = logging.getLogger(__name__)
 __all__ = ["PiiPurgeGuard"]
 
 _SHA256_HEX_TOKEN_LENGTH: Final[int] = 64
+_MIN_CRYPTO_DISTINCT_HEX_CHARS: Final[int] = 10
 _REDACTION_MARKER: Final[str] = "[REDACTED]"
+_HEX_TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-fA-F0-9]{64}$")
+_REPEATED_PADDING_PATTERN: Final[re.Pattern[str]] = re.compile(r"([a-fA-F0-9])\1{7,}")
 
 # E.164 international phone numbers embedded in free text or discrete fields
 _E164_PHONE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\+[1-9]\d{1,14}")
@@ -96,12 +99,16 @@ class PiiPurgeGuard:
                 f"SHA-256 HMAC token, got length {len(payload.tokenized_citizen_id)}"
             )
 
-        # Ensure citizen token is not a cleartext phone number or Aadhaar UID
-        if cls._contains_cleartext_phone(payload.tokenized_citizen_id):
-            raise ValueError("Cleartext phone number detected in tokenized_citizen_id field")
+        # Ensure citizen token is not a padded cleartext phone number or Aadhaar UID.
+        # Genuine high-entropy SHA-256 hex digests have ~18% random chance of containing a
+        # 10-digit decimal substring, whereas padded raw identifiers exhibit repeated padding
+        # runs or low hex character diversity.
+        if cls._is_low_entropy_padded_token(payload.tokenized_citizen_id):
+            if cls._contains_cleartext_phone(payload.tokenized_citizen_id):
+                raise ValueError("Cleartext phone number detected in tokenized_citizen_id field")
 
-        if cls._contains_cleartext_aadhaar(payload.tokenized_citizen_id):
-            raise ValueError("Cleartext Aadhaar number detected in tokenized_citizen_id field")
+            if cls._contains_cleartext_aadhaar(payload.tokenized_citizen_id):
+                raise ValueError("Cleartext Aadhaar number detected in tokenized_citizen_id field")
 
         # Scan unprocessed_input_content for cleartext phone or Aadhaar leak (for text payloads)
         if payload.payload_type.is_text:
@@ -119,6 +126,15 @@ class PiiPurgeGuard:
     # -------------------------------------------------------------------------
     # Private Sanitization & Detection Helpers
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _is_low_entropy_padded_token(token: str) -> bool:
+        """Detects non-hex tokens or low-entropy padded strings masquerading as 64-char digests."""
+        if not _HEX_TOKEN_PATTERN.fullmatch(token):
+            return True
+        if _REPEATED_PADDING_PATTERN.search(token) is not None:
+            return True
+        return len(set(token.lower())) < _MIN_CRYPTO_DISTINCT_HEX_CHARS
 
     @classmethod
     def _contains_cleartext_phone(cls, text: str) -> bool:
