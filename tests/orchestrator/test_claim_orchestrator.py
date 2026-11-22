@@ -19,6 +19,7 @@ from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator.case_management_service import CaseManagementService
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
+from src.services.persistence import LedgerPersistenceService
 
 MOCK_CITIZEN_TOKEN: Final[str] = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"  # noqa: S105
 
@@ -248,3 +249,105 @@ async def test_claim_orchestrator_exhausted_attempts_escalates_with_missing_enti
     staged_ticket = case_service.get_staged_case(result.caseworker_ticket_id)
     assert staged_ticket is not None
     assert staged_ticket.escalation_reason == EscalationReasonCode.MISSING_MANDATORY_ENTITIES
+
+
+@pytest.mark.asyncio
+async def test_claim_orchestrator_merges_prior_session_entities_across_turns() -> None:
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        turn_1_intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-multiturn-carry-01",
+            tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+            channel_type=ChannelType.WHATSAPP,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.HINDI,
+            unprocessed_input_content="जिला पुणे में फसल नुकसान मुआवजा चाहिए",
+            received_at=datetime.now(UTC),
+        )
+        turn_1_result = await orchestrator.execute_orchestration_cycle(
+            intake=turn_1_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={DomainEntityKey.DISTRICT: "Pune"},
+            ),
+            attempt_count=1,
+        )
+        assert turn_1_result.requires_reprompt is True
+
+        turn_2_intake = turn_1_intake.model_copy(
+            update={"unprocessed_input_content": "गेहूं", "received_at": datetime.now(UTC)}
+        )
+        turn_2_result = await orchestrator.execute_orchestration_cycle(
+            intake=turn_2_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={DomainEntityKey.CROP_NAME: "Wheat"},
+            ),
+            attempt_count=2,
+        )
+        assert turn_2_result.requires_reprompt is False
+        assert turn_2_result.extracted_entities.domain_entities == {
+            DomainEntityKey.DISTRICT: "Pune",
+            DomainEntityKey.CROP_NAME: "Wheat",
+        }
+        assert turn_2_result.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_orchestrator_resolves_live_status_check_from_ledger() -> None:
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        claim_intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-status-claim-01",
+            tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+            channel_type=ChannelType.SMS,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.HINDI,
+            unprocessed_input_content="जिला करनाल धान की फसल खराब",
+            received_at=datetime.now(UTC),
+        )
+        approved_turn = await orchestrator.execute_orchestration_cycle(
+            intake=claim_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.94,
+                domain_entities={
+                    DomainEntityKey.DISTRICT: "Karnal",
+                    DomainEntityKey.CROP_NAME: "Rice",
+                },
+            ),
+        )
+        approved_txn_id = approved_turn.governance_outcome.disbursement_txn_id
+        assert approved_txn_id is not None
+
+        status_intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-status-inquiry-02",
+            tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+            channel_type=ChannelType.SMS,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.HINDI,
+            unprocessed_input_content="Mera claim status kya hai?",
+            received_at=datetime.now(UTC),
+        )
+        status_result = await orchestrator.execute_orchestration_cycle(
+            intake=status_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.CHECK_STATUS,
+                ai_confidence_score=0.96,
+                domain_entities={},
+            ),
+        )
+        assert status_result.requires_reprompt is False
+        assert status_result.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
+        assert status_result.governance_outcome.disbursement_txn_id == approved_txn_id
+    finally:
+        persistence_service.dispose()

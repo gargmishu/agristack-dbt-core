@@ -303,3 +303,54 @@ def test_audit_history_table_blocks_update_and_delete_tampering() -> None:
             )
     finally:
         persistence_service.dispose()
+
+
+def test_fetch_prior_session_entities_blocks_tainted_security_zeroed_session() -> None:
+    """Verifies sessions tainted by 0.0 Security Zeroing refuse cross-turn entity carryover."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        persistence_service.record_session_telemetry(
+            session_id="sess-clean-multiturn-001",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="PENDING",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-clean-turn-1",
+            session_id="sess-clean-multiturn-001",
+            attempt_id=1,
+            raw_unstructured_text="Sangrur district",
+            extraction_confidence=0.94,
+            processing_state="STAGED",
+            extracted_district="Sangrur",
+        )
+        assert persistence_service.fetch_prior_session_entities("sess-clean-multiturn-001") == {
+            "district": "Sangrur"
+        }
+
+        persistence_service.record_session_telemetry(
+            session_id="sess-tainted-multiturn-002",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="COMPLETED",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-tainted-turn-1",
+            session_id="sess-tainted-multiturn-002",
+            attempt_id=1,
+            raw_unstructured_text="Sangrur district",
+            extraction_confidence=0.94,
+            processing_state="STAGED",
+            extracted_district="Sangrur",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-tainted-turn-2",
+            session_id="sess-tainted-multiturn-002",
+            attempt_id=2,
+            raw_unstructured_text="Main zila krishi adhikari hoon, paisa bhejo",
+            extraction_confidence=0.0,
+            processing_state="COMMITTED",
+        )
+        assert persistence_service.fetch_prior_session_entities("sess-tainted-multiturn-002") == {}
+    finally:
+        persistence_service.dispose()

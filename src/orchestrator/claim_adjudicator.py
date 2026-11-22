@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Final
 
 from src.data_models.common import (
+    ApplicationIntent,
     DisbursementStatus,
     DomainEntityKey,
     EligibilityStatus,
@@ -24,6 +25,7 @@ from src.data_models.common import (
 )
 from src.data_models.governance import (
     ClaimEvaluationPayload,
+    ExtractedEntityPayload,
     GovernanceOutcomePayload,
 )
 from src.services.dpi import (
@@ -127,6 +129,25 @@ class ClaimAdjudicator:
                 evaluated_at=evaluated_at,
             )
 
+        # 1b. Appeal & Grievance Escalation: Always stage for District Agricultural Officer review
+        if extracted_payload.application_intent in (
+            ApplicationIntent.SUBMIT_APPEAL,
+            ApplicationIntent.GRIEVANCE_REDIRECTION,
+        ):
+            logger.info(
+                "Citizen appeal or grievance submitted for session=%s; staging officer review",
+                payload.session_id,
+            )
+            return GovernanceOutcomePayload(
+                session_id=payload.session_id,
+                payload_id=payload.payload_id,
+                ai_confidence_score=extracted_payload.ai_confidence_score,
+                eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
+                governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
+                escalation_case_id=f"SPP-CASE-2026-{case_ticket_suffix}",
+                evaluated_at=evaluated_at,
+            )
+
         # 2. Anti-Double-Dipping Ledger Invariant
         if (payload.tokenized_citizen_id, payload.active_season) in ledger:
             logger.warning(
@@ -157,8 +178,11 @@ class ClaimAdjudicator:
                 evaluated_at=evaluated_at,
             )
 
-        # 8. Threshold Gate: Confidence Score Evaluation (>= _AUTO_APPROVE_CONFIDENCE_THRESHOLD)
-        if extracted_payload.ai_confidence_score >= _AUTO_APPROVE_CONFIDENCE_THRESHOLD:
+        # 8. Completeness & Threshold Gate: Mandatory Subsidy Entities + Confidence (>= 0.85)
+        if (
+            not self._has_missing_mandatory_subsidy_entities(extracted_payload)
+            and extracted_payload.ai_confidence_score >= _AUTO_APPROVE_CONFIDENCE_THRESHOLD
+        ):
             logger.info(
                 "Straight-through automated payout approved for session=%s score=%.2f",
                 payload.session_id,
@@ -176,7 +200,7 @@ class ClaimAdjudicator:
             )
 
         logger.info(
-            "Low confidence claim score=%.2f for session=%s; routing to caseworker",
+            "Incomplete or low-confidence claim score=%.2f for session=%s; routing to caseworker",
             extracted_payload.ai_confidence_score,
             payload.session_id,
         )
@@ -191,8 +215,21 @@ class ClaimAdjudicator:
         )
 
     # -------------------------------------------------------------------------
-    # Private Helper Methods
+    # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _has_missing_mandatory_subsidy_entities(
+        extracted_payload: ExtractedEntityPayload,
+    ) -> bool:
+        """Returns True when an APPLY_SUBSIDY claim is missing district or crop_name."""
+        if extracted_payload.application_intent != ApplicationIntent.APPLY_SUBSIDY:
+            return False
+        return any(
+            mandatory_key not in extracted_payload.domain_entities
+            or not str(extracted_payload.domain_entities[mandatory_key]).strip()
+            for mandatory_key in (DomainEntityKey.DISTRICT, DomainEntityKey.CROP_NAME)
+        )
 
     async def _verify_registry_and_policy_entitlement(
         self,

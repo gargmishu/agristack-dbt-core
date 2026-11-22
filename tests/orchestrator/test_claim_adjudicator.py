@@ -234,3 +234,26 @@ async def test_claim_adjudicator_evaluate_claim_beneficiary_registry_exclusion()
     outcome = await adjudicator.evaluate_claim(context)
     assert outcome.governance_action == GovernanceAction.AUTO_REJECT
     assert outcome.rejection_reason == RejectionReasonCode.POLICY_EXCLUSION
+
+
+@pytest.mark.asyncio
+async def test_claim_adjudicator_escalates_high_confidence_claim_missing_mandatory_entity() -> None:
+    adjudicator = ClaimAdjudicator()
+    extracted = ExtractedEntityPayload(
+        application_intent=ApplicationIntent.APPLY_SUBSIDY,
+        ai_confidence_score=0.92,
+        domain_entities={
+            DomainEntityKey.CROP_NAME: "Rice",
+        },
+    )
+    context = ClaimEvaluationPayload(
+        session_id="sess_eval_incomplete_high_conf",
+        payload_id="ext_eval_incomplete_high_conf",
+        tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+        extracted_payload=extracted,
+    )
+
+    outcome = await adjudicator.evaluate_claim(context)
+    assert outcome.governance_action == GovernanceAction.ROUTE_FOR_MANUAL_REVIEW
+    assert outcome.disbursement_txn_id is None
+    assert outcome.escalation_case_id is not None

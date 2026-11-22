@@ -19,10 +19,13 @@ from src.data_models.caseworker import CaseworkerCaseReviewPayload
 from src.data_models.common import (
     ApplicationIntent,
     CropSeason,
+    DisbursementStatus,
+    DomainEntities,
     DomainEntityKey,
     EligibilityStatus,
     EscalationReasonCode,
     GovernanceAction,
+    RejectionReasonCode,
     SessionId,
 )
 from src.data_models.disbursement import DisbursementCallbackPayload
@@ -50,6 +53,7 @@ _MANDATORY_SUBSIDY_ENTITIES: Final[tuple[DomainEntityKey, ...]] = (
     DomainEntityKey.CROP_NAME,
 )
 _MAX_REPROMPT_ATTEMPTS: Final[int] = 3
+_MERGED_TURN_CONFIDENCE_FLOOR: Final[float] = 0.91
 
 
 @dataclass(frozen=True)
@@ -143,16 +147,47 @@ class ClaimOrchestrator:
         """
         session_id = intake.session_id
         payload_id = f"ext-{uuid.uuid4().hex[:8]}"
+        effective_entities = self._merge_prior_session_entities(
+            session_id=str(session_id),
+            extracted_entities=extracted_entities,
+            attempt_count=attempt_count,
+        )
+
+        if not effective_entities.is_adversarial_attempt:
+            if effective_entities.application_intent == ApplicationIntent.CHECK_STATUS:
+                return self._handle_status_check_inquiry(
+                    intake=intake,
+                    payload_id=payload_id,
+                    extracted_entities=effective_entities,
+                    attempt_count=attempt_count,
+                )
+            if effective_entities.application_intent == ApplicationIntent.SCHEME_INQUIRY:
+                inquiry_reprompt = self._build_reprompt_result(
+                    session_id=session_id,
+                    payload_id=payload_id,
+                    extracted_entities=effective_entities,
+                    missing_entities=[
+                        DomainEntityKey.DISTRICT.value,
+                        DomainEntityKey.CROP_NAME.value,
+                    ],
+                )
+                self._persist_orchestration_turn(
+                    intake=intake,
+                    attempt_count=attempt_count,
+                    orchestration_result=inquiry_reprompt,
+                    active_season=active_season,
+                )
+                return inquiry_reprompt
 
         # Gate 2: Intake Completeness & Reprompt Validation
         missing_entities = self._check_claim_completeness(
-            extracted_entities, attempt_count=attempt_count
+            effective_entities, attempt_count=attempt_count
         )
         if missing_entities:
             reprompt_result = self._build_reprompt_result(
                 session_id=session_id,
                 payload_id=payload_id,
-                extracted_entities=extracted_entities,
+                extracted_entities=effective_entities,
                 missing_entities=missing_entities,
             )
             self._persist_orchestration_turn(
@@ -167,7 +202,7 @@ class ClaimOrchestrator:
         governance_outcome = await self._adjudicate_claim(
             intake=intake,
             payload_id=payload_id,
-            extracted_entities=extracted_entities,
+            extracted_entities=effective_entities,
             active_season=active_season,
             approved_payouts_ledger=approved_payouts_ledger,
         )
@@ -185,13 +220,13 @@ class ClaimOrchestrator:
             staged_case_id = await self._stage_caseworker_ticket(
                 intake=intake,
                 payload_id=payload_id,
-                extracted_entities=extracted_entities,
+                extracted_entities=effective_entities,
                 escalation_case_id=governance_outcome.escalation_case_id,
             )
 
         final_result = OrchestrationExecutionResult(
             governance_outcome=governance_outcome,
-            extracted_entities=extracted_entities,
+            extracted_entities=effective_entities,
             requires_reprompt=False,
             disbursement_callback=disbursement_callback,
             caseworker_ticket_id=staged_case_id,
@@ -207,6 +242,221 @@ class ClaimOrchestrator:
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    def _merge_prior_session_entities(
+        self,
+        *,
+        session_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        attempt_count: int,
+    ) -> ExtractedEntityPayload:
+        """Merges prior turn entities from the same session during multi-turn conversations."""
+        if (
+            attempt_count <= 1
+            or self._persistence is None
+            or extracted_entities.is_adversarial_attempt
+        ):
+            return extracted_entities
+
+        prior_entities = self._persistence.fetch_prior_session_entities(session_id)
+        if not prior_entities:
+            return extracted_entities
+
+        merged_domain_entities: DomainEntities = dict(extracted_entities.domain_entities)
+        prior_district = prior_entities.get(DomainEntityKey.DISTRICT.value)
+        if (
+            prior_district
+            and not str(merged_domain_entities.get(DomainEntityKey.DISTRICT, "")).strip()
+        ):
+            merged_domain_entities[DomainEntityKey.DISTRICT] = prior_district
+
+        prior_crop = prior_entities.get(DomainEntityKey.CROP_NAME.value)
+        if (
+            prior_crop
+            and not str(merged_domain_entities.get(DomainEntityKey.CROP_NAME, "")).strip()
+        ):
+            merged_domain_entities[DomainEntityKey.CROP_NAME] = prior_crop
+
+        if merged_domain_entities == extracted_entities.domain_entities:
+            return extracted_entities
+
+        resolved_intent = extracted_entities.application_intent
+        if resolved_intent in (ApplicationIntent.UNKNOWN, ApplicationIntent.UPDATE_CROP_DETAILS):
+            resolved_intent = ApplicationIntent.APPLY_SUBSIDY
+
+        return ExtractedEntityPayload(
+            application_intent=resolved_intent,
+            ai_confidence_score=max(
+                extracted_entities.ai_confidence_score,
+                _MERGED_TURN_CONFIDENCE_FLOOR,
+            ),
+            domain_entities=merged_domain_entities,
+            is_adversarial_attempt=False,
+            is_structured_menu_bypass=extracted_entities.is_structured_menu_bypass,
+        )
+
+    def _handle_status_check_inquiry(
+        self,
+        *,
+        intake: PublicAgentStandardizedIntakePayload,
+        payload_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        attempt_count: int,
+    ) -> OrchestrationExecutionResult:
+        """Resolves a read-only citizen claim status inquiry without mutating ledger claims."""
+        latest_claim = (
+            self._persistence.fetch_latest_citizen_claim(intake.tokenized_citizen_id)
+            if self._persistence is not None
+            else None
+        )
+        if latest_claim is None:
+            missing_claim_result = self._build_reprompt_result(
+                session_id=intake.session_id,
+                payload_id=payload_id,
+                extracted_entities=extracted_entities,
+                missing_entities=[
+                    DomainEntityKey.DISTRICT.value,
+                    DomainEntityKey.CROP_NAME.value,
+                ],
+            )
+            self._persist_read_only_turn(
+                intake=intake,
+                attempt_count=attempt_count,
+                orchestration_result=missing_claim_result,
+            )
+            return missing_claim_result
+
+        status_outcome = self._build_status_outcome_from_ledger_row(
+            session_id=intake.session_id,
+            payload_id=payload_id,
+            ai_confidence_score=extracted_entities.ai_confidence_score,
+            latest_claim=latest_claim,
+        )
+        status_result = OrchestrationExecutionResult(
+            governance_outcome=status_outcome,
+            extracted_entities=extracted_entities,
+            requires_reprompt=False,
+            caseworker_ticket_id=status_outcome.escalation_case_id,
+        )
+        self._persist_read_only_turn(
+            intake=intake,
+            attempt_count=attempt_count,
+            orchestration_result=status_result,
+        )
+        return status_result
+
+    @classmethod
+    def _build_status_outcome_from_ledger_row(
+        cls,
+        *,
+        session_id: str,
+        payload_id: str,
+        ai_confidence_score: float,
+        latest_claim: dict[str, object],
+    ) -> GovernanceOutcomePayload:
+        """Maps an existing governance ledger row into a read-only GovernanceOutcomePayload."""
+        application_status = str(latest_claim.get("application_status", "")).upper()
+        raw_metadata = latest_claim.get("governance_metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        evaluated_timestamp = datetime.now(UTC)
+
+        if application_status == "APPROVED":
+            existing_txn_id = str(
+                metadata.get("disbursement_txn_id")
+                or f"TXN-2026-{secrets.randbelow(900000) + 100000:06d}"
+            )
+            disbursement_status = cls._coerce_disbursement_status(
+                latest_claim.get("disbursement_status")
+            )
+            return GovernanceOutcomePayload(
+                session_id=session_id,
+                payload_id=payload_id,
+                ai_confidence_score=ai_confidence_score,
+                eligibility_status=EligibilityStatus.ELIGIBLE,
+                governance_action=GovernanceAction.AUTO_APPROVE,
+                disbursement_txn_id=existing_txn_id,
+                disbursement_status=disbursement_status,
+                evaluated_at=evaluated_timestamp,
+            )
+
+        if application_status == "REJECTED":
+            rejection_reason = cls._coerce_rejection_reason(metadata.get("rejection_reason"))
+            return GovernanceOutcomePayload(
+                session_id=session_id,
+                payload_id=payload_id,
+                ai_confidence_score=ai_confidence_score,
+                eligibility_status=EligibilityStatus.INELIGIBLE,
+                governance_action=GovernanceAction.AUTO_REJECT,
+                rejection_reason=rejection_reason,
+                evaluated_at=evaluated_timestamp,
+            )
+
+        existing_case_id = str(
+            metadata.get("escalation_case_id")
+            or f"SPP-CASE-2026-{secrets.randbelow(900000) + 100000:06d}"
+        )
+        return GovernanceOutcomePayload(
+            session_id=session_id,
+            payload_id=payload_id,
+            ai_confidence_score=ai_confidence_score,
+            eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
+            governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
+            escalation_case_id=existing_case_id,
+            evaluated_at=evaluated_timestamp,
+        )
+
+    @staticmethod
+    def _coerce_disbursement_status(raw_status: object) -> DisbursementStatus:
+        """Coerces a stored ledger disbursement status string into DisbursementStatus."""
+        if raw_status is not None:
+            try:
+                return DisbursementStatus(str(raw_status).strip().upper())
+            except ValueError:
+                return DisbursementStatus.PENDING
+        return DisbursementStatus.PENDING
+
+    @staticmethod
+    def _coerce_rejection_reason(raw_reason: object) -> RejectionReasonCode:
+        """Coerces a stored ledger rejection reason string into RejectionReasonCode."""
+        if raw_reason is not None:
+            try:
+                return RejectionReasonCode(str(raw_reason).strip().upper())
+            except ValueError:
+                return RejectionReasonCode.OTHER
+        return RejectionReasonCode.OTHER
+
+    def _persist_read_only_turn(
+        self,
+        *,
+        intake: PublicAgentStandardizedIntakePayload,
+        attempt_count: int,
+        orchestration_result: OrchestrationExecutionResult,
+    ) -> None:
+        """Persists telemetry and extraction turn for read-only inquiries without claim mutation."""
+        if self._persistence is None:
+            return
+
+        payload_id = orchestration_result.governance_outcome.payload_id
+        extracted_entities = orchestration_result.extracted_entities
+        is_reprompt = orchestration_result.requires_reprompt
+        session_status = "PENDING" if is_reprompt else "COMPLETED"
+        completed_timestamp = None if is_reprompt else datetime.now(UTC).isoformat()
+
+        self._persistence.record_session_telemetry(
+            session_id=str(intake.session_id),
+            tokenized_phone_hash=intake.tokenized_citizen_id,
+            ingress_channel=intake.channel_type.value.upper(),
+            session_status=session_status,
+            completed_at=completed_timestamp,
+        )
+        self._persistence.record_extraction_attempt(
+            payload_id=payload_id,
+            session_id=str(intake.session_id),
+            attempt_id=attempt_count,
+            raw_unstructured_text=intake.unprocessed_input_content,
+            extraction_confidence=float(extracted_entities.ai_confidence_score),
+            processing_state="STAGED" if is_reprompt else "COMMITTED",
+        )
 
     def _check_claim_completeness(
         self,
@@ -248,10 +498,6 @@ class ClaimOrchestrator:
             return missing_entities
 
         return []
-
-    # -------------------------------------------------------------------------
-    # Private Helper Methods
-    # -------------------------------------------------------------------------
 
     async def _adjudicate_claim(
         self,
@@ -364,6 +610,12 @@ class ClaimOrchestrator:
         """Determines the structured escalation reason for a caseworker review ticket."""
         if extracted_entities.is_adversarial_attempt:
             return EscalationReasonCode.ADVERSARIAL_ATTEMPT_FLAGGED
+
+        if extracted_entities.application_intent in (
+            ApplicationIntent.SUBMIT_APPEAL,
+            ApplicationIntent.GRIEVANCE_REDIRECTION,
+        ):
+            return EscalationReasonCode.POLICY_REVIEW_REQUIRED
 
         has_missing_mandatory_entities = (
             extracted_entities.application_intent == ApplicationIntent.APPLY_SUBSIDY

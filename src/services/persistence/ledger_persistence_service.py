@@ -244,6 +244,32 @@ FETCH_NEXT_ATTEMPT_COUNT_SQL: Final[str] = """\
     WHERE session_id = :session_id\
 """
 
+FETCH_SESSION_EXTRACTED_ENTITIES_SQL: Final[str] = """\
+    SELECT
+        extracted_district,
+        extracted_crop_type,
+        extraction_confidence
+    FROM session_extraction_details
+    WHERE session_id = :session_id
+    ORDER BY attempt_id ASC\
+"""
+
+FETCH_LATEST_CITIZEN_CLAIM_SQL: Final[str] = """\
+    SELECT
+        claim_id,
+        session_id,
+        application_status,
+        claimant_eligibility_status,
+        governance_action,
+        disbursement_status,
+        evaluated_at,
+        governance_metadata
+    FROM application_governance_ledger
+    WHERE tokenized_identity_hash = :tokenized_identity_hash
+    ORDER BY evaluated_at DESC, rowid DESC
+    LIMIT 1\
+"""
+
 UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
     UPDATE application_governance_ledger
     SET disbursement_status = :disbursement_status,
@@ -543,6 +569,72 @@ class LedgerPersistenceService:
         with self.database_engine.begin() as database_connection:
             query_result = database_connection.execute(audit_query, {"claim_id": claim_id})
             return [dict(row) for row in query_result.mappings()]
+
+    def fetch_prior_session_entities(self, session_id: str) -> dict[str, str]:
+        """Returns accumulated non-empty district and crop_name from prior turns of a session.
+
+        If any turn in the session recorded `0.0` extraction confidence (the Security Zeroing
+        invariant for adversarial prompt-injection attempts), the session is treated as tainted
+        and returns an empty mapping so prior entities cannot be inherited across turns.
+
+        Args:
+            session_id: Unique session identifier.
+
+        Returns:
+            Dictionary mapping canonical domain keys ('district', 'crop_name') to extracted values.
+        """
+        extraction_query = text(FETCH_SESSION_EXTRACTED_ENTITIES_SQL)
+        accumulated_entities: dict[str, str] = {}
+        with self.database_engine.connect() as database_connection:
+            query_result = database_connection.execute(extraction_query, {"session_id": session_id})
+            for row_mapping in query_result.mappings():
+                raw_confidence = row_mapping["extraction_confidence"]
+                if raw_confidence is not None and float(raw_confidence) == 0.0:
+                    return {}
+                raw_district = row_mapping["extracted_district"]
+                if raw_district is not None and str(raw_district).strip():
+                    accumulated_entities["district"] = str(raw_district).strip()
+                raw_crop = row_mapping["extracted_crop_type"]
+                if raw_crop is not None and str(raw_crop).strip():
+                    accumulated_entities["crop_name"] = str(raw_crop).strip()
+        return accumulated_entities
+
+    def fetch_latest_citizen_claim(self, tokenized_identity_hash: str) -> dict[str, object] | None:
+        """Fetches the most recent governance claim record for a tokenized citizen identity.
+
+        Args:
+            tokenized_identity_hash: 64-character SHA-256 HMAC citizen identity token.
+
+        Returns:
+            Dictionary representing the latest ledger claim (with parsed governance_metadata),
+            or None if no claim exists for this citizen token.
+
+        Raises:
+            ValueError: If tokenized_identity_hash is not a 64-character hexadecimal string.
+        """
+        if len(tokenized_identity_hash) != EXPECTED_TOKEN_HEX_LENGTH:
+            raise ValueError(
+                f"Zero-Trust violation: tokenized_identity_hash must be exactly "
+                f"{EXPECTED_TOKEN_HEX_LENGTH} hex chars, got {len(tokenized_identity_hash)}."
+            )
+
+        latest_claim_query = text(FETCH_LATEST_CITIZEN_CLAIM_SQL)
+        with self.database_engine.connect() as database_connection:
+            first_row = (
+                database_connection.execute(
+                    latest_claim_query,
+                    {"tokenized_identity_hash": tokenized_identity_hash},
+                )
+                .mappings()
+                .first()
+            )
+            if first_row is None:
+                return None
+            claim_record = dict(first_row)
+            claim_record["governance_metadata"] = self._parse_metadata_dictionary(
+                first_row["governance_metadata"]
+            )
+            return claim_record
 
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
