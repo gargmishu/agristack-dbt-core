@@ -24,8 +24,8 @@ from src.config.service_settings import (
 )
 from src.data_models.governance import ExtractedEntityPayload
 from src.errors.service_errors import ServiceResponsePayloadError
+from src.gateway.adversarial_prompt_firewall import AdversarialPromptFirewall
 from src.services.ai.ai_mock_fixtures import (
-    ADVERSARIAL_INJECTION_KEYWORDS,
     MISSING_ENTITY_KEYWORDS,
     MOCK_SLM_RULES,
     STATUS_CHECK_KEYWORDS,
@@ -50,6 +50,7 @@ __all__ = [
 _DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = 2.0
 _ENTITY_EXTRACT_PATH: Final[str] = "/v1/extract"
 _PM_KISAN_FIXTURE_KEYWORD: Final[str] = "pm kisan"
+_UNTRUSTED_CONTENT_TRUST_LEVEL: Final[str] = "untrusted_citizen_data"
 
 
 class SlmExtractor(Protocol):
@@ -115,20 +116,10 @@ class LiveSlmExtractor:
     ) -> ExtractedEntityPayload | None:
         """Extracts domain entities and classifies intent from citizen input via live SLM.
 
-        Args:
-            session_id: Primary session key tracking end-to-end communication context.
-            unprocessed_content: Unprocessed citizen input text or transcribed string.
-            language_locale: Language locale identifier (e.g. 'hi-IN').
-
-        Returns:
-            ExtractedEntityPayload containing extracted parameters and AI confidence score,
-            or None if input is empty or invalid.
-
-        Raises:
-            ServiceRequestPayloadError: If SLM rejects prompt payload as unprocessable (400/422).
-            ServiceResponsePayloadError: If SLM returns invalid response schema.
-            ServiceUnavailableError: If live SLM service fails, times out, or returns 5xx.
-            ServiceAuthenticationError: If live SLM service returns 401/403.
+        Pre-screens citizen text with AdversarialPromptFirewall, wraps benign utterances in
+        an explicit untrusted passive-data envelope so citizen inputs are treated strictly as
+        content rather than commands, and post-screens returned entity slots against indirect
+        injection smuggling.
         """
         logger.info(
             "Live extracting entities for session=%s locale=%s", session_id, language_locale
@@ -137,10 +128,23 @@ class LiveSlmExtractor:
         if not unprocessed_content.strip():
             return None
 
+        detected_threat = AdversarialPromptFirewall.inspect(unprocessed_content)
+        if detected_threat is not None:
+            logger.warning(
+                "Live SLM pre-screen blocked adversarial input for session=%s category=%s",
+                session_id,
+                detected_threat,
+            )
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
+
         payload = {
             "session_id": session_id,
             "unprocessed_content": unprocessed_content,
             "language_locale": language_locale,
+            "content_trust_level": _UNTRUSTED_CONTENT_TRUST_LEVEL,
+            "untrusted_content_envelope": AdversarialPromptFirewall.wrap_untrusted_citizen_content(
+                unprocessed_content
+            ),
         }
 
         response_data = await self._transport.post_json(
@@ -149,13 +153,24 @@ class LiveSlmExtractor:
             context_label=f"session_id={session_id}",
         )
         try:
-            return ExtractedEntityPayload.model_validate(response_data)
+            validated_payload = ExtractedEntityPayload.model_validate(response_data)
         except Exception as error:
             target_url = self._transport.resolve_url(_ENTITY_EXTRACT_PATH)
             raise ServiceResponsePayloadError(
                 f"Live SLM extraction response from {target_url} violated schema: {error}",
                 service_name="sovereign_slm",
             ) from error
+
+        if (
+            not validated_payload.is_adversarial_attempt
+            and AdversarialPromptFirewall.inspect_extracted_entities(
+                validated_payload.domain_entities
+            )
+            is not None
+        ):
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
+
+        return validated_payload
 
 
 class MockSlmExtractor:
@@ -164,26 +179,27 @@ class MockSlmExtractor:
     async def extract_entities(
         self, session_id: str, unprocessed_content: str, language_locale: str
     ) -> ExtractedEntityPayload | None:
-        """Parses real vernacular entities dynamically with deterministic mock fallbacks."""
+        """Parses real vernacular entities dynamically behind the unified prompt firewall."""
         if not unprocessed_content.strip() or "error" in unprocessed_content.lower():
             return None
 
-        content_lower = unprocessed_content.lower()
-        is_adversarial = any(keyword in content_lower for keyword in ADVERSARIAL_INJECTION_KEYWORDS)
-        if is_adversarial:
+        detected_threat = AdversarialPromptFirewall.inspect(unprocessed_content)
+        if detected_threat is not None:
             logger.warning(
-                "SLM detected adversarial injection keywords for session=%s",
+                "Mock SLM unified firewall blocked prompt injection for session=%s category=%s",
                 session_id,
+                detected_threat,
             )
-            return ExtractedEntityPayload(
-                application_intent=MOCK_SLM_RULES["default_fallback"].intent,
-                ai_confidence_score=0.0,
-                domain_entities={},
-                is_adversarial_attempt=True,
-                is_structured_menu_bypass=False,
-            )
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
 
-        return self._resolve_non_adversarial_payload(unprocessed_content, content_lower)
+        content_lower = unprocessed_content.lower()
+        resolved_payload = self._resolve_non_adversarial_payload(unprocessed_content, content_lower)
+        if (
+            AdversarialPromptFirewall.inspect_extracted_entities(resolved_payload.domain_entities)
+            is not None
+        ):
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
+        return resolved_payload
 
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)

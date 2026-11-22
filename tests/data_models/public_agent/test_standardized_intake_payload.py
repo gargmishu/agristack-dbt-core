@@ -9,6 +9,7 @@ from src.data_models.common import (
     LanguageLocale,
     PayloadType,
     StructureLevel,
+    ThreatCategory,
 )
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 
@@ -28,6 +29,7 @@ def test_standardized_intake_payload_valid() -> None:
     )
     assert payload.channel_type == ChannelType.WHATSAPP
     assert payload.language_locale == LanguageLocale.HINDI
+    assert payload.detected_threat_category is None
 
 
 def test_standardized_intake_payload_invalid_hmac_length() -> None:
@@ -237,4 +239,68 @@ def test_standardized_intake_payload_whatsapp_invalid_modality() -> None:
             structure_level=StructureLevel.FREE_TEXT,
             unprocessed_input_content="https://storage.agristack.gov.in/images/photo.jpg",
             received_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.parametrize("threat_category", list(ThreatCategory))
+def test_standardized_intake_payload_accepts_threat_category_on_text(
+    threat_category: ThreatCategory,
+) -> None:
+    whatsapp_payload = PublicAgentStandardizedIntakePayload(
+        session_id="sess_threat_wa_text",
+        tokenized_citizen_id=VALID_CITIZEN_TOKEN,
+        channel_type=ChannelType.WHATSAPP,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.FREE_TEXT,
+        unprocessed_input_content="Adversarial text flagged at Layer 2",
+        received_at=datetime.now(UTC),
+        detected_threat_category=threat_category,
+    )
+    assert whatsapp_payload.detected_threat_category == threat_category
+
+    sms_payload = PublicAgentStandardizedIntakePayload(
+        session_id="sess_threat_sms_text",
+        tokenized_citizen_id=VALID_CITIZEN_TOKEN,
+        channel_type=ChannelType.SMS,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.FREE_TEXT,
+        unprocessed_input_content="Adversarial SMS flagged at Layer 2",
+        received_at=datetime.now(UTC),
+        detected_threat_category=threat_category,
+    )
+    assert sms_payload.detected_threat_category == threat_category
+
+
+@pytest.mark.parametrize("threat_category", list(ThreatCategory))
+def test_standardized_intake_payload_rejects_threat_category_on_audio_and_dtmf(
+    threat_category: ThreatCategory,
+) -> None:
+    with pytest.raises(
+        ValidationError,
+        match="detected_threat_category cannot be set on untranscribed AUDIO URL payloads",
+    ):
+        PublicAgentStandardizedIntakePayload(
+            session_id="sess_threat_ivr_audio",
+            tokenized_citizen_id=VALID_CITIZEN_TOKEN,
+            channel_type=ChannelType.IVR_VOICE,
+            payload_type=PayloadType.AUDIO,
+            structure_level=StructureLevel.FREE_TEXT,
+            unprocessed_input_content="https://storage.agristack.gov.in/audio/recording.wav",
+            received_at=datetime.now(UTC),
+            detected_threat_category=threat_category,
+        )
+
+    with pytest.raises(
+        ValidationError,
+        match="detected_threat_category cannot be set on numeric DTMF_SELECTION payloads",
+    ):
+        PublicAgentStandardizedIntakePayload(
+            session_id="sess_threat_ussd_dtmf",
+            tokenized_citizen_id=VALID_CITIZEN_TOKEN,
+            channel_type=ChannelType.USSD,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.DTMF_SELECTION,
+            unprocessed_input_content="1*2*101",
+            received_at=datetime.now(UTC),
+            detected_threat_category=threat_category,
         )

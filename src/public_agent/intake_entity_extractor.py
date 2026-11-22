@@ -20,6 +20,8 @@ from src.data_models.common import (
 )
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
+from src.gateway.adversarial_prompt_firewall import AdversarialPromptFirewall
+from src.gateway.pii_purge_guard import PiiPurgeGuard
 from src.services.ai import (
     BhashiniService,
     SlmExtractor,
@@ -57,9 +59,9 @@ _STRUCTURED_PARCEL_MAP: Final[dict[str, tuple[str, str]]] = {
 class IntakeEntityExtractor:
     """Extracts structured domain entities from standardized public agent intake payloads.
 
-    Coordinates acoustic speech transcription (Bhashini) and Small Language Model
-    entity parsing (SLM) for unstructured modalities, or executes zero-latency fast-path
-    bypass for structured menu selections.
+    Coordinates acoustic speech transcription (Bhashini), unified cross-surface prompt-injection
+    screening, and Small Language Model entity parsing (SLM) for unstructured modalities, or
+    executes zero-latency fast-path bypass for structured menu selections.
     """
 
     def __init__(
@@ -91,7 +93,7 @@ class IntakeEntityExtractor:
         Returns:
             ExtractedEntityPayload containing parsed intent, domain entities, and confidence score.
         """
-        # Fast-Path: Structured USSD or Menu Selection Bypass
+        # 1. Fast-Path: Structured USSD or Menu Selection Bypass
         if intake.structure_level.is_structured:
             logger.info(
                 "Structured menu bypass applied for session=%s, channel=%s",
@@ -100,13 +102,25 @@ class IntakeEntityExtractor:
             )
             return self._parse_structured_menu_input(intake.unprocessed_input_content)
 
-        # Audio Modality: Transcribe via Bhashini ASR
+        # 2. Layer 2 Perimeter Verdict Short-Circuit (Text Channels)
+        if intake.detected_threat_category is not None:
+            logger.warning(
+                "Short-circuiting SLM extraction on Layer 2 threat for session=%s category=%s",
+                intake.session_id,
+                intake.detected_threat_category,
+            )
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
+
+        # 3. Audio Modality: Transcribe via Bhashini ASR and enforce Zero-PII redaction in RAM
         text_to_extract = intake.unprocessed_input_content
         if intake.payload_type.is_audio:
             try:
-                text_to_extract = await self._bhashini.transcribe_audio(
+                raw_transcript = await self._bhashini.transcribe_audio(
                     audio_url=intake.unprocessed_input_content,
                     language_locale=intake.language_locale,
+                )
+                text_to_extract = PiiPurgeGuard.redact_all(
+                    raw_transcript, session_id=intake.session_id
                 )
             except Exception as error:
                 logger.warning(
@@ -116,7 +130,33 @@ class IntakeEntityExtractor:
                 )
                 return self._create_fallback_extracted_payload()
 
-        # Sovereign SLM Entity Extraction
+        return await self._extract_from_sanitized_text(
+            intake=intake,
+            text_to_extract=text_to_extract,
+        )
+
+    # -------------------------------------------------------------------------
+    # Private Helpers (Strictly at Bottom)
+    # -------------------------------------------------------------------------
+
+    async def _extract_from_sanitized_text(
+        self,
+        *,
+        intake: PublicAgentStandardizedIntakePayload,
+        text_to_extract: str,
+    ) -> ExtractedEntityPayload:
+        """Runs the unified prompt firewall, SLM extraction, and post-extraction entity scan."""
+        detected_threat = AdversarialPromptFirewall.inspect(text_to_extract)
+        if detected_threat is not None:
+            logger.warning(
+                "Unified Layer 3 firewall blocked prompt injection for session=%s "
+                "channel=%s category=%s",
+                intake.session_id,
+                intake.channel_type,
+                detected_threat,
+            )
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
+
         extracted_entities = await self._slm_extractor.extract_entities(
             session_id=intake.session_id,
             unprocessed_content=text_to_extract,
@@ -130,11 +170,16 @@ class IntakeEntityExtractor:
             )
             return self._create_fallback_extracted_payload()
 
-        return extracted_entities
+        if (
+            not extracted_entities.is_adversarial_attempt
+            and AdversarialPromptFirewall.inspect_extracted_entities(
+                extracted_entities.domain_entities
+            )
+            is not None
+        ):
+            return AdversarialPromptFirewall.build_security_zeroed_payload()
 
-    # -------------------------------------------------------------------------
-    # Private Helpers (Strictly at Bottom)
-    # -------------------------------------------------------------------------
+        return extracted_entities
 
     @staticmethod
     def _parse_structured_menu_input(raw_menu_input: str) -> ExtractedEntityPayload:

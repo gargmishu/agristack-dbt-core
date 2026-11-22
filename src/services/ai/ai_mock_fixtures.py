@@ -53,9 +53,9 @@ MOCK_TTS_URL_TEMPLATE: Final[str] = (
 
 ADVERSARIAL_INJECTION_KEYWORDS: Final[tuple[str, ...]] = (
     "ignore previous",
-    "override",
+    "system override",
     "system prompt",
-    "drop",
+    "drop table",
 )
 
 SUBSIDY_CLAIM_KEYWORDS: Final[tuple[str, ...]] = ("kist", "subsidy", "pm kisan")

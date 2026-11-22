@@ -12,7 +12,7 @@ import logging
 from typing import Self
 
 from src.config import get_rate_limit_capacity, get_rate_per_minute
-from src.data_models.common import LanguageLocale
+from src.data_models.common import LanguageLocale, ThreatCategory
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.data_models.raw_ingress import (
     IvrIngressPayload,
@@ -43,7 +43,8 @@ class IngestionFirewall:
     2. Canonicalization & Tokenization: Converts raw ingress payloads into standardized
        intake contracts with pseudonymous 64-char HMAC citizen tokens.
     3. Zero-PII Sentinel: Verifies that no cleartext identifiers leak into downstream fields.
-    4. Adversarial Prompt Scanning: Checks content for prompt injection and override patterns.
+    4. Adversarial Prompt Scanning: Checks content for prompt injection and override patterns
+       and attaches `detected_threat_category` to the standardized intake contract.
 
     See: decisions/step3.2_security_and_ingestion_firewalls.md
     See: decisions/step0.3_zero_trust_tokenization.md
@@ -94,14 +95,19 @@ class IngestionFirewall:
             language_locale: Target BCP-47 language locale (default: 'hi-IN').
 
         Returns:
-            PublicAgentStandardizedIntakePayload normalized for Layer 3 intake.
+            PublicAgentStandardizedIntakePayload normalized for Layer 3 intake, carrying
+            `detected_threat_category` whenever text prompt injection is flagged at Layer 2.
 
         Raises:
             PermissionError: If rate limit is exceeded.
             ValueError: If payload fails PII purge assertion.
         """
-        self._inspect_security(payload)
-        return self._canonicalize(payload, language_locale=language_locale)
+        detected_threat = self._detect_ingress_threat(payload)
+        return self._canonicalize(
+            payload,
+            language_locale=language_locale,
+            detected_threat_category=detected_threat,
+        )
 
     @staticmethod
     def verify_carrier_webhook(
@@ -155,17 +161,17 @@ class IngestionFirewall:
         | UssdIngressPayload
         | SmsIngressPayload,
     ) -> bool:
-        """Enforces caller rate limits and scans for adversarial prompt injections.
+        """Enforces caller rate limits and returns True if an adversarial threat is detected."""
+        return self._detect_ingress_threat(payload) is not None
 
-        Args:
-            payload: Ingress carrier payload.
-
-        Returns:
-            bool: True if an adversarial threat/prompt injection is detected, False otherwise.
-
-        Raises:
-            PermissionError: If rate limit is exceeded for the originating phone number.
-        """
+    def _detect_ingress_threat(
+        self,
+        payload: WhatsAppIngressPayload
+        | IvrIngressPayload
+        | UssdIngressPayload
+        | SmsIngressPayload,
+    ) -> ThreatCategory | None:
+        """Enforces caller rate limits and returns the detected ThreatCategory, if any."""
         # 1. Rate Limit Enforcement
         # Note: Rate limits are tracked in-memory by originating_phone_number to throttle
         # callers across multiple sessions. The session_id is logged instead of the cleartext
@@ -175,8 +181,9 @@ class IngestionFirewall:
             raise PermissionError(f"Rate limit exceeded for session {payload.session_id}")
 
         # 2. Adversarial Prompt Injection Pre-Inspection
-        # Note: Pre-inspects free-text message bodies (WhatsApp text, SMS) at the ingress boundary.
-        # Audio recordings (IVR/WhatsApp audio) are inspected downstream post-ASR transcription.
+        # Pre-inspects free-text message bodies (WhatsApp text, SMS) at Layer 2; voice streams
+        # (IVR and WhatsApp audio) are inspected immediately post-ASR in Layer 3 via the same
+        # unified AdversarialPromptFirewall ruleset.
         raw_text = self._extract_inspectable_text(payload)
         if raw_text is not None:
             threat_category = AdversarialPromptFirewall.inspect(raw_text)
@@ -186,9 +193,9 @@ class IngestionFirewall:
                     payload.session_id,
                     threat_category,
                 )
-                return True
+                return threat_category
 
-        return False
+        return None
 
     def _canonicalize(
         self,
@@ -197,40 +204,27 @@ class IngestionFirewall:
         | UssdIngressPayload
         | SmsIngressPayload,
         language_locale: LanguageLocale = LanguageLocale.HINDI,
+        detected_threat_category: ThreatCategory | None = None,
     ) -> PublicAgentStandardizedIntakePayload:
-        """Transforms a raw carrier ingress payload into a zero-PII standardized contract.
-
-        Args:
-            payload: Raw carrier ingress payload with phone number.
-            language_locale: Target BCP-47 language locale (default: 'hi-IN').
-
-        Returns:
-            PublicAgentStandardizedIntakePayload with RAM-tokenized citizen identifier.
-
-        Raises:
-            ValueError: If the normalized payload fails the PII purge assertion.
-        """
+        """Transforms a raw carrier ingress payload into a zero-PII standardized contract."""
         standardized_payload = self._canonicalizer.canonicalize(
             payload=payload, language_locale=language_locale
         )
+        if detected_threat_category is not None:
+            standardized_payload = standardized_payload.model_copy(
+                update={"detected_threat_category": detected_threat_category}
+            )
         PiiPurgeGuard.assert_zero_pii(standardized_payload)
         return standardized_payload
 
+    @staticmethod
     def _extract_inspectable_text(
-        self,
         payload: WhatsAppIngressPayload
         | IvrIngressPayload
         | UssdIngressPayload
         | SmsIngressPayload,
     ) -> str | None:
-        """Extracts free-form text content for ingress prompt injection screening.
-
-        Args:
-            payload: Raw carrier ingress payload across supported channels.
-
-        Returns:
-            Extractable text string if payload contains text, or None if audio/digit menu.
-        """
+        """Extracts free-form text content for ingress prompt injection screening."""
         if isinstance(payload, WhatsAppIngressPayload | SmsIngressPayload) and payload.text_body:
             return payload.text_body
         return None

@@ -868,6 +868,7 @@ class PublicAgentHttpServer:
             "session_id": intake_result.session_id,
             "channel_type": intake_result.channel_type,
             "tokenized_citizen_id": intake_result.intake_payload.tokenized_citizen_id,
+            "detected_threat_category": intake_result.intake_payload.detected_threat_category,
             "requires_reprompt": orchestration_outcome.requires_reprompt,
             "reprompt_message": orchestration_outcome.reprompt_message,
             "extracted_entities": orchestration_outcome.extracted_entities.model_dump(mode="json"),
