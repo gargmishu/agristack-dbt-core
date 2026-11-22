@@ -93,14 +93,16 @@ class MultichannelNotificationService:
     # Primary Public Workflow Entrypoint
     # -------------------------------------------------------------------------
 
-    async def dispatch_notification(self, request: NotificationRequestPayload) -> TransmissionAck:
-        """Prepares and dispatches notification through the appropriate edge connector.
+    async def prepare_and_dispatch_notification(
+        self, request: NotificationRequestPayload
+    ) -> tuple[OutboundNotificationPayload, TransmissionAck]:
+        """Prepares the channel-formatted notification payload and dispatches it via connector.
 
         Args:
             request: Validated NotificationRequestPayload specifying channel and determination.
 
         Returns:
-            Authoritative carrier TransmissionAck receipt.
+            Tuple of (OutboundNotificationPayload, TransmissionAck).
         """
         payload = await self._prepare_notification(request)
         transmission_ack = await self._dispatch_to_connector(payload)
@@ -111,6 +113,18 @@ class MultichannelNotificationService:
             payload.channel_type,
             payload.delivery_status,
         )
+        return payload, transmission_ack
+
+    async def dispatch_notification(self, request: NotificationRequestPayload) -> TransmissionAck:
+        """Prepares and dispatches notification through the appropriate edge connector.
+
+        Args:
+            request: Validated NotificationRequestPayload specifying channel and determination.
+
+        Returns:
+            Authoritative carrier TransmissionAck receipt.
+        """
+        _, transmission_ack = await self.prepare_and_dispatch_notification(request)
         return transmission_ack
 
     # -------------------------------------------------------------------------
@@ -187,17 +201,22 @@ class MultichannelNotificationService:
         Returns:
             Formatted Markdown card string for WhatsApp channel.
         """
+        is_hindi = request.language_locale.is_hindi
         if request.governance_action.is_approval:
+            hindi_line = "आपका फसल राहत आवेदन *स्वीकृत (APPROVED)* हो गया है।\n" if is_hindi else ""
             return (
                 "🌾 *AgriStack Sovereign Relief Confirmation*\n\n"
+                f"{hindi_line}"
                 "Your crop loss subsidy claim has been *APPROVED*.\n\n"
                 f"• *Transaction ID:* `{request.disbursement_txn_id}`\n"
                 "• *Status:* Direct Benefit Transfer (DBT) clearing initiated.\n\n"
                 "The funds will be credited directly to your Aadhaar-linked bank account."
             )
         if request.governance_action.is_review:
+            hindi_line = "आपका आवेदन कृषि अधिकारी के पास जांच के लिए भेजा गया है।\n" if is_hindi else ""
             return (
                 "📋 *AgriStack Claim Staged for Review*\n\n"
+                f"{hindi_line}"
                 "Your application requires verification by a District Agricultural Officer.\n\n"
                 f"• *Incident Case ID:* `{request.escalation_case_id}`\n"
                 "• *Status:* Assigned to verification queue.\n\n"
@@ -205,16 +224,21 @@ class MultichannelNotificationService:
             )
         if request.governance_action.is_rejection:
             helpline = get_helpline_number()
+            hindi_line = "आपका सब्सिडी आवेदन इस समय स्वीकृत नहीं हो सका।\n" if is_hindi else ""
             return (
                 "❌ *AgriStack Claim Determination*\n\n"
+                f"{hindi_line}"
                 "Your subsidy application could not be approved at this time.\n\n"
                 f"• *Reason:* {request.rejection_reason}\n"
                 f"• *Helpline:* Dial toll-free {helpline} to file an appeal or inquiry."
             )
         # REQUEST_MORE_INFO / Clarification
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=False)
+        hindi_entity_label = self._format_entity_label(request.missing_entity, is_hindi=True)
+        hindi_line = f"कृपया आगे बढ़ने के लिए अपना *{hindi_entity_label}* बताएं।\n" if is_hindi else ""
         return (
             "ℹ️ *AgriStack Clarification Needed*\n\n"
+            f"{hindi_line}"
             f"Please provide your *{entity_label}* to proceed with your claim.\n\n"
             "Reply directly to this message with the requested details."
         )

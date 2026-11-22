@@ -28,6 +28,7 @@ from src.data_models.common import (
 )
 from src.data_models.notification import (
     NotificationRequestPayload,
+    OutboundNotificationPayload,
     TransmissionAck,
 )
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
@@ -60,11 +61,13 @@ class PublicAgentIntakeResult:
         intake_payload: Normalized zero-PII standardized intake payload.
         orchestration_result: Layer 4 claim orchestration execution outcome.
         transmission_ack: Authoritative carrier transmission acknowledgment receipt.
+        outbound_notification: Channel-formatted notification payload sent back to citizen.
     """
 
     intake_payload: PublicAgentStandardizedIntakePayload
     orchestration_result: OrchestrationExecutionResult
     transmission_ack: TransmissionAck
+    outbound_notification: OutboundNotificationPayload | None = None
 
     @property
     def session_id(self) -> SessionId:
@@ -158,12 +161,16 @@ class PublicAgentApi:
             intake=intake_payload,
             orchestration_result=orchestration_result,
         )
-        transmission_ack = await self._delivery_service.dispatch_notification(notification_request)
+        (
+            outbound_notification,
+            transmission_ack,
+        ) = await self._delivery_service.prepare_and_dispatch_notification(notification_request)
 
         return PublicAgentIntakeResult(
             intake_payload=intake_payload,
             orchestration_result=orchestration_result,
             transmission_ack=transmission_ack,
+            outbound_notification=outbound_notification,
         )
 
     # -------------------------------------------------------------------------

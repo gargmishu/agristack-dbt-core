@@ -764,7 +764,15 @@
           </div>
 
           <div id="wa-audio-wrap" class="field-group hidden" style="margin-top:6px;">
-            <label for="wa-audio-url">Signed Voice Note URL (.ogg)</label>
+            <label for="wa-voice-transcript">
+              Spoken Transcript → Ephemeral RAM Clip (`POST /sandbox/media`)
+            </label>
+            <div class="input-with-btn">
+              <input id="wa-voice-transcript" type="text" value="मेरी चावल की खेती संगरूर में खराब हो गई, खसरा २०४/१, ३ एकड़" />
+              <button id="stage-wa-voice-btn" type="button">Stage RAM Clip</button>
+            </div>
+            <audio id="wa-audio-player" class="hidden" controls style="width:100%;height:32px;margin-top:4px;"></audio>
+            <label for="wa-audio-url" style="margin-top:4px;">Signed Voice Note URL (.ogg / .wav)</label>
             <input id="wa-audio-url" class="mono" type="url" value="https://media.whatsapp.net/voice/karnal_farmer_claim_001.ogg" />
             <label for="wa-audio-duration" style="margin-top:4px;">Audio Duration (1–600 sec)</label>
             <input id="wa-audio-duration" type="number" min="1" max="600" value="14" />
@@ -806,7 +814,15 @@
 
         <!-- IVR Specific Controls -->
         <div id="channel-fields-ivr" class="field-group hidden">
-          <label for="ivr-audio-url">SIP Recording URL (.wav)</label>
+          <label for="ivr-voice-transcript">
+            Spoken Helpline Turn → Ephemeral RAM Clip (`POST /sandbox/media`)
+          </label>
+          <div class="input-with-btn">
+            <input id="ivr-voice-transcript" type="text" value="जिला करनाल में गेहूं की फसल बारिश से खराब हो गई, २ एकड़" />
+            <button id="stage-ivr-voice-btn" type="button">Stage RAM Clip</button>
+          </div>
+          <audio id="ivr-audio-player" class="hidden" controls style="width:100%;height:32px;margin-top:4px;"></audio>
+          <label for="ivr-audio-url" style="margin-top:4px;">SIP Recording URL (.wav)</label>
           <input id="ivr-audio-url" class="mono" type="url" value="https://sip.telecom.in/recordings/call_102.wav" />
           <div class="field-row" style="margin-top:4px;">
             <div class="field-group">
@@ -1403,7 +1419,8 @@
           if (response.ok) {
             const outcome = parsed.governance_outcome || {};
             const ack = parsed.transmission_ack || {};
-            const systemSummary = parsed.requires_reprompt
+            const outbound = parsed.outbound_notification || {};
+            const fallbackSummary = parsed.requires_reprompt
               ? ("Gate 2 Re-Prompt: " + (parsed.reprompt_message || "Please provide missing details."))
               : (
                   "Gate 3 Verdict: " + (outcome.governance_action || "DONE")
@@ -1411,10 +1428,16 @@
                   + (outcome.escalation_case_id ? " | Ticket: " + outcome.escalation_case_id : "")
                   + (outcome.rejection_reason ? " | Reason: " + outcome.rejection_reason : "")
                 );
+            const citizenReplyBody = outbound.formatted_message
+              ? (
+                  outbound.formatted_message
+                  + (outbound.tts_audio_stream_url ? "\n[TTS Stream: " + outbound.tts_audio_stream_url + "]" : "")
+                )
+              : fallbackSummary;
             appendChatBubble(
               "system",
               "HTTP " + response.status + " | ACK=" + (ack.carrier_reference_id || "n/a"),
-              systemSummary
+              citizenReplyBody
             );
             state.selectedClaimId = "claim-" + parsed.session_id;
           } else {
@@ -1603,6 +1626,10 @@
             document.getElementById("raw-response-json").textContent = JSON.stringify(resJson, null, 2);
 
             if (res.ok) {
+              if (resJson.disbursement_txn_id) {
+                document.getElementById("cb-txn-id").value = resJson.disbursement_txn_id;
+                document.getElementById("cb-utr-id").value = "NPCI-UTR-" + randomDigits(8);
+              }
               state.selectedClaimId = "claim-" + ticket.session_id;
               await refreshQueuesAndLedger();
             } else {
@@ -1742,9 +1769,12 @@
           document.getElementById("locale-select").value = "hi-IN";
           document.getElementById("wa-modality-select").value = "audio";
           syncWhatsAppModalityUi();
-          document.getElementById("wa-audio-url").value =
-            "https://media.whatsapp.net/voice/karnal_farmer_claim_001.ogg";
-          document.getElementById("wa-audio-duration").value = "14";
+          await stageSandboxVoiceClip(
+            "wa-voice-transcript",
+            "wa-audio-url",
+            "wa-audio-duration",
+            "wa-audio-player"
+          );
           await dispatchWebhook();
           return;
         }
@@ -1815,6 +1845,28 @@
         }
       }
 
+      async function stageSandboxVoiceClip(transcriptInputId, urlInputId, durationInputId, playerId) {
+        const transcriptText = document.getElementById(transcriptInputId).value.trim();
+        const durationSeconds = Number(document.getElementById(durationInputId).value) || 8;
+        const uploadResponse = await fetch("/sandbox/media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            transcript_text: transcriptText,
+            duration_seconds: durationSeconds
+          })
+        });
+        const uploadBody = await uploadResponse.json();
+        document.getElementById("raw-response-json").textContent = JSON.stringify(uploadBody, null, 2);
+        if (uploadResponse.ok && uploadBody.audio_recording_url) {
+          document.getElementById(urlInputId).value = uploadBody.audio_recording_url;
+          document.getElementById(durationInputId).value = String(uploadBody.audio_duration_seconds || durationSeconds);
+          const audioPlayer = document.getElementById(playerId);
+          audioPlayer.src = uploadBody.audio_recording_url;
+          audioPlayer.classList.remove("hidden");
+        }
+      }
+
       function initializeSandbox() {
         const cfg = parseSandboxConfig();
         const authPill = document.getElementById("auth-mode-pill");
@@ -1845,6 +1897,12 @@
 
         document.getElementById("wa-modality-select").addEventListener("change", syncWhatsAppModalityUi);
         document.getElementById("cb-status-select").addEventListener("change", syncCallbackFailureUi);
+        document.getElementById("stage-wa-voice-btn").addEventListener("click", () =>
+          stageSandboxVoiceClip("wa-voice-transcript", "wa-audio-url", "wa-audio-duration", "wa-audio-player")
+        );
+        document.getElementById("stage-ivr-voice-btn").addEventListener("click", () =>
+          stageSandboxVoiceClip("ivr-voice-transcript", "ivr-audio-url", "ivr-duration", "ivr-audio-player")
+        );
 
         document.querySelectorAll(".chip-btn").forEach((chip) => {
           chip.addEventListener("click", () => {

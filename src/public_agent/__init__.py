@@ -7,6 +7,7 @@ from src.public_agent.public_agent_http_server import (
     create_public_agent_http_app,
 )
 from src.public_agent.public_agent_sandbox_renderer import PublicAgentSandboxRenderer
+from src.public_agent.sandbox_audio_store import SandboxAudioClip, SandboxAudioStore
 
 __all__ = [
     "IntakeEntityExtractor",
@@ -14,5 +15,7 @@ __all__ = [
     "PublicAgentHttpServer",
     "PublicAgentIntakeResult",
     "PublicAgentSandboxRenderer",
+    "SandboxAudioClip",
+    "SandboxAudioStore",
     "create_public_agent_http_app",
 ]
