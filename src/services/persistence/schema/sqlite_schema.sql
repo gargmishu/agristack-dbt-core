@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS session_extraction_details (
         CHECK (extraction_confidence >= 0.0 AND extraction_confidence <= 1.0),
     extracted_district TEXT,
     extracted_crop_type TEXT,
+    extracted_survey_number TEXT,
     processing_state TEXT NOT NULL
         CHECK (processing_state IN ('STAGED', 'SUPERSEDED', 'COMMITTED')),
     created_at TEXT NOT NULL,

@@ -14,9 +14,9 @@ The Orchestrator Brain coordinates the policy evaluation pipeline from structure
                                ▼
  ┌─────────────────────────────────────────────────────────────┐
  │       GATE 2: INTAKE & INTENT VALIDATION GATE (LAYER 4)     │
- │  - Intent Classification (apply_subsidy vs status inquiry)  │
- │  - Mandatory Entity Completeness (District, Crop Name)      │
- │  - Multi-Turn Conversational Re-Prompt Loop (Attempts <= 3) │
+ │  - Intent Classification (greeting menu, apply, status)     │
+ │  - Mandatory Triad (District, Crop Name, Survey/Khasra No.) │
+ │  - Progressive Multi-Turn Clarification & Officer Fallback  │
  └─────────────────────────────┬───────────────────────────────┘
                                │
                                ▼
@@ -57,20 +57,16 @@ The Three-Gate Governance Architecture begins at **Gate 1**, encapsulated in Lay
   * `APPLY_SUBSIDY`: Initiates seasonal crop damage relief claim flow.
   * `CHECK_STATUS`: Directs query to read-only citizen status ledger lookup.
   * `SUBMIT_APPEAL`: Routes rejected claim context to caseworker appellate review queue.
-  * `GRIEVANCE_REDIRECTION` / `SCHEME_INQUIRY`: Routes to read-only informational portal.
+  * `GRIEVANCE_REDIRECTION` / `SCHEME_INQUIRY`: Presents a non-consuming bilingual service menu (`1` Apply for crop loss relief, `2` Check claim status, `3` File an appeal) without consuming a claim-clarification attempt.
 
 ### 3.2 Mandatory Entity Completeness & Multi-Turn Correction Loops
-* For `APPLY_SUBSIDY` claims, the system asserts the presence of mandatory domain entities:
+* For straight-through `APPLY_SUBSIDY` claims, the system requires all three parcel-verification entities:
   * `DISTRICT`
   * `CROP_NAME`
-*(Note: Land parcel survey numbers are optional during initial Gate 2 intake and are resolved during Gate 3 cadastral registry cross-matching).*
-* **Multi-Turn Conversational Re-Prompt Logic:**
-  * If any mandatory domain entity is missing and conversational attempts $< 3$:
-    * Transitions state to `INFO_REQUESTED`.
-    * Returns conversational re-prompt instruction requesting the specific missing field from the citizen.
-  * If mandatory entities remain missing after $3$ attempts (attempts $\ge 3$):
-    * Halts conversational loops to prevent drop-off fatigue.
-    * Stages an escalation ticket into the District Caseworker Queue (`ROUTE_FOR_MANUAL_REVIEW`).
+  * `SURVEY_NUMBER` *(Khasra / cadastral parcel identifier)*
+* **Multi-Turn Conversational Re-Prompt & Officer-Lookup Fallback:**
+  * When mandatory entities are missing and the citizen is progressively supplying requested slots (or stalled attempts remain below $3$), the orchestrator transitions state to `INFO_REQUESTED` and prompts for the next missing field while carrying forward previously verified session entities.
+  * If the citizen explicitly indicates they do not know a requested parcel identifier (for example, *"pata nahi"* / *"don't know"*) or exhausts stalled clarification attempts ($\ge 3$), the orchestrator halts re-prompting and stages an escalation ticket into the District Caseworker Queue (`ROUTE_FOR_MANUAL_REVIEW`) for officer cadastral lookup.
 
 ---
 

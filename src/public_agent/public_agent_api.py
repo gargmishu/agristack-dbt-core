@@ -193,10 +193,16 @@ class PublicAgentApi:
             Validated NotificationRequestPayload.
         """
         outcome = orchestration_result.governance_outcome
+        is_greeting_menu = orchestration_result.is_greeting_menu
         missing_entity: DomainEntityKey | None = None
 
-        if outcome.governance_action == GovernanceAction.REQUEST_MORE_INFO:
+        if outcome.governance_action == GovernanceAction.REQUEST_MORE_INFO and not is_greeting_menu:
             missing_entity = cls._resolve_first_missing_entity(orchestration_result)
+
+        domain_entities = orchestration_result.extracted_entities.domain_entities
+        raw_district = domain_entities.get(DomainEntityKey.DISTRICT)
+        raw_crop = domain_entities.get(DomainEntityKey.CROP_NAME)
+        raw_survey = domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
 
         return NotificationRequestPayload(
             session_id=intake.session_id,
@@ -207,6 +213,11 @@ class PublicAgentApi:
             escalation_case_id=outcome.escalation_case_id,
             rejection_reason=outcome.rejection_reason,
             missing_entity=missing_entity,
+            is_greeting_menu=is_greeting_menu,
+            verified_district=str(raw_district).strip() if raw_district else None,
+            verified_crop_name=str(raw_crop).strip() if raw_crop else None,
+            verified_survey_number=str(raw_survey).strip() if raw_survey else None,
+            verified_season=orchestration_result.active_season,
         )
 
     @staticmethod
@@ -215,7 +226,11 @@ class PublicAgentApi:
     ) -> DomainEntityKey:
         """Identifies the first missing mandatory subsidy entity for citizen clarification."""
         extracted_domain_entities = orchestration_result.extracted_entities.domain_entities
-        for mandatory_key in (DomainEntityKey.DISTRICT, DomainEntityKey.CROP_NAME):
+        for mandatory_key in (
+            DomainEntityKey.DISTRICT,
+            DomainEntityKey.CROP_NAME,
+            DomainEntityKey.SURVEY_NUMBER,
+        ):
             raw_entity_value = extracted_domain_entities.get(mandatory_key)
             if raw_entity_value is None or not str(raw_entity_value).strip():
                 return mandatory_key

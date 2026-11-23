@@ -76,6 +76,7 @@ CREATE TABLE session_extraction_details (
     extraction_confidence DECIMAL(4, 3) CHECK (extraction_confidence >= 0.000 AND extraction_confidence <= 1.000),
     extracted_district VARCHAR(100),
     extracted_crop_type VARCHAR(100),
+    extracted_survey_number VARCHAR(64),
     reported_anomaly VARCHAR(200),
     processing_state processing_state_enum NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

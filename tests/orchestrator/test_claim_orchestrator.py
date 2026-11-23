@@ -3,6 +3,7 @@ from typing import Final
 
 import pytest
 
+from src.config.service_settings import get_active_crop_season
 from src.data_models.common import (
     ApplicationIntent,
     ChannelType,
@@ -138,16 +139,18 @@ async def test_claim_orchestrator_full_cycle_anti_double_dipping() -> None:
         },
     )
 
-    approved_ledger = {(MOCK_CITIZEN_TOKEN, "KHARIF-2026")}
-    result = await orchestrator.execute_orchestration_cycle(
+    active_season = get_active_crop_season(intake.received_at)
+    approved_ledger = {(MOCK_CITIZEN_TOKEN, active_season)}
+    duplicate_result = await orchestrator.execute_orchestration_cycle(
         intake=intake,
         extracted_entities=valid_extracted,
         approved_payouts_ledger=approved_ledger,
+        active_season=active_season,
     )
 
-    assert result.governance_outcome.governance_action == GovernanceAction.AUTO_REJECT
+    assert duplicate_result.governance_outcome.governance_action == GovernanceAction.AUTO_REJECT
     assert (
-        result.governance_outcome.rejection_reason
+        duplicate_result.governance_outcome.rejection_reason
         == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON
     )
 
@@ -235,7 +238,7 @@ async def test_claim_orchestrator_exhausted_attempts_escalates_with_missing_enti
     partial_extracted = ExtractedEntityPayload(
         application_intent=ApplicationIntent.APPLY_SUBSIDY,
         ai_confidence_score=0.70,
-        domain_entities={DomainEntityKey.DISTRICT: "Karnal"},  # Missing crop_name on attempt 3
+        domain_entities={DomainEntityKey.DISTRICT: "Karnal"},
     )
 
     result = await orchestrator.execute_orchestration_cycle(
@@ -285,16 +288,127 @@ async def test_claim_orchestrator_merges_prior_session_entities_across_turns() -
             extracted_entities=ExtractedEntityPayload(
                 application_intent=ApplicationIntent.APPLY_SUBSIDY,
                 ai_confidence_score=0.91,
-                domain_entities={DomainEntityKey.CROP_NAME: "Wheat"},
+                domain_entities={},
             ),
             attempt_count=2,
         )
-        assert turn_2_result.requires_reprompt is False
+        assert turn_2_result.requires_reprompt is True
         assert turn_2_result.extracted_entities.domain_entities == {
             DomainEntityKey.DISTRICT: "Pune",
-            DomainEntityKey.CROP_NAME: "Wheat",
+            DomainEntityKey.CROP_NAME: "गेहूं",
         }
-        assert turn_2_result.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
+
+        turn_3_intake = turn_1_intake.model_copy(
+            update={"unprocessed_input_content": "204/1", "received_at": datetime.now(UTC)}
+        )
+        turn_3_result = await orchestrator.execute_orchestration_cycle(
+            intake=turn_3_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={DomainEntityKey.SURVEY_NUMBER: "204/1"},
+            ),
+            attempt_count=3,
+        )
+        assert turn_3_result.requires_reprompt is False
+        assert turn_3_result.extracted_entities.domain_entities == {
+            DomainEntityKey.DISTRICT: "Pune",
+            DomainEntityKey.CROP_NAME: "गेहूं",
+            DomainEntityKey.SURVEY_NUMBER: "204/1",
+        }
+        assert turn_3_result.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_orchestrator_greeting_menu_and_unknown_khasra_escalation() -> None:
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    case_service = CaseManagementService()
+    try:
+        orchestrator = ClaimOrchestrator(
+            case_management_service=case_service,
+            ledger_persistence_service=persistence_service,
+        )
+        greeting_intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-greeting-unknown-01",
+            tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+            channel_type=ChannelType.WHATSAPP,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.HINDI,
+            unprocessed_input_content="hello",
+            received_at=datetime.now(UTC),
+        )
+        greeting_result = await orchestrator.execute_orchestration_cycle(
+            intake=greeting_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.SCHEME_INQUIRY,
+                ai_confidence_score=0.91,
+                domain_entities={},
+            ),
+            attempt_count=1,
+        )
+        assert greeting_result.is_greeting_menu is True
+        assert greeting_result.requires_reprompt is True
+        assert persistence_service.fetch_next_attempt_count("sess-greeting-unknown-01") == 1
+
+        district_intake = greeting_intake.model_copy(
+            update={"unprocessed_input_content": "barabanki", "received_at": datetime.now(UTC)}
+        )
+        district_result = await orchestrator.execute_orchestration_cycle(
+            intake=district_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={},
+            ),
+            attempt_count=1,
+        )
+        assert district_result.requires_reprompt is True
+        assert district_result.extracted_entities.domain_entities == {
+            DomainEntityKey.DISTRICT: "Barabanki"
+        }
+
+        crop_intake = greeting_intake.model_copy(
+            update={"unprocessed_input_content": "makhana", "received_at": datetime.now(UTC)}
+        )
+        crop_result = await orchestrator.execute_orchestration_cycle(
+            intake=crop_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={},
+            ),
+            attempt_count=2,
+        )
+        assert crop_result.requires_reprompt is True
+        assert crop_result.extracted_entities.domain_entities == {
+            DomainEntityKey.DISTRICT: "Barabanki",
+            DomainEntityKey.CROP_NAME: "Makhana",
+        }
+
+        unknown_khasra_intake = greeting_intake.model_copy(
+            update={"unprocessed_input_content": "pata nahi", "received_at": datetime.now(UTC)}
+        )
+        unknown_result = await orchestrator.execute_orchestration_cycle(
+            intake=unknown_khasra_intake,
+            extracted_entities=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.91,
+                domain_entities={},
+            ),
+            attempt_count=3,
+        )
+        assert unknown_result.requires_reprompt is False
+        assert (
+            unknown_result.governance_outcome.governance_action
+            == GovernanceAction.ROUTE_FOR_MANUAL_REVIEW
+        )
+        assert unknown_result.caseworker_ticket_id is not None
+        staged_ticket = case_service.get_staged_case(unknown_result.caseworker_ticket_id)
+        assert staged_ticket is not None
+        assert staged_ticket.escalation_reason == EscalationReasonCode.MISSING_MANDATORY_ENTITIES
     finally:
         persistence_service.dispose()
 
@@ -311,7 +425,7 @@ async def test_claim_orchestrator_resolves_live_status_check_from_ledger() -> No
             payload_type=PayloadType.TEXT,
             structure_level=StructureLevel.FREE_TEXT,
             language_locale=LanguageLocale.HINDI,
-            unprocessed_input_content="जिला करनाल धान की फसल खराब",
+            unprocessed_input_content="जिला करनाल धान की फसल खराब खसरा 204/1",
             received_at=datetime.now(UTC),
         )
         approved_turn = await orchestrator.execute_orchestration_cycle(
@@ -322,6 +436,7 @@ async def test_claim_orchestrator_resolves_live_status_check_from_ledger() -> No
                 domain_entities={
                     DomainEntityKey.DISTRICT: "Karnal",
                     DomainEntityKey.CROP_NAME: "Rice",
+                    DomainEntityKey.SURVEY_NUMBER: "204/1",
                 },
             ),
         )
@@ -349,5 +464,8 @@ async def test_claim_orchestrator_resolves_live_status_check_from_ledger() -> No
         assert status_result.requires_reprompt is False
         assert status_result.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
         assert status_result.governance_outcome.disbursement_txn_id == approved_txn_id
+        assert status_result.extracted_entities.domain_entities[DomainEntityKey.SURVEY_NUMBER] == (
+            "204/1"
+        )
     finally:
         persistence_service.dispose()

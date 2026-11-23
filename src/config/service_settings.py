@@ -8,6 +8,7 @@ See: .agents/skills/zero-trust-security/SKILL.md (Section 2: Fail-Fast Configura
 """
 
 import os
+from datetime import UTC, datetime
 from typing import Final
 
 from src.errors.service_errors import ServiceConfigurationError
@@ -15,8 +16,13 @@ from src.errors.service_errors import ServiceConfigurationError
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
 _DEFAULT_DATABASE_URL: Final[str] = "sqlite:///./agristack_pilot.db"
+_KHARIF_START_MONTH: Final[int] = 6
+_KHARIF_END_MONTH: Final[int] = 11
+_ZAID_START_MONTH: Final[int] = 4
+_ZAID_END_MONTH: Final[int] = 5
 
 __all__ = [
+    "get_active_crop_season",
     "get_agristack_api_key",
     "get_agristack_endpoint",
     "get_bhashini_api_key",
@@ -35,6 +41,7 @@ __all__ = [
     "get_scheme_policy_endpoint",
     "get_slm_api_key",
     "get_slm_endpoint",
+    "get_slm_model_name",
     "is_production",
 ]
 
@@ -81,6 +88,7 @@ def get_slm_endpoint() -> str | None:
     Raises:
         ServiceConfigurationError: In production if 'SLM_API_ENDPOINT' is missing or empty.
     """
+    # TODO(TODO.md#LLM-01): Enforce egress domain allowlisting for live external LLM endpoints.
     return _get_service_setting("SLM_API_ENDPOINT", "Sovereign SLM Endpoint")
 
 
@@ -90,6 +98,7 @@ def get_slm_api_key() -> str | None:
     Raises:
         ServiceConfigurationError: In production if 'SLM_API_KEY' is missing or empty.
     """
+    # TODO(TODO.md#LLM-01): Load live external LLM API keys from a managed secret vault.
     return _get_service_setting("SLM_API_KEY", "Sovereign SLM API Key")
 
 
@@ -222,6 +231,36 @@ def get_database_url() -> str:
         "DATABASE_URL", "Relational Database Connection URL", is_required_in_production=True
     )
     return configured_url or _DEFAULT_DATABASE_URL
+
+
+def get_slm_model_name() -> str | None:
+    """Returns optional SLM model identifier for structured chat-completions extraction."""
+    # TODO(TODO.md#LLM-01): Validate configured model identifiers against approved sovereign
+    # or zero-retention hosted LLM model allowlists in production deployments.
+    raw_model = os.getenv("SLM_MODEL_NAME")
+    return raw_model.strip() if raw_model and raw_model.strip() else None
+
+
+def get_active_crop_season(reference_timestamp: datetime | None = None) -> str:
+    """Resolves the active agricultural season from ACTIVE_CROP_SEASON or the UTC calendar.
+
+    Follows Indian agricultural season boundaries when `ACTIVE_CROP_SEASON` is unset:
+    - Kharif: June–November (`KHARIF-<YYYY>`)
+    - Zaid: April–May (`ZAID-<YYYY>`)
+    - Rabi: December–March (`RABI-<YYYY>`)
+    """
+    configured_season = os.getenv("ACTIVE_CROP_SEASON")
+    if configured_season and configured_season.strip():
+        return configured_season.strip().upper()
+
+    effective_timestamp = reference_timestamp or datetime.now(UTC)
+    month = effective_timestamp.month
+    year = effective_timestamp.year
+    if _KHARIF_START_MONTH <= month <= _KHARIF_END_MONTH:
+        return f"KHARIF-{year}"
+    if _ZAID_START_MONTH <= month <= _ZAID_END_MONTH:
+        return f"ZAID-{year}"
+    return f"RABI-{year}"
 
 
 # -----------------------------------------------------------------------------

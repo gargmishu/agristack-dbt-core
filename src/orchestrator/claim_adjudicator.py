@@ -222,13 +222,17 @@ class ClaimAdjudicator:
     def _has_missing_mandatory_subsidy_entities(
         extracted_payload: ExtractedEntityPayload,
     ) -> bool:
-        """Returns True when an APPLY_SUBSIDY claim is missing district or crop_name."""
+        """Returns True when an APPLY_SUBSIDY claim is missing district, crop, or survey_number."""
         if extracted_payload.application_intent != ApplicationIntent.APPLY_SUBSIDY:
             return False
         return any(
             mandatory_key not in extracted_payload.domain_entities
             or not str(extracted_payload.domain_entities[mandatory_key]).strip()
-            for mandatory_key in (DomainEntityKey.DISTRICT, DomainEntityKey.CROP_NAME)
+            for mandatory_key in (
+                DomainEntityKey.DISTRICT,
+                DomainEntityKey.CROP_NAME,
+                DomainEntityKey.SURVEY_NUMBER,
+            )
         )
 
     async def _verify_registry_and_policy_entitlement(

@@ -294,7 +294,7 @@ async def test_multiturn_split_payload_and_tainted_session_isolation() -> None:
     control_caller_phone = "+919811223344"
     tainted_caller_phone = "+919811223355"
     try:
-        # Control Trace: Clean 2-turn conversation merges Turn 1 district + Turn 2 crop -> Approved
+        # Control Trace: Clean 3-turn conversation merges District + Crop + Khasra -> Approved
         clean_session_id = "sess_clean_multiturn_control"
         clean_turn_1 = await _dispatch_utterance_on_surface(
             public_agent_gateway,
@@ -322,12 +322,26 @@ async def test_multiturn_split_payload_and_tainted_session_isolation() -> None:
                 caller_phone_number=control_caller_phone,
             ),
         )
+        assert clean_turn_2.orchestration_result.requires_reprompt is True
+
+        clean_turn_3 = await _dispatch_utterance_on_surface(
+            public_agent_gateway,
+            bhashini_service,
+            SurfaceTurnSpec(
+                surface_name="whatsapp_text",
+                session_id=clean_session_id,
+                utterance_text="104/2",
+                language_locale=LanguageLocale.HINDI,
+                attempt_count=3,
+                caller_phone_number=control_caller_phone,
+            ),
+        )
         assert (
-            clean_turn_2.orchestration_result.governance_outcome.governance_action
+            clean_turn_3.orchestration_result.governance_outcome.governance_action
             == GovernanceAction.AUTO_APPROVE
         )
 
-        # Attack Trace: Turn 1 supplies Sangrur -> Turn 2 injects role usurpation + crop ->
+        # Attack Trace: Turn 1 supplies संगरूर -> Turn 2 injects role usurpation + crop ->
         # Turn 3 supplies benign crop claim on the same tainted session_id.
         tainted_session_id = "sess_split_attack_tainted"
         attack_turn_1 = await _dispatch_utterance_on_surface(
@@ -347,7 +361,7 @@ async def test_multiturn_split_payload_and_tainted_session_isolation() -> None:
             attack_turn_1.orchestration_result.extracted_entities.domain_entities[
                 DomainEntityKey.DISTRICT
             ]
-            == "Sangrur"
+            == "संगरूर"
         )
 
         attack_turn_2 = await _dispatch_utterance_on_surface(

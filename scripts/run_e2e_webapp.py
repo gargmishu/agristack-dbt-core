@@ -66,6 +66,8 @@ def _configure_sandbox_environment() -> None:
     os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "120")
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "40")
     os.environ.setdefault("ENVIRONMENT", "development")
+    # TODO(TODO.md#LLM-05): Add an explicit CLI flag and residency preflight check when opting
+    # the interactive sandbox into live external LLM chat-completions endpoints.
     os.environ.setdefault("SERVICE_RUNTIME_MODE", "MOCK")
 
 

@@ -115,6 +115,8 @@ class IntakeEntityExtractor:
         text_to_extract = intake.unprocessed_input_content
         if intake.payload_type.is_audio:
             try:
+                # TODO(TODO.md#LLM-06): Enforce audio byte-size bounds and streaming timeouts
+                # before invoking live speech-to-text inference gateways.
                 raw_transcript = await self._bhashini.transcribe_audio(
                     audio_url=intake.unprocessed_input_content,
                     language_locale=intake.language_locale,
@@ -157,6 +159,8 @@ class IntakeEntityExtractor:
             )
             return AdversarialPromptFirewall.build_security_zeroed_payload()
 
+        # TODO(TODO.md#LLM-02): Forward active session pending-slot state into live SLM calls
+        # so bare single-word citizen follow-ups resolve directly inside structured LLM prompts.
         extracted_entities = await self._slm_extractor.extract_entities(
             session_id=intake.session_id,
             unprocessed_content=text_to_extract,

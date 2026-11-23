@@ -1,14 +1,14 @@
-"""Layer 3 AI Perception: Deterministic Vernacular & Bilingual Entity Parser.
+"""Layer 3 AI Perception: Open-Vocabulary Vernacular & Bilingual Entity Parser.
 
 Extracts structured agricultural domain entities (district, taluka, village, crop variety,
 cadastral survey number, acreage, bank account suffix) and citizen intent from natural
-Hindi (Devanagari), Romanized Hinglish, and English text without fabricating unstated fields.
+Hindi (Devanagari), Romanized Hinglish, and English text using grammatical context frames
+and session-aware pending-slot resolution—without hardcoded district gazetteers or crop lists.
 
-Why pair heuristic vernacular parsing with offline simulation?
-Interactive citizen testing across WhatsApp, IVR speech-to-text (which emits Devanagari Hindi
-or Romanized Hinglish), and SMS requires parsing the exact entities spoken or typed by a human
-user so multi-turn Gate 2 completeness checks and Gate 3 policy adjudications reflect real
-conversational inputs rather than static canned fixtures.
+Why pair open-vocabulary structural parsing with offline simulation?
+Interactive citizen testing across WhatsApp, IVR speech-to-text, and SMS must accept any
+administrative district or regional crop variety spoken by a citizen rather than restricting
+inputs to a static lookup dictionary, while avoiding fabrication of unstated fields.
 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 3.5)
 See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.1)
@@ -31,312 +31,271 @@ __all__ = ["VernacularEntityParser"]
 
 _COMPLETE_EXTRACTION_CONFIDENCE: Final[float] = 0.94
 _PARTIAL_EXTRACTION_CONFIDENCE: Final[float] = 0.91
+_MAX_BARE_NOMINAL_TOKENS: Final[int] = 2
 
 _DEVANAGARI_DIGIT_TRANSLATION: Final[dict[int, int]] = str.maketrans("०१२३४५६७८९", "0123456789")
 
-# Canonical crop mapping across English, Romanized Hinglish/Punjabi/Marathi, and Devanagari
-_CROP_SYNONYM_MAP: Final[dict[str, str]] = {
-    "rice": "Rice",
-    "paddy": "Rice",
-    "chawal": "Rice",
-    "chaawal": "Rice",
-    "dhan": "Rice",
-    "dhaan": "Rice",
-    "basmati": "Rice",
-    "चावल": "Rice",
-    "धान": "Rice",
-    "बासमती": "Rice",
-    "wheat": "Wheat",
-    "gehu": "Wheat",
-    "gehun": "Wheat",
-    "kanak": "Wheat",
-    "गेहूं": "Wheat",
-    "गेहूँ": "Wheat",
-    "कनक": "Wheat",
-    "sugarcane": "Sugarcane",
-    "ganna": "Sugarcane",
-    "ganne": "Sugarcane",
-    "ikh": "Sugarcane",
-    "गन्ना": "Sugarcane",
-    "गन्ने": "Sugarcane",
-    "ईख": "Sugarcane",
-    "cotton": "Cotton",
-    "kapas": "Cotton",
-    "kapaas": "Cotton",
-    "narma": "Cotton",
-    "कपास": "Cotton",
-    "नरमा": "Cotton",
-    "maize": "Maize",
-    "corn": "Maize",
-    "makka": "Maize",
-    "makki": "Maize",
-    "मक्का": "Maize",
-    "मक्की": "Maize",
-    "mustard": "Mustard",
-    "sarso": "Mustard",
-    "sarson": "Mustard",
-    "सरसों": "Mustard",
-    "राई": "Mustard",
-    "millet": "Millet",
-    "bajra": "Millet",
-    "jowar": "Millet",
-    "ragi": "Millet",
-    "बाजरा": "Millet",
-    "ज्वार": "Millet",
-    "रागी": "Millet",
-    "soybean": "Soybean",
-    "soyabean": "Soybean",
-    "सोयाबीन": "Soybean",
-    "chickpea": "Chickpea",
-    "chana": "Chickpea",
-    "gram": "Chickpea",
-    "चना": "Chickpea",
-    "pulses": "Pulses",
-    "moong": "Pulses",
-    "urad": "Pulses",
-    "arhar": "Pulses",
-    "tur": "Pulses",
-    "lentil": "Pulses",
-    "मूंग": "Pulses",
-    "अरहर": "Pulses",
-    "दाल": "Pulses",
-    "potato": "Potato",
-    "potatoes": "Potato",
-    "aloo": "Potato",
-    "alu": "Potato",
-    "आलू": "Potato",
-    "onion": "Onion",
-    "onions": "Onion",
-    "pyaaz": "Onion",
-    "pyaz": "Onion",
-    "kanda": "Onion",
-    "प्याज": "Onion",
-    "प्याज़": "Onion",
-    "कांदा": "Onion",
-    "tomato": "Tomato",
-    "tomatoes": "Tomato",
-    "tamatar": "Tomato",
-    "टमाटर": "Tomato",
-    "groundnut": "Groundnut",
-    "peanut": "Groundnut",
-    "moongfali": "Groundnut",
-    "mungfali": "Groundnut",
-    "मूंगफली": "Groundnut",
-}
-
-# Gazetteer of major agricultural districts (Romanized lowercase + Devanagari -> Canonical English)
-_DISTRICT_GAZETTEER: Final[dict[str, str]] = {
-    "sangrur": "Sangrur",
-    "संगरूर": "Sangrur",
-    "karnal": "Karnal",
-    "करनाल": "Karnal",
-    "pune": "Pune",
-    "पुणे": "Pune",
-    "nashik": "Nashik",
-    "नाशिक": "Nashik",
-    "नासिक": "Nashik",
-    "nagpur": "Nagpur",
-    "नागपुर": "Nagpur",
-    "ludhiana": "Ludhiana",
-    "लुधियाना": "Ludhiana",
-    "patiala": "Patiala",
-    "पटियाला": "Patiala",
-    "bathinda": "Bathinda",
-    "बठिंडा": "Bathinda",
-    "amritsar": "Amritsar",
-    "अमृतसर": "Amritsar",
-    "jalandhar": "Jalandhar",
-    "जालंधर": "Jalandhar",
-    "moga": "Moga",
-    "मोगा": "Moga",
-    "mansa": "Mansa",
-    "मानसा": "Mansa",
-    "barnala": "Barnala",
-    "बरनाला": "Barnala",
-    "ferozepur": "Ferozepur",
-    "फिरोजपुर": "Ferozepur",
-    "hisar": "Hisar",
-    "हिसार": "Hisar",
-    "ambala": "Ambala",
-    "अंबाला": "Ambala",
-    "rohtak": "Rohtak",
-    "रोहतक": "Rohtak",
-    "sirsa": "Sirsa",
-    "सिरसा": "Sirsa",
-    "kurukshetra": "Kurukshetra",
-    "कुरुक्षेत्र": "Kurukshetra",
-    "panipat": "Panipat",
-    "पानीपत": "Panipat",
-    "sonipat": "Sonipat",
-    "सोनीपत": "Sonipat",
-    "meerut": "Meerut",
-    "मेरठ": "Meerut",
-    "varanasi": "Varanasi",
-    "वाराणसी": "Varanasi",
-    "बनारस": "Varanasi",
-    "lucknow": "Lucknow",
-    "लखनऊ": "Lucknow",
-    "gorakhpur": "Gorakhpur",
-    "गोरखपुर": "Gorakhpur",
-    "agra": "Agra",
-    "आगरा": "Agra",
-    "kanpur": "Kanpur",
-    "कानपुर": "Kanpur",
-    "prayagraj": "Prayagraj",
-    "प्रयागराज": "Prayagraj",
-    "bareilly": "Bareilly",
-    "बरेली": "Bareilly",
-    "muzaffarnagar": "Muzaffarnagar",
-    "मुजफ्फरनगर": "Muzaffarnagar",
-    "indore": "Indore",
-    "इंदौर": "Indore",
-    "bhopal": "Bhopal",
-    "भोपाल": "Bhopal",
-    "ujjain": "Ujjain",
-    "उज्जैन": "Ujjain",
-    "jabalpur": "Jabalpur",
-    "जबलपुर": "Jabalpur",
-    "jaipur": "Jaipur",
-    "जयपुर": "Jaipur",
-    "jodhpur": "Jodhpur",
-    "जोधपुर": "Jodhpur",
-    "kota": "Kota",
-    "कोटा": "Kota",
-    "bikaner": "Bikaner",
-    "बीकानेर": "Bikaner",
-    "ahmednagar": "Ahmednagar",
-    "अहमदनगर": "Ahmednagar",
-    "solapur": "Solapur",
-    "सोलापुर": "Solapur",
-    "kolhapur": "Kolhapur",
-    "कोल्हापुर": "Kolhapur",
-    "satara": "Satara",
-    "सतारा": "Satara",
-    "aurangabad": "Aurangabad",
-    "औरंगाबाद": "Aurangabad",
-    "amravati": "Amravati",
-    "अमरावती": "Amravati",
-    "patna": "Patna",
-    "पटना": "Patna",
-    "gaya": "Gaya",
-    "गया": "Gaya",
-    "muzaffarpur": "Muzaffarpur",
-    "मुजफ्फरपुर": "Muzaffarpur",
-    "ahmedabad": "Ahmedabad",
-    "अहमदाबाद": "Ahmedabad",
-    "rajkot": "Rajkot",
-    "राजकोट": "Rajkot",
-    "surat": "Surat",
-    "सूरत": "Surat",
-    "guntur": "Guntur",
-    "गुंटूर": "Guntur",
-    "warangal": "Warangal",
-    "वारंगल": "Warangal",
-    "mandya": "Mandya",
-    "मांड्या": "Mandya",
-    "mysuru": "Mysuru",
-    "mysore": "Mysuru",
-    "मैसूर": "Mysuru",
-    "thanjavur": "Thanjavur",
-    "तंजावुर": "Thanjavur",
-    "coimbatore": "Coimbatore",
-    "कोयंबटूर": "Coimbatore",
-    "cuttack": "Cuttack",
-    "कटक": "Cuttack",
-    "bardhaman": "Bardhaman",
-    "burdwan": "Bardhaman",
-    "बर्धमान": "Bardhaman",
-}
-
-_NON_PLACE_STOPWORDS: Final[frozenset[str]] = frozenset(
+# Grammatical function words, generic agrarian nouns, and administrative keywords excluded
+# from open-vocabulary place/crop capture slots so structural frames never misclassify stopwords.
+_NON_ENTITY_STOPWORDS: Final[frozenset[str]] = frozenset(
     {
+        "aap",
+        "aapka",
         "aavedan",
         "account",
+        "adhikari",
+        "apna",
+        "apne",
+        "apni",
+        "appeal",
         "application",
+        "apply",
         "april",
+        "arzi",
         "august",
+        "aur",
         "baadh",
         "bank",
+        "barbad",
         "barish",
+        "beema",
         "bima",
+        "block",
+        "check",
         "claim",
+        "compensation",
         "crop",
+        "daftar",
         "damage",
+        "damaged",
         "december",
+        "destroyed",
         "detail",
         "details",
         "din",
+        "dist",
+        "district",
         "drought",
+        "ekad",
+        "ekar",
+        "eligibility",
         "english",
         "farm",
+        "farmer",
         "farming",
         "fasal",
         "february",
         "field",
         "flood",
+        "for",
         "form",
+        "from",
+        "gaon",
+        "gram",
+        "grievance",
+        "haan",
+        "hai",
         "hail",
+        "hain",
+        "harvest",
         "help",
         "hindi",
+        "ho",
+        "hoon",
+        "hua",
+        "hui",
+        "hun",
+        "in",
+        "incomplete",
         "india",
         "info",
         "information",
         "inquiry",
+        "installment",
+        "is",
         "january",
+        "jankari",
+        "ji",
+        "jila",
         "july",
         "june",
+        "ka",
+        "kab",
+        "kahan",
+        "kar",
+        "karna",
+        "karo",
+        "ke",
+        "kharab",
         "kharif",
+        "khasra",
         "khata",
         "khet",
         "kheti",
+        "ki",
         "kisan",
+        "kist",
+        "ko",
+        "krishi",
+        "kya",
+        "land",
+        "level",
         "loss",
+        "madad",
         "mahina",
+        "main",
         "march",
         "may",
+        "me",
+        "mein",
         "mera",
         "mere",
         "meri",
+        "missing",
         "mobile",
         "monsoon",
+        "muavza",
         "muawza",
+        "mujhe",
+        "my",
+        "naam",
+        "nahi",
+        "name",
+        "niyam",
+        "no",
         "november",
+        "nuksaan",
         "nuksan",
+        "number",
         "october",
+        "office",
+        "officer",
+        "ok",
+        "okay",
+        "on",
+        "paidawar",
         "paisa",
+        "par",
+        "parcel",
+        "patrata",
+        "payment",
         "phone",
+        "pind",
         "plot",
+        "pm",
+        "policy",
         "problem",
+        "punarvichar",
         "rabi",
         "rahat",
         "rain",
+        "reconsider",
+        "reject",
+        "rejected",
+        "relief",
+        "review",
+        "rule",
+        "rules",
+        "rupaye",
+        "rupees",
         "saal",
+        "sahayata",
         "samasya",
+        "sankhya",
+        "scheme",
+        "se",
         "season",
         "september",
-        "scheme",
+        "shikayat",
         "sookha",
+        "state",
         "status",
         "subsidy",
         "survey",
+        "tahsil",
+        "taluka",
+        "tehsil",
+        "the",
         "time",
+        "to",
         "toofan",
+        "track",
+        "vich",
+        "village",
+        "was",
+        "water",
         "weather",
+        "with",
+        "yes",
         "yojana",
+        "zaid",
         "zameen",
+        "zila",
+        "zilla",
+        "अधिकारी",
+        "अपना",
+        "अपनी",
+        "अपने",
+        "अपील",
         "आवेदन",
+        "और",
+        "का",
+        "किसान",
+        "किस्त",
+        "की",
+        "कृषि",
+        "के",
+        "को",
+        "क्या",
+        "खराब",
+        "खसरा",
         "खाता",
         "खेत",
         "खेती",
+        "गांव",
+        "गाँव",
+        "ग्राम",
+        "जी",
+        "जानकारी",
+        "जिला",
+        "ज़िला",
+        "जिले",
+        "ज़िले",
+        "तहसील",
+        "तालुका",
+        "दफ्तर",
+        "नियम",
+        "नुकसान",
+        "नंबर",
+        "नहीं",
+        "पात्रता",
+        "पैदावार",
         "फसल",
         "बारिश",
         "बाढ़",
+        "बर्बाद",
         "बीमा",
         "मदद",
         "मुआवजा",
+        "मुझे",
+        "मेरा",
+        "मेरी",
+        "मेरे",
+        "में",
         "योजना",
         "राहत",
+        "शिकायत",
+        "सब्सिडी",
+        "सर्वे",
+        "सहायता",
+        "से",
         "सूखा",
+        "स्टेटस",
+        "स्थिति",
+        "हां",
+        "है",
+        "हैं",
+        "हो",
     }
 )
 
@@ -372,6 +331,7 @@ _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS: Final[tuple[str, ...]] = (
     "drought",
     "sookha",
     "muawza",
+    "muavza",
     "rahat",
     "compensation",
     "relief",
@@ -389,6 +349,7 @@ _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS: Final[tuple[str, ...]] = (
 _SUBSIDY_NOUN_KEYWORDS: Final[tuple[str, ...]] = (
     "subsidy",
     "bima",
+    "beema",
     "claim",
     "sahayata",
     "सब्सिडी",
@@ -430,7 +391,30 @@ _SCHEME_INQUIRY_KEYWORDS: Final[tuple[str, ...]] = (
     "नियम",
 )
 
-_TOKEN_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"[^\w\u0900-\u097F/.\-]+", re.UNICODE)
+_MENU_OPTION_INTENT_MAP: Final[dict[str, ApplicationIntent]] = {
+    "1": ApplicationIntent.APPLY_SUBSIDY,
+    "2": ApplicationIntent.CHECK_STATUS,
+    "3": ApplicationIntent.SUBMIT_APPEAL,
+}
+
+_UNKNOWN_ENTITY_REPLY_KEYWORDS: Final[tuple[str, ...]] = (
+    "pata nahi",
+    "nahi pata",
+    "yaad nahi",
+    "nahi yaad",
+    "don't know",
+    "dont know",
+    "not sure",
+    "no idea",
+    "पता नहीं",
+    "नहीं पता",
+    "याद नहीं",
+)
+
+_NOMINAL_WORD_TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z\u0900-\u097F]{2,32}$",
+    re.UNICODE,
+)
 
 _DISTRICT_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:zila|zilla|jila|district|dist|ज़िला|जिला)\s*[:\-]?\s*([A-Za-z\u0900-\u097F]{2,32})",
@@ -450,21 +434,58 @@ _VILLAGE_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _LOCATIVE_POSTPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"([A-Za-z\u0900-\u097F]{3,32})\s+(?:mein|me|vich|में)(?=$|[\s,.;:!?।])",
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{3,32})\s+(?:mein|me|vich|में)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _LOCATIVE_PREPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\b(?:in|from)\s+([A-Za-z]{3,32})\b",
     re.IGNORECASE,
 )
+
+_CROP_POSSESSIVE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
+    r"(?:ki|ka|ke|की|का|के)\s+"
+    r"(?:fasal|kheti|paidawar|bima|beema|nuksan|nuksaan|muawza|muavza|"
+    r"फसल|खेती|पैदावार|बीमा|नुकसान|मुआवजा)(?=$|[\s,.;:!?।])",
+    re.IGNORECASE | re.UNICODE,
+)
+_CROP_COMPOUND_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
+    r"(?:crop|harvest|fasal|kheti|फसल|खेती)(?=$|[\s,.;:!?।])",
+    re.IGNORECASE | re.UNICODE,
+)
+_CROP_COLON_LABEL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:crop|fasal|फसल)(?:\s+(?:name|naam|नाम|variety))?(?:\s+(?:is|hai|है))?"
+    r"\s*[:\-]\s*([A-Za-z\u0900-\u097F]{2,28})",
+    re.IGNORECASE | re.UNICODE,
+)
+_CROP_CLAUSE_LABEL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[,;।])\s*(?:crop|fasal|फसल)(?:\s+(?:name|naam|नाम|is|hai|है))?\s+"
+    r"([A-Za-z\u0900-\u097F]{2,28})(?=$|[\s,.;:!?।])",
+    re.IGNORECASE | re.UNICODE,
+)
+_CROP_DAMAGE_SUBJECT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
+    r"(?:barish\s+se\s+|baadh\s+se\s+|sookha\s+se\s+|बाढ़\s+से\s+|बारिश\s+से\s+)?"
+    r"(?:kharab|barbad|damaged|destroyed|खराब|बर्बाद)(?=$|[\s,.;:!?।])",
+    re.IGNORECASE | re.UNICODE,
+)
+_CROP_FOR_PREPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\bfor\s+([A-Za-z]{3,28})\b",
+    re.IGNORECASE,
+)
+
 _SURVEY_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:survey|khasra|khewat|gat|plot|खसरा|सर्वे)"
+    r"(?:survey|khasra|khewat|gat|plot|parcel|खसरा|सर्वे)"
     r"(?:\s*(?:no|number|num|sankhya|नंबर|संख्या|#))?\s*[:\-]?\s*"
     r"([0-9A-Za-z/\-_]{2,24})",
     re.IGNORECASE | re.UNICODE,
 )
 _SURVEY_SLASH_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:^|[\s,.;:!?।])(\d{1,4}/[0-9A-Za-z]+|LAND-REC-\d+|INVALID[-_A-Za-z0-9]*)(?=$|[\s,.;:!?।])"
+)
+_BARE_SURVEY_REPLY_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(?:\d{2,5}[A-Za-z]?|\d{1,4}[-/][0-9A-Za-z]+)$"
 )
 _ACREAGE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:^|[\s,.;:!?।])(\d+(?:\.\d+)?)\s*(?:acres?|ekad|ekar|एकड़|एकड)(?=$|[\s,.;:!?।])",
@@ -481,24 +502,18 @@ _SENTINEL_DISTRICT_PATTERN: Final[re.Pattern[str]] = re.compile(
 
 
 class VernacularEntityParser:
-    """Stateless parser extracting citizen domain entities across Hindi, Hinglish, and English."""
+    """Stateless open-vocabulary parser extracting citizen entities from structural frames."""
 
     # -------------------------------------------------------------------------
-    # Primary Public Workflow Entrypoint
+    # Primary Public Workflow Entrypoints
     # -------------------------------------------------------------------------
 
     @classmethod
     def parse_citizen_text(cls, unprocessed_content: str) -> ExtractedEntityPayload | None:
-        """Parses domain entities and classifies intent when recognizable cues exist in text.
+        """Parses domain entities and classifies intent when grammatical cues exist in text.
 
-        Returns None when the text contains zero recognizable domain entities, greetings,
-        or citizen intent cues so callers can decide whether to invoke static mock fallbacks.
-
-        Args:
-            unprocessed_content: Citizen text or speech transcript in Hindi, Hinglish, or English.
-
-        Returns:
-            ExtractedEntityPayload populated strictly with user-stated entities, or None.
+        Returns None when the text contains zero recognizable structural entities, greetings,
+        or citizen intent cues so callers can apply session-aware slot filling or mock rules.
         """
         normalized_text = unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).strip()
         if not normalized_text:
@@ -510,13 +525,17 @@ class VernacularEntityParser:
             return None
 
         resolved_intent = classified_intent or ApplicationIntent.APPLY_SUBSIDY
-        has_mandatory_subsidy_pair = (
-            DomainEntityKey.DISTRICT in extracted_entities
-            and DomainEntityKey.CROP_NAME in extracted_entities
+        has_mandatory_subsidy_triad = all(
+            mandatory_key in extracted_entities
+            for mandatory_key in (
+                DomainEntityKey.DISTRICT,
+                DomainEntityKey.CROP_NAME,
+                DomainEntityKey.SURVEY_NUMBER,
+            )
         )
         confidence_score = (
             _COMPLETE_EXTRACTION_CONFIDENCE
-            if has_mandatory_subsidy_pair
+            if has_mandatory_subsidy_triad
             else _PARTIAL_EXTRACTION_CONFIDENCE
         )
 
@@ -528,28 +547,82 @@ class VernacularEntityParser:
             is_structured_menu_bypass=False,
         )
 
+    @classmethod
+    def resolve_pending_slot_reply(
+        cls,
+        unprocessed_content: str,
+        expected_entity: DomainEntityKey,
+    ) -> str | None:
+        """Resolves a short open-vocabulary nominal reply into the session's active pending slot."""
+        if not cls.is_bare_nominal_reply(unprocessed_content):
+            return None
+
+        trimmed = unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).strip(".,!?-:;। ")
+        is_survey_token = _BARE_SURVEY_REPLY_PATTERN.fullmatch(trimmed) is not None
+        if expected_entity == DomainEntityKey.SURVEY_NUMBER:
+            return trimmed if is_survey_token else None
+
+        if is_survey_token:
+            return None
+        return cls._canonicalize_entity_token(trimmed)
+
+    @classmethod
+    def is_bare_nominal_reply(cls, unprocessed_content: str) -> bool:
+        """Returns True if text is a short 1-2 word open-vocabulary slot value (not a command)."""
+        normalized_text = unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).strip()
+        trimmed = normalized_text.strip(".,!?-:;। ")
+        if not trimmed or cls.is_unknown_entity_reply(unprocessed_content):
+            return False
+
+        if cls._classify_non_entity_intent(normalized_text) is not None:
+            return False
+
+        if _BARE_SURVEY_REPLY_PATTERN.fullmatch(trimmed) is not None:
+            return True
+
+        tokens = [token.strip(".,!?-:;।") for token in trimmed.split() if token.strip(".,!?-:;।")]
+        if not (1 <= len(tokens) <= _MAX_BARE_NOMINAL_TOKENS):
+            return False
+
+        return all(
+            _NOMINAL_WORD_TOKEN_PATTERN.fullmatch(token) is not None
+            and token.lower() not in _NON_ENTITY_STOPWORDS
+            for token in tokens
+        )
+
+    @staticmethod
+    def is_unknown_entity_reply(unprocessed_content: str) -> bool:
+        """Returns True when the citizen explicitly states they do not know a requested field."""
+        normalized_lower = (
+            unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).lower().strip(".,!?। ")
+        )
+        return any(keyword in normalized_lower for keyword in _UNKNOWN_ENTITY_REPLY_KEYWORDS)
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
 
     @classmethod
     def _extract_domain_entities(cls, normalized_text: str) -> DomainEntities:
-        """Collects all explicitly stated domain entities from normalized citizen text."""
+        """Collects all explicitly framed domain entities from normalized citizen text."""
         entities: DomainEntities = {}
-
-        crop_name = cls._extract_crop_name(normalized_text)
-        if crop_name is not None:
-            entities[DomainEntityKey.CROP_NAME] = crop_name
 
         district_name = cls._extract_district(normalized_text)
         if district_name is not None:
             entities[DomainEntityKey.DISTRICT] = district_name
 
-        taluka_name = cls._extract_pattern_place(_TALUKA_PATTERN, normalized_text)
+        crop_name = cls._extract_crop_name(
+            normalized_text,
+            extracted_district=district_name,
+        )
+        if crop_name is not None:
+            entities[DomainEntityKey.CROP_NAME] = crop_name
+
+        taluka_name = cls._extract_pattern_entity(_TALUKA_PATTERN, normalized_text)
         if taluka_name is not None:
             entities[DomainEntityKey.TALUKA] = taluka_name
 
-        village_name = cls._extract_pattern_place(_VILLAGE_PREFIX_PATTERN, normalized_text)
+        village_name = cls._extract_pattern_entity(_VILLAGE_PREFIX_PATTERN, normalized_text)
         if village_name is not None:
             entities[DomainEntityKey.VILLAGE] = village_name
 
@@ -567,67 +640,82 @@ class VernacularEntityParser:
 
         return entities
 
-    @staticmethod
-    def _extract_crop_name(normalized_text: str) -> str | None:
-        """Extracts canonical crop name from English, Hinglish, or Devanagari tokens."""
-        sentinel_match = _SENTINEL_CROP_PATTERN.search(normalized_text)
-        if sentinel_match is not None:
-            return sentinel_match.group(1)
-
-        tokens = [
-            token.lower().strip(".,!?")
-            for token in _TOKEN_SPLIT_PATTERN.split(normalized_text)
-            if token.strip(".,!?")
-        ]
-        for token in tokens:
-            if token in _CROP_SYNONYM_MAP:
-                return _CROP_SYNONYM_MAP[token]
-        return None
-
     @classmethod
     def _extract_district(cls, normalized_text: str) -> str | None:
-        """Extracts administrative district via sentinel, explicit label, gazetteer, or locative."""
+        """Extracts administrative district from sentinel, explicit label, or locative frame."""
         sentinel_match = _SENTINEL_DISTRICT_PATTERN.search(normalized_text)
         if sentinel_match is not None:
             return sentinel_match.group(1)
 
-        for district_pattern in (_DISTRICT_PREFIX_PATTERN, _DISTRICT_SUFFIX_PATTERN):
-            explicit_district = cls._extract_pattern_place(district_pattern, normalized_text)
-            if explicit_district is not None:
-                return explicit_district
+        district_patterns = (
+            _DISTRICT_PREFIX_PATTERN,
+            _DISTRICT_SUFFIX_PATTERN,
+            _LOCATIVE_POSTPOSITION_PATTERN,
+            _LOCATIVE_PREPOSITION_PATTERN,
+        )
+        for pattern in district_patterns:
+            candidate_district = cls._extract_pattern_entity(pattern, normalized_text)
+            if candidate_district is not None:
+                return candidate_district
+        return None
 
-        tokens = [
-            token.lower().strip(".,!?")
-            for token in _TOKEN_SPLIT_PATTERN.split(normalized_text)
-            if token.strip(".,!?")
-        ]
-        for token in tokens:
-            if token in _DISTRICT_GAZETTEER:
-                return _DISTRICT_GAZETTEER[token]
+    @classmethod
+    def _extract_crop_name(
+        cls,
+        normalized_text: str,
+        *,
+        extracted_district: str | None = None,
+    ) -> str | None:
+        """Extracts open-vocabulary crop name from possessive, compound, label, or damage frames."""
+        sentinel_match = _SENTINEL_CROP_PATTERN.search(normalized_text)
+        if sentinel_match is not None:
+            return sentinel_match.group(1)
 
-        for locative_pattern in (_LOCATIVE_POSTPOSITION_PATTERN, _LOCATIVE_PREPOSITION_PATTERN):
-            locative_district = cls._extract_pattern_place(locative_pattern, normalized_text)
-            if locative_district is not None:
-                return locative_district
+        crop_patterns = (
+            _CROP_POSSESSIVE_PATTERN,
+            _CROP_COMPOUND_PATTERN,
+            _CROP_COLON_LABEL_PATTERN,
+            _CROP_CLAUSE_LABEL_PATTERN,
+            _CROP_DAMAGE_SUBJECT_PATTERN,
+            _CROP_FOR_PREPOSITION_PATTERN,
+        )
+        for pattern in crop_patterns:
+            candidate_crop = cls._extract_pattern_entity(
+                pattern,
+                normalized_text,
+                excluded_value=extracted_district,
+            )
+            if candidate_crop is not None:
+                return candidate_crop
+        return None
 
+    @classmethod
+    def _extract_pattern_entity(
+        cls,
+        pattern: re.Pattern[str],
+        normalized_text: str,
+        *,
+        excluded_value: str | None = None,
+    ) -> str | None:
+        """Extracts and canonicalizes an open-vocabulary entity token captured by a regex frame."""
+        excluded_lower = excluded_value.lower() if excluded_value else None
+        for match in pattern.finditer(normalized_text):
+            candidate = match.group(1).strip(".,!?-:;। ")
+            candidate_lower = candidate.lower()
+            if not candidate_lower or candidate_lower in _NON_ENTITY_STOPWORDS:
+                continue
+            if excluded_lower is not None and candidate_lower == excluded_lower:
+                continue
+            return cls._canonicalize_entity_token(candidate)
         return None
 
     @staticmethod
-    def _extract_pattern_place(pattern: re.Pattern[str], normalized_text: str) -> str | None:
-        """Extracts and canonicalizes a geographic place name captured by a regex pattern."""
-        for match in pattern.finditer(normalized_text):
-            candidate = match.group(1).strip(".,!?-:")
-            candidate_lower = candidate.lower()
-            if (
-                not candidate_lower
-                or candidate_lower in _NON_PLACE_STOPWORDS
-                or candidate_lower in _CROP_SYNONYM_MAP
-            ):
-                continue
-            if candidate_lower in _DISTRICT_GAZETTEER:
-                return _DISTRICT_GAZETTEER[candidate_lower]
-            return candidate.capitalize() if candidate.isascii() else candidate
-        return None
+    def _canonicalize_entity_token(candidate: str) -> str:
+        """Normalizes ASCII tokens to Title Case while preserving Devanagari and sentinel tokens."""
+        cleaned = candidate.strip(".,!?-:;। ")
+        if cleaned.isascii() and not (cleaned.isupper() and "_" in cleaned):
+            return " ".join(part.capitalize() for part in cleaned.split())
+        return cleaned
 
     @staticmethod
     def _extract_survey_number(normalized_text: str) -> str | None:
@@ -639,6 +727,10 @@ class VernacularEntityParser:
         slash_match = _SURVEY_SLASH_PATTERN.search(normalized_text)
         if slash_match is not None:
             return slash_match.group(1)
+
+        trimmed_token = normalized_text.strip(".,!?। ")
+        if _BARE_SURVEY_REPLY_PATTERN.fullmatch(trimmed_token):
+            return trimmed_token
         return None
 
     @staticmethod
@@ -656,13 +748,27 @@ class VernacularEntityParser:
         bank_match = _BANK_LAST4_PATTERN.search(normalized_text)
         return bank_match.group(1) if bank_match is not None else None
 
-    @staticmethod
+    @classmethod
     def _classify_intent(
+        cls,
         normalized_text: str,
         extracted_entities: DomainEntities,
     ) -> ApplicationIntent | None:
         """Classifies citizen intent from vernacular cues and extracted entities."""
+        if extracted_entities:
+            content_lower = normalized_text.lower().strip(".,!?। ")
+            if any(keyword in content_lower for keyword in _APPEAL_KEYWORDS):
+                return ApplicationIntent.SUBMIT_APPEAL
+            return ApplicationIntent.APPLY_SUBSIDY
+
+        return cls._classify_non_entity_intent(normalized_text)
+
+    @staticmethod
+    def _classify_non_entity_intent(normalized_text: str) -> ApplicationIntent | None:
+        """Classifies citizen intent when no domain entities were extracted from the turn."""
         content_lower = normalized_text.lower().strip(".,!?। ")
+        if content_lower in _MENU_OPTION_INTENT_MAP:
+            return _MENU_OPTION_INTENT_MAP[content_lower]
 
         if any(keyword in content_lower for keyword in _APPEAL_KEYWORDS):
             return ApplicationIntent.SUBMIT_APPEAL
@@ -670,17 +776,17 @@ class VernacularEntityParser:
         has_damage_or_apply_cue = any(
             keyword in content_lower for keyword in _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS
         )
-        if (
-            any(keyword in content_lower for keyword in _STATUS_KEYWORDS)
-            and not has_damage_or_apply_cue
-            and not extracted_entities
+        if any(keyword in content_lower for keyword in _STATUS_KEYWORDS) and not (
+            has_damage_or_apply_cue
         ):
             return ApplicationIntent.CHECK_STATUS
 
-        has_subsidy_cue = has_damage_or_apply_cue or any(
-            keyword in content_lower for keyword in _SUBSIDY_NOUN_KEYWORDS
+        has_subsidy_cue = (
+            has_damage_or_apply_cue
+            or any(keyword in content_lower for keyword in _SUBSIDY_NOUN_KEYWORDS)
+            or any(keyword in content_lower for keyword in _UNKNOWN_ENTITY_REPLY_KEYWORDS)
         )
-        if has_subsidy_cue or extracted_entities:
+        if has_subsidy_cue:
             return ApplicationIntent.APPLY_SUBSIDY
 
         is_inquiry_or_greeting = (
@@ -688,7 +794,4 @@ class VernacularEntityParser:
             or any(keyword in content_lower for keyword in _SCHEME_INQUIRY_KEYWORDS)
             or any(greeting in content_lower for greeting in _GREETING_KEYWORDS)
         )
-        if is_inquiry_or_greeting:
-            return ApplicationIntent.SCHEME_INQUIRY
-
-        return None
+        return ApplicationIntent.SCHEME_INQUIRY if is_inquiry_or_greeting else None

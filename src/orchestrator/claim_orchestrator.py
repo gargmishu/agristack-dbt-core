@@ -11,10 +11,11 @@ See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 2.1)
 import logging
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
+from src.config.service_settings import get_active_crop_season
 from src.data_models.caseworker import CaseworkerCaseReviewPayload
 from src.data_models.common import (
     ApplicationIntent,
@@ -37,6 +38,7 @@ from src.data_models.governance import (
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator.case_management_service import CaseManagementService
 from src.orchestrator.claim_adjudicator import ClaimAdjudicator
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi import PaymentRailService, create_payment_rail_service
 from src.services.persistence import LedgerPersistenceService
 
@@ -47,10 +49,11 @@ __all__ = [
     "OrchestrationExecutionResult",
 ]
 
-# Mandatory domain entities required for seasonal crop subsidy claim processing
+# Mandatory domain entities required for straight-through seasonal crop subsidy processing
 _MANDATORY_SUBSIDY_ENTITIES: Final[tuple[DomainEntityKey, ...]] = (
     DomainEntityKey.DISTRICT,
     DomainEntityKey.CROP_NAME,
+    DomainEntityKey.SURVEY_NUMBER,
 )
 _MAX_REPROMPT_ATTEMPTS: Final[int] = 3
 _MERGED_TURN_CONFIDENCE_FLOOR: Final[float] = 0.91
@@ -72,6 +75,9 @@ class OrchestrationExecutionResult:
         disbursement_callback: Payment clearing callback receipt if automated payout was
             initiated.
         caseworker_ticket_id: Escalation ticket ID (`SPP-CASE-YYYY-XXXXXX`) if staged for review.
+        is_greeting_menu: True when responding to an initial greeting/menu inquiry without
+            consuming a claim-clarification attempt.
+        active_season: Active scheme season evaluated during adjudication.
 
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 2.1)
     """
@@ -82,6 +88,8 @@ class OrchestrationExecutionResult:
     reprompt_message: str | None = None
     disbursement_callback: DisbursementCallbackPayload | None = None
     caseworker_ticket_id: str | None = None
+    is_greeting_menu: bool = False
+    active_season: CropSeason = field(default_factory=get_active_crop_season)
 
     @property
     def session_id(self) -> SessionId:
@@ -130,7 +138,7 @@ class ClaimOrchestrator:
         extracted_entities: ExtractedEntityPayload,
         attempt_count: int = 1,
         approved_payouts_ledger: set[tuple[str, str]] | None = None,
-        active_season: CropSeason = "KHARIF-2026",
+        active_season: CropSeason | None = None,
     ) -> OrchestrationExecutionResult:
         """Executes complete end-to-end orchestration pipeline across governance gates.
 
@@ -139,7 +147,7 @@ class ClaimOrchestrator:
             extracted_entities: Structured ExtractedEntityPayload from Layer 3 Entity Extractor.
             attempt_count: Current attempt count for multi-turn conversational loop.
             approved_payouts_ledger: Set of approved (citizen_token, season) claims.
-            active_season: Active welfare scheme season identifier.
+            active_season: Optional active welfare scheme season identifier (auto-derived if None).
 
         Returns:
             OrchestrationExecutionResult with finalized governance action, tracking IDs,
@@ -147,41 +155,52 @@ class ClaimOrchestrator:
         """
         session_id = intake.session_id
         payload_id = f"ext-{uuid.uuid4().hex[:8]}"
-        effective_entities = self._merge_prior_session_entities(
+        resolved_season = (
+            get_active_crop_season(intake.received_at) if active_season is None else active_season
+        )
+        session_is_tainted = self._persistence is not None and self._persistence.is_session_tainted(
+            str(session_id)
+        )
+        raw_input_text = intake.unprocessed_input_content if intake.payload_type.is_text else ""
+
+        effective_entities, made_entity_progress = self._merge_prior_session_entities(
             session_id=str(session_id),
             extracted_entities=extracted_entities,
             attempt_count=attempt_count,
+            raw_input_text=raw_input_text,
+            session_is_tainted=session_is_tainted,
         )
 
-        if not effective_entities.is_adversarial_attempt:
+        if not effective_entities.is_adversarial_attempt and not session_is_tainted:
             if effective_entities.application_intent == ApplicationIntent.CHECK_STATUS:
                 return self._handle_status_check_inquiry(
                     intake=intake,
                     payload_id=payload_id,
                     extracted_entities=effective_entities,
                     attempt_count=attempt_count,
+                    default_season=resolved_season,
                 )
             if effective_entities.application_intent == ApplicationIntent.SCHEME_INQUIRY:
-                inquiry_reprompt = self._build_reprompt_result(
+                greeting_result = self._build_greeting_menu_result(
                     session_id=session_id,
                     payload_id=payload_id,
                     extracted_entities=effective_entities,
-                    missing_entities=[
-                        DomainEntityKey.DISTRICT.value,
-                        DomainEntityKey.CROP_NAME.value,
-                    ],
+                    active_season=resolved_season,
                 )
-                self._persist_orchestration_turn(
-                    intake=intake,
-                    attempt_count=attempt_count,
-                    orchestration_result=inquiry_reprompt,
-                    active_season=active_season,
-                )
-                return inquiry_reprompt
+                self._persist_greeting_inquiry_turn(intake=intake)
+                return greeting_result
+
+        citizen_stated_unknown = bool(raw_input_text) and (
+            VernacularEntityParser.is_unknown_entity_reply(raw_input_text)
+        )
 
         # Gate 2: Intake Completeness & Reprompt Validation
         missing_entities = self._check_claim_completeness(
-            effective_entities, attempt_count=attempt_count
+            effective_entities,
+            attempt_count=attempt_count,
+            made_entity_progress=made_entity_progress,
+            citizen_stated_unknown=citizen_stated_unknown,
+            session_is_tainted=session_is_tainted,
         )
         if missing_entities:
             reprompt_result = self._build_reprompt_result(
@@ -189,12 +208,13 @@ class ClaimOrchestrator:
                 payload_id=payload_id,
                 extracted_entities=effective_entities,
                 missing_entities=missing_entities,
+                active_season=resolved_season,
             )
             self._persist_orchestration_turn(
                 intake=intake,
                 attempt_count=attempt_count,
                 orchestration_result=reprompt_result,
-                active_season=active_season,
+                active_season=resolved_season,
             )
             return reprompt_result
 
@@ -203,7 +223,7 @@ class ClaimOrchestrator:
             intake=intake,
             payload_id=payload_id,
             extracted_entities=effective_entities,
-            active_season=active_season,
+            active_season=resolved_season,
             approved_payouts_ledger=approved_payouts_ledger,
         )
 
@@ -230,12 +250,13 @@ class ClaimOrchestrator:
             requires_reprompt=False,
             disbursement_callback=disbursement_callback,
             caseworker_ticket_id=staged_case_id,
+            active_season=resolved_season,
         )
         self._persist_orchestration_turn(
             intake=intake,
             attempt_count=attempt_count,
             orchestration_result=final_result,
-            active_season=active_season,
+            active_season=resolved_season,
         )
         return final_result
 
@@ -249,42 +270,62 @@ class ClaimOrchestrator:
         session_id: str,
         extracted_entities: ExtractedEntityPayload,
         attempt_count: int,
-    ) -> ExtractedEntityPayload:
-        """Merges prior turn entities from the same session during multi-turn conversations."""
-        if (
-            attempt_count <= 1
-            or self._persistence is None
-            or extracted_entities.is_adversarial_attempt
-        ):
-            return extracted_entities
+        raw_input_text: str,
+        session_is_tainted: bool,
+    ) -> tuple[ExtractedEntityPayload, bool]:
+        """Merges prior session entities, fills bare pending slots, and tracks progress."""
+        if extracted_entities.is_adversarial_attempt or session_is_tainted:
+            return extracted_entities, False
 
-        prior_entities = self._persistence.fetch_prior_session_entities(session_id)
-        if not prior_entities:
-            return extracted_entities
+        has_current_mandatory_entity = any(
+            bool(str(extracted_entities.domain_entities.get(key, "")).strip())
+            for key in _MANDATORY_SUBSIDY_ENTITIES
+        )
+        has_stateful_history = attempt_count > 1 and self._persistence is not None
+        prior_entities = (
+            self._persistence.fetch_prior_session_entities(session_id)
+            if has_stateful_history and self._persistence is not None
+            else {}
+        )
 
         merged_domain_entities: DomainEntities = dict(extracted_entities.domain_entities)
-        prior_district = prior_entities.get(DomainEntityKey.DISTRICT.value)
-        if (
-            prior_district
-            and not str(merged_domain_entities.get(DomainEntityKey.DISTRICT, "")).strip()
-        ):
-            merged_domain_entities[DomainEntityKey.DISTRICT] = prior_district
+        made_entity_progress = attempt_count <= 1 and has_current_mandatory_entity
+        for carry_key in _MANDATORY_SUBSIDY_ENTITIES:
+            current_value = str(extracted_entities.domain_entities.get(carry_key, "")).strip()
+            prior_value = prior_entities.get(carry_key.value, "").strip()
+            if has_stateful_history and current_value and not prior_value:
+                made_entity_progress = True
+            elif prior_value and not current_value:
+                merged_domain_entities[carry_key] = prior_value
 
-        prior_crop = prior_entities.get(DomainEntityKey.CROP_NAME.value)
-        if (
-            prior_crop
-            and not str(merged_domain_entities.get(DomainEntityKey.CROP_NAME, "")).strip()
+        allowed_slot_intents = (
+            (
+                ApplicationIntent.APPLY_SUBSIDY,
+                ApplicationIntent.UNKNOWN,
+                ApplicationIntent.UPDATE_CROP_DETAILS,
+            )
+            if has_stateful_history
+            else (ApplicationIntent.APPLY_SUBSIDY,)
+        )
+        can_fill_pending_slot = (
+            not has_current_mandatory_entity
+            and not extracted_entities.is_structured_menu_bypass
+            and extracted_entities.application_intent in allowed_slot_intents
+        )
+        if can_fill_pending_slot and self._apply_pending_slot_reply(
+            merged_domain_entities=merged_domain_entities,
+            raw_input_text=raw_input_text,
         ):
-            merged_domain_entities[DomainEntityKey.CROP_NAME] = prior_crop
+            made_entity_progress = attempt_count <= 1 or has_stateful_history
 
         if merged_domain_entities == extracted_entities.domain_entities:
-            return extracted_entities
+            return extracted_entities, made_entity_progress
 
         resolved_intent = extracted_entities.application_intent
         if resolved_intent in (ApplicationIntent.UNKNOWN, ApplicationIntent.UPDATE_CROP_DETAILS):
             resolved_intent = ApplicationIntent.APPLY_SUBSIDY
 
-        return ExtractedEntityPayload(
+        merged_payload = ExtractedEntityPayload(
             application_intent=resolved_intent,
             ai_confidence_score=max(
                 extracted_entities.ai_confidence_score,
@@ -294,6 +335,43 @@ class ClaimOrchestrator:
             is_adversarial_attempt=False,
             is_structured_menu_bypass=extracted_entities.is_structured_menu_bypass,
         )
+        return merged_payload, made_entity_progress
+
+    @staticmethod
+    def _apply_pending_slot_reply(
+        merged_domain_entities: DomainEntities,
+        raw_input_text: str,
+    ) -> bool:
+        """Fills the first unfilled mandatory slot when the citizen sent a bare nominal reply."""
+        if not raw_input_text:
+            return False
+        for mandatory_key in _MANDATORY_SUBSIDY_ENTITIES:
+            if str(merged_domain_entities.get(mandatory_key, "")).strip():
+                continue
+            resolved_value = VernacularEntityParser.resolve_pending_slot_reply(
+                raw_input_text,
+                expected_entity=mandatory_key,
+            )
+            if resolved_value is not None:
+                merged_domain_entities[mandatory_key] = resolved_value
+                return True
+            return False
+        return False
+
+    def _persist_greeting_inquiry_turn(
+        self,
+        *,
+        intake: PublicAgentStandardizedIntakePayload,
+    ) -> None:
+        """Records active session telemetry for a greeting without consuming an extraction turn."""
+        if self._persistence is None:
+            return
+        self._persistence.record_session_telemetry(
+            session_id=str(intake.session_id),
+            tokenized_phone_hash=intake.tokenized_citizen_id,
+            ingress_channel=intake.channel_type.value.upper(),
+            session_status="PENDING",
+        )
 
     def _handle_status_check_inquiry(
         self,
@@ -302,6 +380,7 @@ class ClaimOrchestrator:
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
         attempt_count: int,
+        default_season: CropSeason,
     ) -> OrchestrationExecutionResult:
         """Resolves a read-only citizen claim status inquiry without mutating ledger claims."""
         latest_claim = (
@@ -314,10 +393,8 @@ class ClaimOrchestrator:
                 session_id=intake.session_id,
                 payload_id=payload_id,
                 extracted_entities=extracted_entities,
-                missing_entities=[
-                    DomainEntityKey.DISTRICT.value,
-                    DomainEntityKey.CROP_NAME.value,
-                ],
+                missing_entities=[key.value for key in _MANDATORY_SUBSIDY_ENTITIES],
+                active_season=default_season,
             )
             self._persist_read_only_turn(
                 intake=intake,
@@ -332,11 +409,25 @@ class ClaimOrchestrator:
             ai_confidence_score=extracted_entities.ai_confidence_score,
             latest_claim=latest_claim,
         )
+        hydrated_entities = self._hydrate_entities_from_claim_metadata(
+            extracted_entities=extracted_entities,
+            latest_claim=latest_claim,
+        )
+        raw_metadata = latest_claim.get("governance_metadata")
+        stored_season = (
+            raw_metadata.get("active_season") if isinstance(raw_metadata, dict) else None
+        )
+        resolved_season = (
+            str(stored_season).strip()
+            if stored_season is not None and str(stored_season).strip()
+            else default_season
+        )
         status_result = OrchestrationExecutionResult(
             governance_outcome=status_outcome,
-            extracted_entities=extracted_entities,
+            extracted_entities=hydrated_entities,
             requires_reprompt=False,
             caseworker_ticket_id=status_outcome.escalation_case_id,
+            active_season=resolved_season,
         )
         self._persist_read_only_turn(
             intake=intake,
@@ -344,6 +435,32 @@ class ClaimOrchestrator:
             orchestration_result=status_result,
         )
         return status_result
+
+    @staticmethod
+    def _hydrate_entities_from_claim_metadata(
+        *,
+        extracted_entities: ExtractedEntityPayload,
+        latest_claim: dict[str, object],
+    ) -> ExtractedEntityPayload:
+        """Restores verified parcel metadata from a stored ledger claim for status cards."""
+        raw_metadata = latest_claim.get("governance_metadata")
+        if not isinstance(raw_metadata, dict):
+            return extracted_entities
+
+        enriched_entities: DomainEntities = dict(extracted_entities.domain_entities)
+        metadata_key_map = (
+            ("verified_district", DomainEntityKey.DISTRICT),
+            ("verified_crop_name", DomainEntityKey.CROP_NAME),
+            ("verified_survey_number", DomainEntityKey.SURVEY_NUMBER),
+        )
+        for metadata_key, entity_key in metadata_key_map:
+            stored_value = raw_metadata.get(metadata_key)
+            if stored_value is not None and str(stored_value).strip():
+                enriched_entities[entity_key] = str(stored_value).strip()
+
+        if enriched_entities == extracted_entities.domain_entities:
+            return extracted_entities
+        return extracted_entities.model_copy(update={"domain_entities": enriched_entities})
 
     @classmethod
     def _build_status_outcome_from_ledger_row(
@@ -462,21 +579,25 @@ class ClaimOrchestrator:
         self,
         extracted: ExtractedEntityPayload,
         attempt_count: int = 1,
+        *,
+        made_entity_progress: bool = False,
+        citizen_stated_unknown: bool = False,
+        session_is_tainted: bool = False,
     ) -> list[str]:
         """Gate 2: Intake & Intent Validation Gate.
 
         Checks mandatory domain entities for subsidy claims and manages multi-turn
-        conversational re-prompt loops (up to 3 attempts).
-
-        Args:
-            extracted: ExtractedEntityPayload output from Layer 3 Entity Extractor.
-            attempt_count: Current citizen interaction attempt counter (1 to 3).
-
-        Returns:
-            List of missing mandatory entity field names requiring reprompt, or empty list if
-            complete or maximum attempts reached.
+        conversational re-prompt loops. Allows progressive step-by-step collection across
+        all mandatory entities when the citizen is actively supplying new fields, while
+        halting stalled retries, tainted sessions, or explicit 'don't know' replies for
+        officer escalation.
         """
-        if extracted.is_adversarial_attempt or extracted.is_structured_menu_bypass:
+        if (
+            extracted.is_adversarial_attempt
+            or extracted.is_structured_menu_bypass
+            or citizen_stated_unknown
+            or session_is_tainted
+        ):
             return []
 
         if extracted.application_intent != ApplicationIntent.APPLY_SUBSIDY:
@@ -488,8 +609,14 @@ class ClaimOrchestrator:
             if key not in extracted.domain_entities
             or not str(extracted.domain_entities[key]).strip()
         ]
+        if not missing_entities:
+            return []
 
-        if missing_entities and attempt_count < _MAX_REPROMPT_ATTEMPTS:
+        max_progressive_attempts = len(_MANDATORY_SUBSIDY_ENTITIES) + 1
+        can_reprompt = attempt_count < _MAX_REPROMPT_ATTEMPTS or (
+            made_entity_progress and attempt_count <= max_progressive_attempts
+        )
+        if can_reprompt:
             logger.info(
                 "Gate 2: Missing mandatory entities=%s on attempt=%d; triggering re-prompt",
                 missing_entities,
@@ -507,18 +634,7 @@ class ClaimOrchestrator:
         active_season: CropSeason,
         approved_payouts_ledger: set[tuple[str, str]] | None,
     ) -> GovernanceOutcomePayload:
-        """Constructs context and invokes Gate 3 policy adjudication.
-
-        Args:
-            intake: Standardized intake payload containing session and citizen token.
-            payload_id: Unique extraction payload identifier.
-            extracted_entities: Extracted domain entities and AI confidence score.
-            active_season: Active crop season for anti-duplicate claim evaluation.
-            approved_payouts_ledger: Set of approved (citizen_token, season) tuples.
-
-        Returns:
-            GovernanceOutcomePayload containing the adjudication verdict.
-        """
+        """Constructs context and invokes Gate 3 policy adjudication."""
         effective_payouts_ledger: set[tuple[str, str]] = set(approved_payouts_ledger or set())
         if self._persistence is not None:
             effective_payouts_ledger.update(self._persistence.fetch_approved_payouts_ledger())
@@ -534,23 +650,47 @@ class ClaimOrchestrator:
         return await self._claim_adjudicator.evaluate_claim(claim_payload)
 
     @staticmethod
+    def _build_greeting_menu_result(
+        *,
+        session_id: str,
+        payload_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        active_season: CropSeason | None = None,
+    ) -> OrchestrationExecutionResult:
+        """Constructs a non-consuming greeting menu result prompting citizen intent selection."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
+        greeting_message = (
+            "Namaste! Reply 1 to apply for crop loss relief (with District, Crop & Khasra No.), "
+            "2 to check claim status, or 3 to file an appeal."
+        )
+        greeting_outcome = GovernanceOutcomePayload(
+            session_id=session_id,
+            payload_id=payload_id,
+            ai_confidence_score=extracted_entities.ai_confidence_score,
+            eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            escalation_case_id=f"SPP-CASE-2026-{secrets.randbelow(900000) + 100000:06d}",
+            evaluated_at=datetime.now(UTC),
+        )
+        return OrchestrationExecutionResult(
+            governance_outcome=greeting_outcome,
+            extracted_entities=extracted_entities,
+            requires_reprompt=True,
+            reprompt_message=greeting_message,
+            is_greeting_menu=True,
+            active_season=resolved_season,
+        )
+
+    @staticmethod
     def _build_reprompt_result(
         session_id: str,
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
         missing_entities: list[str],
+        active_season: CropSeason | None = None,
     ) -> OrchestrationExecutionResult:
-        """Constructs reprompt governance outcome and execution result for incomplete claims.
-
-        Args:
-            session_id: Active session identifier.
-            payload_id: Unique extraction payload identifier.
-            extracted_entities: Partial extracted domain entities.
-            missing_entities: List of missing mandatory entity field names.
-
-        Returns:
-            OrchestrationExecutionResult populated with reprompt instructions.
-        """
+        """Constructs reprompt governance outcome and execution result for incomplete claims."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
         missing_fields_text = ", ".join(missing_entities)
         reprompt_message = (
             f"Kripya apne aavedan ke liye nimnlikhit jankari pradan karein: {missing_fields_text}"
@@ -569,6 +709,7 @@ class ClaimOrchestrator:
             extracted_entities=extracted_entities,
             requires_reprompt=True,
             reprompt_message=reprompt_message,
+            active_season=resolved_season,
         )
 
     async def _stage_caseworker_ticket(
@@ -578,17 +719,7 @@ class ClaimOrchestrator:
         extracted_entities: ExtractedEntityPayload,
         escalation_case_id: str,
     ) -> str:
-        """Constructs and stages an escalation ticket in the case management service.
-
-        Args:
-            intake: Standardized intake payload with session and raw content.
-            payload_id: Unique extraction payload identifier.
-            extracted_entities: Extracted domain entities payload.
-            escalation_case_id: Pre-generated escalation case identifier.
-
-        Returns:
-            The staged escalation case identifier string.
-        """
+        """Constructs and stages an escalation ticket in the case management service."""
         case_payload = CaseworkerCaseReviewPayload(
             escalation_case_id=escalation_case_id,
             session_id=intake.session_id,
@@ -645,6 +776,7 @@ class ClaimOrchestrator:
         extracted_entities = orchestration_result.extracted_entities
         district_value = extracted_entities.domain_entities.get(DomainEntityKey.DISTRICT)
         crop_value = extracted_entities.domain_entities.get(DomainEntityKey.CROP_NAME)
+        survey_value = extracted_entities.domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
         is_reprompt = orchestration_result.requires_reprompt
         session_status = "PENDING" if is_reprompt else "COMPLETED"
         completed_timestamp = None if is_reprompt else datetime.now(UTC).isoformat()
@@ -666,6 +798,7 @@ class ClaimOrchestrator:
             processing_state="STAGED" if is_reprompt else "COMMITTED",
             extracted_district=str(district_value) if district_value else None,
             extracted_crop_type=str(crop_value) if crop_value else None,
+            extracted_survey_number=str(survey_value) if survey_value else None,
         )
 
         if not is_reprompt:
@@ -674,6 +807,13 @@ class ClaimOrchestrator:
                 "reviewer_id": "SYSTEM:GATE3_ADJUDICATOR",
                 "active_season": active_season,
             }
+            if district_value:
+                metadata_dictionary["verified_district"] = str(district_value)
+            if crop_value:
+                metadata_dictionary["verified_crop_name"] = str(crop_value)
+            if survey_value:
+                metadata_dictionary["verified_survey_number"] = str(survey_value)
+
             if outcome.governance_action.is_approval:
                 application_status = "APPROVED"
                 metadata_dictionary["approval_amount"] = 15000.0

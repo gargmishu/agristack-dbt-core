@@ -20,13 +20,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 
-from src.config.service_settings import get_database_url
+from src.config.service_settings import get_active_crop_season, get_database_url
 from src.data_models.disbursement import DisbursementCallbackPayload
 
 __all__ = ["LedgerPersistenceService"]
 
 EXPECTED_TOKEN_HEX_LENGTH: Final[int] = 64
-_DEFAULT_ACTIVE_SEASON: Final[str] = "KHARIF-2026"
 _TERMINAL_DISBURSEMENT_STATUSES: Final[frozenset[str]] = frozenset(
     {"SUCCESS", "FAILED", "RETURNED"}
 )
@@ -87,6 +86,7 @@ INSERT_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
         extraction_confidence,
         extracted_district,
         extracted_crop_type,
+        extracted_survey_number,
         processing_state,
         created_at
     ) VALUES (
@@ -97,6 +97,7 @@ INSERT_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
         :extraction_confidence,
         :extracted_district,
         :extracted_crop_type,
+        :extracted_survey_number,
         :processing_state,
         :created_at
     ) ON CONFLICT(session_id, attempt_id) DO UPDATE SET
@@ -106,6 +107,7 @@ INSERT_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
         extraction_confidence = excluded.extraction_confidence,
         extracted_district = excluded.extracted_district,
         extracted_crop_type = excluded.extracted_crop_type,
+        extracted_survey_number = excluded.extracted_survey_number,
         processing_state = excluded.processing_state,
         created_at = excluded.created_at
 """
@@ -119,6 +121,7 @@ WITH ranked_extractions AS (
         extraction_confidence AS final_extraction_confidence,
         extracted_district,
         extracted_crop_type,
+        extracted_survey_number,
         processing_state,
         ROW_NUMBER() OVER (
             PARTITION BY session_id
@@ -164,6 +167,7 @@ SELECT
     extractions.final_extraction_confidence,
     extractions.extracted_district,
     extractions.extracted_crop_type,
+    extractions.extracted_survey_number,
     ledger.claim_id,
     ledger.application_status,
     ledger.claimant_eligibility_status,
@@ -248,6 +252,7 @@ FETCH_SESSION_EXTRACTED_ENTITIES_SQL: Final[str] = """\
     SELECT
         extracted_district,
         extracted_crop_type,
+        extracted_survey_number,
         extraction_confidence
     FROM session_extraction_details
     WHERE session_id = :session_id
@@ -366,6 +371,7 @@ class LedgerPersistenceService:
         processing_state: str,
         extracted_district: str | None = None,
         extracted_crop_type: str | None = None,
+        extracted_survey_number: str | None = None,
         created_at: str | None = None,
     ) -> None:
         """Persists a conversational extraction turn in session_extraction_details.
@@ -382,6 +388,7 @@ class LedgerPersistenceService:
             processing_state: Lifecycle state ('STAGED', 'SUPERSEDED', 'COMMITTED').
             extracted_district: Extracted district name if present.
             extracted_crop_type: Extracted crop name if present.
+            extracted_survey_number: Extracted cadastral Khasra/survey parcel if present.
             created_at: Optional ISO-8601 timestamp.
         """
         effective_created_at = created_at or datetime.now(UTC).isoformat()
@@ -403,6 +410,7 @@ class LedgerPersistenceService:
                     "extraction_confidence": extraction_confidence,
                     "extracted_district": extracted_district,
                     "extracted_crop_type": extracted_crop_type,
+                    "extracted_survey_number": extracted_survey_number,
                     "processing_state": processing_state,
                     "created_at": effective_created_at,
                 },
@@ -479,7 +487,7 @@ class LedgerPersistenceService:
                 active_season = (
                     str(raw_season).strip()
                     if raw_season is not None and str(raw_season).strip()
-                    else _DEFAULT_ACTIVE_SEASON
+                    else get_active_crop_season()
                 )
                 approved_entries.add((tokenized_hash, active_season))
         return approved_entries
@@ -571,7 +579,7 @@ class LedgerPersistenceService:
             return [dict(row) for row in query_result.mappings()]
 
     def fetch_prior_session_entities(self, session_id: str) -> dict[str, str]:
-        """Returns accumulated non-empty district and crop_name from prior turns of a session.
+        """Returns accumulated non-empty district, crop_name, and survey_number from prior turns.
 
         If any turn in the session recorded `0.0` extraction confidence (the Security Zeroing
         invariant for adversarial prompt-injection attempts), the session is treated as tainted
@@ -581,7 +589,8 @@ class LedgerPersistenceService:
             session_id: Unique session identifier.
 
         Returns:
-            Dictionary mapping canonical domain keys ('district', 'crop_name') to extracted values.
+            Dictionary mapping canonical domain keys ('district', 'crop_name', 'survey_number')
+            to extracted values.
         """
         extraction_query = text(FETCH_SESSION_EXTRACTED_ENTITIES_SQL)
         accumulated_entities: dict[str, str] = {}
@@ -597,6 +606,9 @@ class LedgerPersistenceService:
                 raw_crop = row_mapping["extracted_crop_type"]
                 if raw_crop is not None and str(raw_crop).strip():
                     accumulated_entities["crop_name"] = str(raw_crop).strip()
+                raw_survey = row_mapping["extracted_survey_number"]
+                if raw_survey is not None and str(raw_survey).strip():
+                    accumulated_entities["survey_number"] = str(raw_survey).strip()
         return accumulated_entities
 
     def fetch_latest_citizen_claim(self, tokenized_identity_hash: str) -> dict[str, object] | None:
@@ -636,6 +648,17 @@ class LedgerPersistenceService:
             )
             return claim_record
 
+    def is_session_tainted(self, session_id: str) -> bool:
+        """Returns True if any prior turn in the session triggered 0.0 Security Zeroing."""
+        extraction_query = text(FETCH_SESSION_EXTRACTED_ENTITIES_SQL)
+        with self.database_engine.connect() as database_connection:
+            query_result = database_connection.execute(extraction_query, {"session_id": session_id})
+            for row_mapping in query_result.mappings():
+                raw_confidence = row_mapping["extraction_confidence"]
+                if raw_confidence is not None and float(raw_confidence) == 0.0:
+                    return True
+        return False
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
@@ -645,6 +668,18 @@ class LedgerPersistenceService:
         with self.database_engine.begin() as database_connection:
             for statement in _SQLITE_SCHEMA_DDL_STATEMENTS:
                 database_connection.execute(text(statement))
+            if self.database_url.startswith("sqlite"):
+                column_rows = database_connection.execute(
+                    text("PRAGMA table_info(session_extraction_details)")
+                ).mappings()
+                existing_columns = {str(row["name"]) for row in column_rows}
+                if "extracted_survey_number" not in existing_columns:
+                    database_connection.execute(
+                        text(
+                            "ALTER TABLE session_extraction_details "
+                            "ADD COLUMN extracted_survey_number TEXT"
+                        )
+                    )
 
     @staticmethod
     def _parse_metadata_dictionary(raw_metadata: object) -> dict[str, object]:

@@ -141,8 +141,8 @@ async def test_mock_slm_extractor_parses_dynamic_hindi_and_hinglish_entities() -
     assert hindi_result is not None
     assert hindi_result.application_intent == ApplicationIntent.APPLY_SUBSIDY
     assert hindi_result.domain_entities == {
-        DomainEntityKey.CROP_NAME: "Rice",
-        DomainEntityKey.DISTRICT: "Karnal",
+        DomainEntityKey.CROP_NAME: "धान",
+        DomainEntityKey.DISTRICT: "करनाल",
         DomainEntityKey.VILLAGE: "घरौंडा",
         DomainEntityKey.SURVEY_NUMBER: "204/1",
         DomainEntityKey.LAND_SIZE_ACRES: 3.0,
@@ -156,6 +156,15 @@ async def test_mock_slm_extractor_parses_dynamic_hindi_and_hinglish_entities() -
     assert partial_result is not None
     assert partial_result.domain_entities == {DomainEntityKey.DISTRICT: "Nashik"}
     assert DomainEntityKey.CROP_NAME not in partial_result.domain_entities
+
+    bare_slot_result = await extractor.extract_entities(
+        "sess_bare_slot_01",
+        "Barabanki",
+        "hi-IN",
+    )
+    assert bare_slot_result is not None
+    assert bare_slot_result.application_intent == ApplicationIntent.APPLY_SUBSIDY
+    assert bare_slot_result.domain_entities == {}
 
 
 @pytest.mark.asyncio
@@ -337,15 +346,81 @@ async def test_live_slm_extractor_non_dict_json_response() -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_slm_extractor_chat_completions_structured_json_schema() -> None:
+    def chat_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Authorization") == "Bearer chat_secret_token"
+        assert str(request.url) == "https://slm.sovereign.gov.in/v1/chat/completions"
+        request_body = json.loads(request.content.decode("utf-8"))
+        assert request_body["model"] == "sovereign-indic-slm-7b"
+        assert request_body["response_format"]["type"] == "json_schema"
+        assert "Barabanki" in request_body["messages"][1]["content"]
+        structured_json = json.dumps(
+            {
+                "application_intent": "apply_subsidy",
+                "ai_confidence_score": _LIVE_CONFIDENCE_SCORE,
+                "domain_entities": {
+                    "district": "Barabanki",
+                    "taluka": None,
+                    "village": "",
+                    "crop_name": "Makhana",
+                    "survey_number": "204/A",
+                    "land_size_acres": None,
+                    "bank_account_last4": None,
+                },
+                "is_adversarial_attempt": False,
+                "is_structured_menu_bypass": False,
+            }
+        )
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={"choices": [{"message": {"content": f"```json\n{structured_json}\n```"}}]},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(chat_handler))
+    extractor = LiveSlmExtractor(
+        endpoint_url="https://slm.sovereign.gov.in/v1",
+        api_key="chat_secret_token",
+        http_client=client,
+        model_name="sovereign-indic-slm-7b",
+    )
+
+    result = await extractor.extract_entities(
+        "sess_chat_1",
+        "Barabanki mein makhana ki kheti kharab ho gayi, khasra 204/A",
+        "hi-IN",
+    )
+    assert result is not None
+    assert result.application_intent == ApplicationIntent.APPLY_SUBSIDY
+    assert result.domain_entities == {
+        DomainEntityKey.DISTRICT: "Barabanki",
+        DomainEntityKey.CROP_NAME: "Makhana",
+        DomainEntityKey.SURVEY_NUMBER: "204/A",
+    }
+
+
+@pytest.mark.asyncio
 async def test_create_slm_extractor_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.delenv("SLM_API_ENDPOINT", raising=False)
     monkeypatch.delenv("SLM_API_KEY", raising=False)
+    monkeypatch.delenv("SLM_MODEL_NAME", raising=False)
 
     extractor = create_slm_extractor()
     assert isinstance(extractor, MockSlmExtractor)
 
+    # Placeholder mock_ key stays offline even if endpoint is set
+    monkeypatch.setenv("SLM_API_ENDPOINT", "https://slm.gov.in/v1")
+    monkeypatch.setenv("SLM_API_KEY", "mock_slm_key_dev")
+    monkeypatch.setenv("SLM_MODEL_NAME", "sovereign-indic-slm-7b")
+    assert isinstance(create_slm_extractor(), MockSlmExtractor)
+
+    # Real non-placeholder key + SLM_MODEL_NAME opts into LiveSlmExtractor in development
+    monkeypatch.setenv("SLM_API_KEY", "live_slm_token")
+    assert isinstance(create_slm_extractor(), LiveSlmExtractor)
+    assert isinstance(create_slm_extractor(require_live=False), MockSlmExtractor)
+
     monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("SLM_API_ENDPOINT", raising=False)
     with pytest.raises(ServiceConfigurationError, match="SLM_API_ENDPOINT"):
         create_slm_extractor()
 

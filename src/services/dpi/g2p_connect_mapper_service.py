@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from typing import Final, Self
 
 from src.config.channel_settings import get_pepper_secret
+from src.config.service_settings import get_active_crop_season
 from src.data_models.common import APPROVE_GOVERNANCE_ACTIONS
 from src.data_models.disbursement import (
     DisbursementCallbackPayload,
@@ -152,7 +153,7 @@ class G2pConnectMapperService:
         self,
         outcome: GovernanceOutcomePayload,
         tokenized_citizen_id: str,
-        crop_season: str = "KHARIF-2026",
+        crop_season: str | None = None,
     ) -> G2pConnectDisbursementEnvelope:
         """Maps an approved outcome into a signed G2P Connect `disburse` envelope."""
         if outcome.governance_action not in APPROVE_GOVERNANCE_ACTIONS:
@@ -162,6 +163,7 @@ class G2pConnectMapperService:
             )
         if not outcome.disbursement_txn_id:
             raise ValueError("Approved outcome is missing required disbursement_txn_id")
+        crop_season = crop_season or get_active_crop_season()
 
         instruction = G2pConnectDisbursementInstruction(
             reference_id=outcome.disbursement_txn_id,

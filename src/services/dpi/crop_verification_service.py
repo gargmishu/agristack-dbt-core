@@ -19,6 +19,7 @@ from typing import Any, Final, Protocol, Self
 from httpx import AsyncClient
 
 from src.config.service_settings import (
+    get_active_crop_season,
     get_crop_satellite_api_key,
     get_crop_satellite_endpoint,
     is_production,
@@ -58,7 +59,7 @@ class CropVerificationService(Protocol):
         tokenized_citizen_id: str,
         land_record_id: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
         """Verifies seasonal crop sowing and remote-sensing landscape cultivation on a plot."""
         ...
@@ -117,7 +118,7 @@ class LiveCropVerificationService:
         tokenized_citizen_id: str,
         land_record_id: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
         """Verifies seasonal crop sowing and remote-sensing cultivation status via live API.
 
@@ -129,7 +130,7 @@ class LiveCropVerificationService:
             tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
             land_record_id: Land record survey/plot identifier.
             crop_name: Claimed agricultural crop variety.
-            active_season: Active agricultural season identifier (e.g., 'KHARIF-2026').
+            active_season: Optional active agricultural season identifier (auto-derived if None).
 
         Returns:
             True if seasonal crop cultivation and remote-sensing verification pass, False otherwise.
@@ -140,10 +141,11 @@ class LiveCropVerificationService:
             ServiceUnavailableError: If remote-sensing gateway fails, times out, or returns 5xx.
             ServiceAuthenticationError: If remote-sensing gateway returns 401/403.
         """
+        resolved_season = get_active_crop_season() if active_season is None else active_season
         logger.info(
             "Live verifying crop=%s season=%s on land_record=%s for token=%s...",
             crop_name,
-            active_season,
+            resolved_season,
             land_record_id,
             tokenized_citizen_id[:16],
         )
@@ -152,7 +154,7 @@ class LiveCropVerificationService:
             "tokenized_citizen_id": tokenized_citizen_id,
             "land_record_id": land_record_id,
             "crop_name": crop_name,
-            "active_season": active_season,
+            "active_season": resolved_season,
         }
 
         response_data = await self._transport.post_json(
@@ -178,13 +180,14 @@ class MockCropVerificationService:
         tokenized_citizen_id: str,
         land_record_id: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
         """Simulates seasonal crop survey and remote-sensing verification rules."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
         normalized_crop = crop_name.strip().upper()
         return bool(
             normalized_crop
-            and active_season.strip()
+            and resolved_season.strip()
             and land_record_id.strip()
             and not normalized_crop.startswith(INELIGIBLE_CROP_PREFIX)
             and not land_record_id.startswith(INVALID_LAND_RECORD_PREFIX)

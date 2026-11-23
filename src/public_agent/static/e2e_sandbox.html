@@ -1646,8 +1646,8 @@
     function seedInitialWhatsAppWelcome() {
       const isHindi = getLanguageLocale() === "hi-IN";
       const welcome = isHindi
-        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*AgriStack Kisan Sahayata* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपनी फसल नुकसान सब्सिडी का आवेदन या स्टेटस जान सकते हैं (जैसे: _\"संगरूर में मेरी चावल की खेती खराब हो गई\"_)।"
-        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district and damaged crop to apply for relief or check your claim status.";
+        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*AgriStack Kisan Sahayata* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपनी फसल नुकसान सब्सिडी का आवेदन या स्टेटस जान सकते हैं (जैसे: _\"संगरूर में मेरी चावल की खेती खराब हो गई, खसरा 104/2\"_)।"
+        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for relief or check your claim status.";
       appendWhatsAppTextBubble(welcome, "incoming");
     }
 
@@ -1897,8 +1897,8 @@
 
       const isHindi = getLanguageLocale() === "hi-IN";
       const greeting = isHindi
-        ? "नमस्ते, एग्रीस्टैक किसान सहायता हेल्पलाइन में आपका स्वागत है। कृपया अपने जिले और खराब हुई फसल का नाम बताएं।"
-        : "Welcome to the AgriStack Kisan Helpline. Please state your district and damaged crop name, or ask for your claim status.";
+        ? "नमस्ते, एग्रीस्टैक किसान सहायता हेल्पलाइन में आपका स्वागत है। कृपया अपने जिले, खराब हुई फसल और खसरा नंबर की जानकारी बताएं।"
+        : "Welcome to the AgriStack Kisan Helpline. Please state your district, damaged crop name, and Khasra or survey number, or ask for your claim status.";
       addIvrCaption(greeting, "system");
       await speakIvrPromptOutLoud(greeting);
     }

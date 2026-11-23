@@ -1,8 +1,11 @@
-"""Unit tests for external service settings and production fail-fast validators."""
+"""Unit tests for external service settings, dynamic crop season, and fail-fast validators."""
+
+from datetime import UTC, datetime
 
 import pytest
 
 from src.config.service_settings import (
+    get_active_crop_season,
     get_agristack_api_key,
     get_agristack_endpoint,
     get_bhashini_api_key,
@@ -16,6 +19,7 @@ from src.config.service_settings import (
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
     get_slm_endpoint,
+    get_slm_model_name,
     is_production,
 )
 from src.errors.service_errors import ServiceConfigurationError
@@ -43,6 +47,7 @@ def test_service_settings_non_production_returns_none_when_unset(
     monkeypatch.delenv("CROP_SATELLITE_API_KEY", raising=False)
     monkeypatch.delenv("SCHEME_POLICY_API_ENDPOINT", raising=False)
     monkeypatch.delenv("SCHEME_POLICY_API_KEY", raising=False)
+    monkeypatch.delenv("SLM_MODEL_NAME", raising=False)
 
     assert get_bhashini_endpoint() is None
     assert get_bhashini_api_key() is None
@@ -52,15 +57,31 @@ def test_service_settings_non_production_returns_none_when_unset(
     assert get_crop_satellite_api_key() is None
     assert get_scheme_policy_endpoint() is None
     assert get_scheme_policy_api_key() is None
+    assert get_slm_model_name() is None
 
 
 def test_service_settings_returns_configured_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("BHASHINI_API_ENDPOINT", "https://bhashini.gov.in/api")
     monkeypatch.setenv("BHASHINI_API_KEY", "secret_bhashini_token")
+    monkeypatch.setenv("SLM_MODEL_NAME", "sovereign-indic-slm-7b")
 
     assert get_bhashini_endpoint() == "https://bhashini.gov.in/api"
     assert get_bhashini_api_key() == "secret_bhashini_token"
+    assert get_slm_model_name() == "sovereign-indic-slm-7b"
+
+
+def test_get_active_crop_season_derives_calendar_seasons_and_honors_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ACTIVE_CROP_SEASON", raising=False)
+    assert get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC)) == "KHARIF-2026"
+    assert get_active_crop_season(datetime(2026, 4, 20, tzinfo=UTC)) == "ZAID-2026"
+    assert get_active_crop_season(datetime(2026, 12, 10, tzinfo=UTC)) == "RABI-2026"
+    assert get_active_crop_season(datetime(2027, 2, 5, tzinfo=UTC)) == "RABI-2027"
+
+    monkeypatch.setenv("ACTIVE_CROP_SEASON", "rabi-2027")
+    assert get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC)) == "RABI-2027"
 
 
 def test_service_settings_production_fail_fast_when_missing(
