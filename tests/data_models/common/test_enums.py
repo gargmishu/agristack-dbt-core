@@ -4,6 +4,8 @@ from src.data_models.common.enums import (
     ApplicationIntent,
     ApplicationStatus,
     ChannelType,
+    CropVerificationSource,
+    CropVerificationStatus,
     DisbursementStatus,
     DomainEntityKey,
     EligibilityStatus,
@@ -42,6 +44,13 @@ from src.data_models.common.enums import (
         (EligibilityStatus.ELIGIBLE, "ELIGIBLE"),
         (EligibilityStatus.INELIGIBLE, "INELIGIBLE"),
         (EligibilityStatus.REQUIRES_REVIEW, "REQUIRES_REVIEW"),
+        (CropVerificationStatus.VERIFIED, "VERIFIED"),
+        (CropVerificationStatus.PENDING_SURVEY, "PENDING_SURVEY"),
+        (CropVerificationStatus.DISPUTED, "DISPUTED"),
+        (CropVerificationStatus.CROP_MISMATCH, "CROP_MISMATCH"),
+        (CropVerificationStatus.WEATHER_TRIGGER_NOT_MET, "WEATHER_TRIGGER_NOT_MET"),
+        (CropVerificationSource.AGRISTACK_DCS, "AGRISTACK_DCS"),
+        (CropVerificationSource.AGRISTACK_DCS_WINDS, "AGRISTACK_DCS_WINDS"),
         (GovernanceAction.AUTOMATED_PAYOUT, "AUTOMATED_PAYOUT"),
         (GovernanceAction.AUTO_APPROVE, "AUTO_APPROVE"),
         (GovernanceAction.AUTO_REJECT, "AUTO_REJECT"),
@@ -89,6 +98,22 @@ from src.data_models.common.enums import (
 )
 def test_enum_members_match_expected_values(enum_member: str, expected_value: str) -> None:
     assert enum_member == expected_value
+
+
+def test_crop_verification_status_classification_properties() -> None:
+    assert CropVerificationStatus.VERIFIED.requires_human_escalation is False
+    assert CropVerificationStatus.VERIFIED.is_explicit_mismatch is False
+
+    for status in (CropVerificationStatus.PENDING_SURVEY, CropVerificationStatus.DISPUTED):
+        assert status.requires_human_escalation is True
+        assert status.is_explicit_mismatch is False
+
+    for status in (
+        CropVerificationStatus.CROP_MISMATCH,
+        CropVerificationStatus.WEATHER_TRIGGER_NOT_MET,
+    ):
+        assert status.requires_human_escalation is False
+        assert status.is_explicit_mismatch is True
 
 
 def test_governance_action_classification_properties() -> None:

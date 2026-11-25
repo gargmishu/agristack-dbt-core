@@ -12,11 +12,14 @@ See: roadmap.md (Phase 3 Step 3.3 Layer 4 Governance Router)
 
 import logging
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
 from src.data_models.common import (
     ApplicationIntent,
+    CropVerificationSource,
+    CropVerificationStatus,
     DisbursementStatus,
     DomainEntityKey,
     EligibilityStatus,
@@ -25,6 +28,7 @@ from src.data_models.common import (
 )
 from src.data_models.governance import (
     ClaimEvaluationPayload,
+    CropVerificationResult,
     ExtractedEntityPayload,
     GovernanceOutcomePayload,
 )
@@ -48,22 +52,34 @@ __all__ = ["ClaimAdjudicator"]
 _AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = 0.85
 
 
+@dataclass(frozen=True)
+class _RegistryEntitlementOutcome:
+    """Internal result aggregating Gate-2/Gate-3 sovereign registry verification checks."""
+
+    rejection_reason: RejectionReasonCode | None = None
+    requires_officer_escalation: bool = False
+    crop_result: CropVerificationResult | None = None
+
+
 class ClaimAdjudicator:
     """Evaluates governance decision matrix based on confidence and registry eligibility.
 
     Coordinates eligibility verification across sovereign identity, cadastral land,
-    remote-sensing crop cultivation, scheme policy, and beneficiary registry clients,
-    generating authoritative `GovernanceOutcomePayload` determinations.
+    AgriStack Digital Crop Survey (DCS via UFSI) and WINDS/IMD weather triggers, scheme
+    policy, and beneficiary registry clients, generating authoritative
+    `GovernanceOutcomePayload` determinations.
 
     Decision Rules:
-    - Auto-Approval (`AUTO_APPROVE`): High confidence (>= 0.85), verified identity, eligible
-      cadastral land parcel, verified seasonal crop cultivation, active scheme policy coverage,
-      verified beneficiary registry enrollment, and no prior claim in the active season.
-    - Escalation (`ROUTE_FOR_MANUAL_REVIEW`): Low/moderate confidence (< 0.85) or
-      adversarial prompt injection attempts.
+    - Auto-Approval (`AUTO_APPROVE`): High confidence (>= 0.85 for both AI intake extraction
+      and AgriStack DCS crop verification), verified identity, eligible cadastral land parcel,
+      verified seasonal DCS crop cultivation, active scheme policy coverage, verified
+      beneficiary registry enrollment, and no prior claim in the active season.
+    - Escalation (`ROUTE_FOR_MANUAL_REVIEW`): Low/moderate AI or crop-survey confidence
+      (< 0.85), pending or disputed DCS crop survey (`PENDING_SURVEY` / `DISPUTED`),
+      missing mandatory entities, appeals, or adversarial prompt injection attempts.
     - Rejection (`AUTO_REJECT`): Duplicate active-season claim, unverified identity token,
-      cadastral land record mismatch, ineligible seasonal crop cultivation, or scheme/beneficiary
-      policy exclusion.
+      cadastral land record mismatch, explicit DCS crop mismatch, unmet block weather
+      calamity trigger, or scheme/beneficiary policy exclusion.
 
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 3.1 & 4.1)
     """
@@ -81,7 +97,8 @@ class ClaimAdjudicator:
         Args:
             identity_service: Identity verification client (defaults to standard factory).
             land_service: Cadastral land ownership registry client (defaults to standard factory).
-            crop_service: Seasonal crop & remote-sensing client (defaults to standard factory).
+            crop_service: Sovereign AgriStack DCS (UFSI) crop verification client (defaults to
+                standard factory).
             scheme_policy_service: Scheme policy metadata client (defaults to standard factory).
             beneficiary_service: Beneficiary enrollment client (defaults to standard factory).
         """
@@ -165,28 +182,43 @@ class ClaimAdjudicator:
                 evaluated_at=evaluated_at,
             )
 
-        # 3-7. Identity, Cadastral Plot, Crop, Scheme Policy & Beneficiary Registry Verification
-        rejection_reason = await self._verify_registry_and_policy_entitlement(payload)
-        if rejection_reason is not None:
+        # 3-7. Identity, Cadastral Plot, AgriStack DCS Crop, Scheme Policy & Beneficiary Checks
+        entitlement_outcome = await self._verify_registry_and_policy_entitlement(payload)
+        crop_source: CropVerificationSource | None = (
+            entitlement_outcome.crop_result.verification_source
+            if entitlement_outcome.crop_result is not None
+            else None
+        )
+        crop_status: CropVerificationStatus | None = (
+            entitlement_outcome.crop_result.survey_status
+            if entitlement_outcome.crop_result is not None
+            else None
+        )
+
+        if entitlement_outcome.rejection_reason is not None:
             return GovernanceOutcomePayload(
                 session_id=payload.session_id,
                 payload_id=payload.payload_id,
                 ai_confidence_score=extracted_payload.ai_confidence_score,
                 eligibility_status=EligibilityStatus.INELIGIBLE,
                 governance_action=GovernanceAction.AUTO_REJECT,
-                rejection_reason=rejection_reason,
+                rejection_reason=entitlement_outcome.rejection_reason,
+                crop_verification_source=crop_source,
+                crop_verification_status=crop_status,
                 evaluated_at=evaluated_at,
             )
 
-        # 8. Completeness & Threshold Gate: Mandatory Subsidy Entities + Confidence (>= 0.85)
+        # 8. Completeness & Threshold Gate: Mandatory Entities + Confidence (>= 0.85) + DCS Status
         if (
-            not self._has_missing_mandatory_subsidy_entities(extracted_payload)
+            not entitlement_outcome.requires_officer_escalation
+            and not self._has_missing_mandatory_subsidy_entities(extracted_payload)
             and extracted_payload.ai_confidence_score >= _AUTO_APPROVE_CONFIDENCE_THRESHOLD
         ):
             logger.info(
-                "Straight-through automated payout approved for session=%s score=%.2f",
+                "Straight-through automated payout approved for session=%s score=%.2f source=%s",
                 payload.session_id,
                 extracted_payload.ai_confidence_score,
+                crop_source,
             )
             return GovernanceOutcomePayload(
                 session_id=payload.session_id,
@@ -196,12 +228,16 @@ class ClaimAdjudicator:
                 governance_action=GovernanceAction.AUTO_APPROVE,
                 disbursement_txn_id=f"TXN-2026-{case_ticket_suffix}",
                 disbursement_status=DisbursementStatus.PENDING,
+                crop_verification_source=crop_source,
+                crop_verification_status=crop_status,
                 evaluated_at=evaluated_at,
             )
 
         logger.info(
-            "Incomplete or low-confidence claim score=%.2f for session=%s; routing to caseworker",
+            "Incomplete, low-confidence, or pending/disputed DCS claim score=%.2f status=%s "
+            "for session=%s; routing to caseworker",
             extracted_payload.ai_confidence_score,
+            crop_status,
             payload.session_id,
         )
         return GovernanceOutcomePayload(
@@ -211,6 +247,8 @@ class ClaimAdjudicator:
             eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
             governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
             escalation_case_id=f"SPP-CASE-2026-{case_ticket_suffix}",
+            crop_verification_source=crop_source,
+            crop_verification_status=crop_status,
             evaluated_at=evaluated_at,
         )
 
@@ -238,8 +276,8 @@ class ClaimAdjudicator:
     async def _verify_registry_and_policy_entitlement(
         self,
         payload: ClaimEvaluationPayload,
-    ) -> RejectionReasonCode | None:
-        """Executes sequential identity, land, crop, scheme policy, and beneficiary checks."""
+    ) -> _RegistryEntitlementOutcome:
+        """Executes sequential identity, land, AgriStack DCS, policy, and beneficiary checks."""
         extracted_payload = payload.extracted_payload
 
         # 3. Sovereign Identity Registry Verification
@@ -251,7 +289,9 @@ class ClaimAdjudicator:
                 "Unverified identity token for session=%s; rejecting",
                 payload.session_id,
             )
-            return RejectionReasonCode.IDENTITY_NOT_VERIFIED
+            return _RegistryEntitlementOutcome(
+                rejection_reason=RejectionReasonCode.IDENTITY_NOT_VERIFIED
+            )
 
         # 4. Cadastral Plot Ownership Verification
         survey_number = str(
@@ -266,26 +306,86 @@ class ClaimAdjudicator:
                 survey_number,
                 payload.tokenized_citizen_id[:16],
             )
-            return RejectionReasonCode.LAND_RECORD_NOT_FOUND
+            return _RegistryEntitlementOutcome(
+                rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND
+            )
 
-        # 5. Seasonal Crop & Remote-Sensing Cultivation Verification
+        # 5. Sovereign AgriStack Digital Crop Survey (DCS via UFSI) & Optional WINDS Weather Check
         crop_name = str(extracted_payload.domain_entities.get(DomainEntityKey.CROP_NAME, "Wheat"))
-        is_crop_verified = await self._crop_service.verify_crop_cultivation(
+        raw_taluka = extracted_payload.domain_entities.get(DomainEntityKey.TALUKA)
+        block_lgd_code = str(raw_taluka).strip() if raw_taluka is not None else None
+        crop_result = await self._crop_service.verify_crop_cultivation(
             payload.tokenized_citizen_id,
             survey_number,
             crop_name,
             payload.active_season,
+            block_lgd_code or None,
         )
-        if not is_crop_verified:
+        crop_rejection = self._resolve_crop_rejection_reason(
+            crop_result=crop_result,
+            block_lgd_code=block_lgd_code,
+        )
+        if crop_rejection is not None:
+            return _RegistryEntitlementOutcome(
+                rejection_reason=crop_rejection,
+                crop_result=crop_result,
+            )
+
+        crop_requires_escalation = (
+            crop_result.survey_status.requires_human_escalation
+            or crop_result.verification_confidence < _AUTO_APPROVE_CONFIDENCE_THRESHOLD
+        )
+
+        # 6-7. Scheme Policy Coverage & Beneficiary Enrollment Verification
+        policy_rejection = await self._verify_scheme_and_beneficiary_policy(
+            payload=payload,
+            crop_name=crop_name,
+        )
+        if policy_rejection is not None:
+            return _RegistryEntitlementOutcome(
+                rejection_reason=policy_rejection,
+                crop_result=crop_result,
+            )
+
+        return _RegistryEntitlementOutcome(
+            rejection_reason=None,
+            requires_officer_escalation=crop_requires_escalation,
+            crop_result=crop_result,
+        )
+
+    @staticmethod
+    def _resolve_crop_rejection_reason(
+        *,
+        crop_result: CropVerificationResult,
+        block_lgd_code: str | None,
+    ) -> RejectionReasonCode | None:
+        """Maps explicit Gate-2 crop/weather mismatches to deterministic RejectionReasonCodes."""
+        if crop_result.survey_status == CropVerificationStatus.CROP_MISMATCH:
             logger.warning(
-                "Seasonal crop cultivation mismatch for crop=%s survey=%s season=%s; rejecting",
-                crop_name,
-                survey_number,
-                payload.active_season,
+                "AgriStack DCS crop mismatch for crop=%s survey=%s season=%s source=%s; rejecting",
+                crop_result.crop_code_or_name,
+                crop_result.land_record_id,
+                crop_result.season,
+                crop_result.verification_source,
             )
             return RejectionReasonCode.INELIGIBLE_CROP_TYPE
+        if crop_result.survey_status == CropVerificationStatus.WEATHER_TRIGGER_NOT_MET:
+            logger.warning(
+                "WINDS/IMD weather calamity trigger unmet for block=%s season=%s; rejecting",
+                block_lgd_code,
+                crop_result.season,
+            )
+            return RejectionReasonCode.POLICY_EXCLUSION
+        return None
 
-        # 6. Scheme Policy & Calamity Notification Coverage Verification
+    async def _verify_scheme_and_beneficiary_policy(
+        self,
+        *,
+        payload: ClaimEvaluationPayload,
+        crop_name: str,
+    ) -> RejectionReasonCode | None:
+        """Verifies Data DHARA scheme policy coverage and OpenSPP beneficiary enrollment."""
+        extracted_payload = payload.extracted_payload
         district = str(extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT, "Karnal"))
         is_policy_covered = await self._scheme_policy_service.verify_scheme_policy_coverage(
             district,
@@ -301,7 +401,6 @@ class ClaimAdjudicator:
             )
             return RejectionReasonCode.POLICY_EXCLUSION
 
-        # 7. Social Protection Beneficiary Enrollment Verification
         scheme_id = str(
             extracted_payload.domain_entities.get(
                 DomainEntityKey.SUBSIDY_SCHEME_ID, payload.active_season

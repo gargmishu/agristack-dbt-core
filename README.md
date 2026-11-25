@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![DPG Standard: GID0094462 (In Review)](https://img.shields.io/badge/DPG%20Standard-GID0094462%20(In%20Review)-purple.svg)](./docs/dpg_standard_compliance.md)
 
-**AgriStack DBT Core** is a sovereign-aligned, Zero-Trust Direct Benefit Transfer (DBT) simulation and orchestration platform built on Digital Public Infrastructure (DPI) principles. It connects multi-channel citizen entry points (IVR Voice, WhatsApp Messaging, USSD Menu Signaling) with sovereign AI language blocks for intent and entity extraction, cross-matches claims against federated agricultural land registries, enforces deterministic governance routing, and interfaces with sovereign clearing rails with strict Zero-PII guarantees.
+**AgriStack DBT Core** is a sovereign-aligned, Zero-Trust Direct Benefit Transfer (DBT) simulation and orchestration platform built on Digital Public Infrastructure (DPI) principles. It connects multi-channel citizen entry points (IVR Voice, WhatsApp Messaging, USSD Menu Signaling, SMS) with sovereign AI language blocks for intent and entity extraction, verifies claims against the federated **AgriStack Farmer Registry (`11 Crore+ Farmer IDs`)**, cadastral land records, sovereign **Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry`)**, and block-level **`WINDS` / IMD** weather calamity triggers, enforces deterministic Three-Gate governance routing with **0% LLM financial adjudication**, and interfaces with sovereign clearing rails under strict Zero-PII guarantees.
 
 ---
 
@@ -59,13 +59,60 @@
 ┌──────────────────────────┐ ┌──────────────────────────┐ ┌──────────────────────────┐
 │ Sovereign AI Blocks      │ │ Multichannel Delivery    │ │ Authoritative Registries │
 │ • Bhashini Services      │ │ • Adaptive Multi-Channel │ │ • Identity Verification  │
-│   (ASR / NMT / TTS)      │ │   Notification Engine    │ │ • Cadastral Land Registry│
-│ • Sovereign SLM Extractor│ │   (Adaptive 4-Channel    │ │ • Crop & Satellite Check │
-│ • Simulation Fixtures    │ │    Dispatch Engine)      │ │ • Scheme Policy MCP      │
+│   (ASR / NMT / TTS)      │ │   Notification Engine    │ │ • AgriStack Farmer &     │
+│ • Sovereign SLM Extractor│ │   (Adaptive 4-Channel    │ │   Cadastral Land Registry│
+│ • Simulation Fixtures    │ │    Dispatch Engine)      │ │ • AgriStack DCS (UFSI) & │
+│                          │ │                          │ │   WINDS / IMD Triggers   │
+│                          │ │                          │ │ • Scheme Policy MCP      │
 │                          │ │                          │ │ • Beneficiary Registry   │
 │                          │ │                          │ │ • Payment Disbursal Rail │
 └──────────────────────────┘ └──────────────────────────┘ └──────────────────────────┘
 ```
+
+---
+
+## ⚖️ Deterministic Three-Gate Governance Architecture
+
+Statutory Comptroller and Auditor General (CAG) auditability in Indian state DBT deployments requires anchoring benefit eligibility on state-notified **AgriStack Farmer Registry (`11 Crore+ Farmer IDs`)**, cadastral landholdings, **Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`)**, and block-level **`WINDS` / IMD** weather notifications. Because Kharif monsoon cloud cover and fragmented `<2`-acre intercropped smallholder plots limit standalone optical imagery, optical remote sensing is intentionally excluded from core Gate-2 code and left strictly as an optional external extension point via the open crop verification interface.
+
+```mermaid
+flowchart TD
+    G1["Gate 1: Perimeter Intake<br/>HMAC Tokenization, Firewall,<br/>Bhashini ASR/SLM, USSD"]
+    G2["Gate 2: Sovereign Verification<br/>Farmer Registry, Cadastral Plot,<br/>AgriStack DCS (UFSI), WINDS/IMD"]
+    RS["Optional Pluggable<br/>Remote-Sensing Adapter<br/>(Disabled by Default)"]
+    G3{"Gate 3: Policy<br/>Decision?"}
+    A["AUTO_APPROVE<br/>G2P Connect / PFMS Payout"]
+    R["ROUTE_FOR_MANUAL_REVIEW<br/>District Agricultural Officer"]
+    X["AUTO_REJECT<br/>Statutory Reason Code"]
+
+    G1 --> G2
+    G2 -.->|"Optional opt-in"| RS
+    RS -.-> G3
+    G2 --> G3
+    G3 -->|"Verified >= 0.85"| A
+    G3 -->|"< 0.85 or Pending"| R
+    G3 -->|"Mismatch / Dup"| X
+
+    classDef intake fill:#e5f5f2,stroke:#3b8f83,color:#123c37,stroke-width:1.5px
+    classDef governance fill:#eef2ff,stroke:#5968a8,color:#252b55,stroke-width:1.5px
+    classDef ingress fill:#e8f0fe,stroke:#4c78a8,color:#172b4d,stroke-width:1.5px
+    classDef approved fill:#e6f4ea,stroke:#4a8f5b,color:#173b20,stroke-width:1.5px
+    classDef review fill:#fff0db,stroke:#c27a24,color:#4d310d,stroke-width:1.5px
+    classDef rejected fill:#fde8e8,stroke:#b94a48,color:#4a1515,stroke-width:1.5px
+
+    class G1 intake
+    class G2,G3 governance
+    class RS ingress
+    class A approved
+    class R review
+    class X rejected
+```
+
+| Governance Gate | Primary Authoritative Checks | Deterministic Routing & Safeguards |
+| :--- | :--- | :--- |
+| **Gate 1: Zero-Trust Perimeter & Modality Intake** | Carrier signature authentication, RAM-only SHA-256 HMAC tokenization, sub-5 ms PII Purge Sentinel & Adversarial Prompt Firewall, Bhashini ASR/NMT + Sovereign SLM extraction (with zero-GPU USSD/DTMF fast-path). | Adversarial payloads immediately zero extraction confidence (`0.0`) and halt automated approval; zero raw Aadhaar, Farmer ID, or phone numbers leave volatile memory. |
+| **Gate 2: Entity Completeness & Sovereign AgriStack `DCS` Verification** | Bounded 3-turn conversational clarification for missing entities, paired with sovereign **AgriStack Farmer Registry (`11 Crore+ Farmer IDs`)**, cadastral survey ownership, **Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P FARMER_SEASON_SUMMARY`)**, and optional inline block-level **`WINDS` / IMD** weather triggers. | Defaults exclusively to open sovereign registry standards with deterministic offline simulation out of the box and zero built-in remote-sensing code or API dependencies; states opting to add earth-observation corroboration can extend the open crop verification interface externally. |
+| **Gate 3: Deterministic Policy Adjudication & Human Oversight** | Evaluates Data DHARA NMDS 2.0 scheme policy MCP rules, OpenSPP/OpenG2P beneficiary enrollment, seasonal anti-double-dipping ledger, and `>= 0.85` confidence threshold across intake and `DCS` survey signals. | **`AUTO_APPROVE`** only when all registries pass and confidence `>= 0.85`; **`ROUTE_FOR_MANUAL_REVIEW`** (`ESCALATE_TO_HUMAN`) when AI or crop/survey confidence `< 0.85` or `DCS` survey is `PENDING_SURVEY` / `DISPUTED`; **`AUTO_REJECT`** on explicit crop/land/policy mismatch or duplicate claim. Records non-PII verification provenance (e.g., `AGRISTACK_DCS`) in the append-only SQL audit ledger. |
 
 ---
 
@@ -84,7 +131,7 @@ This repository serves as an executable reference architecture for the three cor
 | DPI-AI Framework Primitive | Architectural Role & Guarantee | AgriStack DBT Core Subsystem |
 | :--- | :--- | :--- |
 | **1. Public Agents**<br/>*(Constrained, accountable citizen interfaces)* | Accepts vernacular voice, text, and USSD menu signaling; strips and pseudonymizes citizen PII in volatile RAM before any AI block executes; blocks prompt injection at the perimeter. | **Layer 1 Channel Edge Connectors** + **Layer 2 Perimeter Security Gateway** + **Layer 3 Public Agent Intake Gateway** |
-| **2. DPI Workflows**<br/>*(Deterministic orchestration, policy rules & human oversight)* | Enforces **0% generative AI involvement in financial adjudication** via a 3-Gate Governance state machine, multi-turn completeness clarification, seasonal anti-double-dipping, and automatic caseworker escalation when extraction confidence is below `0.85`. | **Layer 4 Orchestrator Brain & Governance** + **Authoritative DPI Registry Connectors** + **Relational Audit Ledger** |
+| **2. DPI Workflows**<br/>*(Deterministic orchestration, policy rules & human oversight)* | Enforces **0% generative AI involvement in financial adjudication** via a 3-Gate Governance state machine anchored on AgriStack `DCS` (`UFSI`) and `WINDS`/IMD weather triggers, multi-turn completeness clarification, seasonal anti-double-dipping, and automatic caseworker escalation when confidence is below `0.85` or `DCS` survey is pending/disputed. | **Layer 4 Orchestrator Brain & Governance** + **Authoritative DPI Registry Connectors** + **Relational Audit Ledger** |
 | **3. AI Blocks**<br/>*(Modular, composable, governable AI functions)* | Stateless, replaceable language and extraction primitives with a zero-GPU fast-path bypass for structured feature-phone USSD (`*99#`) menus. | **Sovereign AI Blocks** (*Bhashini ASR / NMT / TTS* + *Constrained SLM Entity Extractor*) |
 
 ### 2. Digital Public Goods (DPG) Standard Alignment (9 Indicators)
@@ -93,15 +140,15 @@ This repository serves as an executable reference architecture for the three cor
 
 | DPG Standard Indicator | Architectural Evidence & Verification |
 | :--- | :--- |
-| **1. SDG Relevance** | **SDG 1.3** (Social Protection Systems), **SDG 2.3** (Smallholder Agricultural Productivity & Disaster Relief), **SDG 16.9** (Inclusive Digital Identity & Public Institutions). |
+| **1. SDG Relevance** | **SDG 1.3** (Social Protection Systems), **SDG 2.3** (Smallholder Agricultural Productivity & Disaster Relief across `11 Crore+` AgriStack Farmer IDs), **SDG 16.9** (Inclusive Digital Identity & Public Institutions). |
 | **2. Open Licensing** | Licensed under the OSI-approved **MIT License** ([LICENSE](LICENSE)). |
 | **3. Clear Ownership** | Open-source reference implementation with documented governance, ADRs ([`decisions/`](./decisions/)), and declarative system specs ([`design-specs/`](./design-specs/)). |
-| **4. Platform Independence** | Zero mandatory proprietary dependencies; containerized via rootless [`Dockerfile`](./Dockerfile) and [`docker-compose.yml`](./docker-compose.yml); supports deterministic offline simulation fixtures alongside live sovereign DPI/AI HTTP adapters. |
+| **4. Platform Independence** | Zero proprietary API or commercial satellite dependencies; defaults exclusively to open sovereign **AgriStack `DCS` (`UFSI`) / `OpenG2P crop-sown-registry`** and optional inline `WINDS`/IMD triggers (with zero built-in remote-sensing code, credentials, or endpoints—states opting to add earth-observation corroboration can extend the open crop verification interface externally); containerized via rootless [`Dockerfile`](./Dockerfile) and [`docker-compose.yml`](./docker-compose.yml); supports deterministic offline simulation fixtures alongside live sovereign DPI/AI HTTP adapters. |
 | **5. Documentation** | End-to-end sequence blueprints ([`docs/end_to_end_code_flow.md`](./docs/end_to_end_code_flow.md)), OpenG2P/Glific integration recipes ([`docs/openg2p_glific_integration_guide.md`](./docs/openg2p_glific_integration_guide.md)), government pilot proposal ([`docs/government_pilot_proposal.md`](./docs/government_pilot_proposal.md)), and 24 Architecture Decision Records. |
-| **6. Non-PII Data Extraction** | Stores pseudonymized records in ANSI SQL tables (`session_telemetry_log`, `session_extraction_details`, `application_governance_ledger`, `application_governance_ledger_history`) and exports non-PII JSON via `GET /v1/audit/funnel`, `GET /v1/audit/history/{claim_id}`, and `GET /v1/caseworker/cases`. |
+| **6. Non-PII Data Extraction** | Stores pseudonymized records in ANSI SQL tables (`session_telemetry_log`, `session_extraction_details`, `application_governance_ledger`, `application_governance_ledger_history`) with non-PII `crop_verification_source` provenance and exports open JSON via `GET /v1/audit/funnel`, `GET /v1/audit/history/{claim_id}`, and `GET /v1/caseworker/cases`. |
 | **7. Privacy & Applicable Laws** | Enforces India DPDP Act 2023 data minimization via **One-Way SHA-256 HMAC Pseudonymization** in volatile RAM and strict Zero-PII storage/logging guards. |
-| **8. Open Standards & Best Practices** | Implements the **CDPI 2026 DPI-AI Framework** canonical YAML specifications ([`workflow.yaml`](./design-specs/step4-dpi-workflow/workflow.yaml), [`public_agent.yaml`](./design-specs/step5-public-agent/public_agent.yaml)), **G2P Connect (DCI) v1.0.0** signed asynchronous envelopes (`search`, `on-search`, `disburse`, `on-disburse` via `POST /v1/webhooks/g2p-connect/on-disburse`) with timing-safe HMAC-SHA256 verification, AgriStack Federated Farmer Registry schemas, OpenSPP/OpenG2P social protection workflows, **RFC 7807** error contracts, and automated GitHub Actions CI ([`ci.yml`](./.github/workflows/ci.yml)). |
-| **9. Do No Harm by Design (9A / 9B / 9C)** | **9A Security:** In-memory PII Purge Sentinel and append-only SQL audit triggers blocking `UPDATE`/`DELETE` tampering on `application_governance_ledger_history`.<br/>**9B Content Safety:** Perimeter Adversarial Prompt Firewall neutralizing injection/override payloads.<br/>**9C Protection & Recourse:** Deterministic policy matrix (no LLM financial decisions), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and mandatory Human-in-the-Loop caseworker escalation. |
+| **8. Open Standards & Best Practices** | Implements the **CDPI 2026 DPI-AI Framework** canonical YAML specifications ([`workflow.yaml`](./design-specs/step4-dpi-workflow/workflow.yaml), [`public_agent.yaml`](./design-specs/step5-public-agent/public_agent.yaml)), **G2P Connect (DCI) v1.0.0** signed asynchronous envelopes (`search`, `on-search`, `disburse`, `on-disburse` via `POST /v1/webhooks/g2p-connect/on-disburse`) with timing-safe HMAC-SHA256 verification, **AgriStack `UFSI` Farmer & Digital Crop Survey (`DCS`)** schemas interoperable with **`OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`**, **`WINDS`/IMD** weather triggers, OpenSPP/OpenG2P social protection workflows, **RFC 7807** error contracts, and automated GitHub Actions CI ([`ci.yml`](./.github/workflows/ci.yml)). |
+| **9. Do No Harm by Design (9A / 9B / 9C)** | **9A Security:** In-memory PII Purge Sentinel and append-only SQL audit triggers blocking `UPDATE`/`DELETE` tampering on `application_governance_ledger_history`.<br/>**9B Content Safety:** Perimeter Adversarial Prompt Firewall neutralizing injection/override payloads.<br/>**9C Protection & Recourse:** Deterministic policy matrix (no LLM financial decisions), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and mandatory Human-in-the-Loop caseworker escalation for `< 0.85` confidence or pending/disputed `DCS` records. |
 
 ---
 
@@ -164,7 +211,7 @@ agristack-dbt-core/
 │   │   ├── ai/                      # Bhashini ASR/NMT/TTS & SLM Entity Extractor
 │   │   ├── notification/            # Adaptive 4-Channel Notification Dispatch Service
 │   │   ├── persistence/             # Relational Ledger & Audit Persistence Service
-│   │   └── dpi/                     # Identity, Land, Crop/Satellite, Scheme MCP, Beneficiary & Payment Rails
+│   │   └── dpi/                     # Identity, Land, AgriStack DCS/WINDS, Scheme MCP, Beneficiary & Payment Rails
 │   ├── data_models/                 # Canonical domain contracts
 │   │   ├── common/                  # Base models, Enums, Constrained Types
 │   │   ├── raw_ingress/             # WhatsApp, IVR, USSD raw carrier contracts
@@ -207,6 +254,15 @@ bash scripts/setup_environment.sh
 
 # Activate virtual environment
 source .venv/bin/activate
+```
+
+### Crop Verification Configuration (Sovereign `DCS` Default)
+Seasonal crop verification binds directly to sovereign **AgriStack Digital Crop Survey (`DCS` via `UFSI`)** with deterministic offline simulation in non-production and zero remote-sensing configuration required in production (see [`.env.example`](./.env.example)):
+
+```bash
+# Sovereign AgriStack DCS (UFSI / OpenG2P crop-sown-registry) gateway
+AGRISTACK_DCS_API_ENDPOINT=https://ufsi-dcs.agristack.gov.in/api/v1
+AGRISTACK_DCS_API_KEY=<state_ufsi_api_key>
 ```
 
 ### Running the End-to-End Pilot Simulation & HTTP Server

@@ -24,11 +24,11 @@ _ZAID_END_MONTH: Final[int] = 5
 __all__ = [
     "get_active_crop_season",
     "get_agristack_api_key",
+    "get_agristack_dcs_api_key",
+    "get_agristack_dcs_endpoint",
     "get_agristack_endpoint",
     "get_bhashini_api_key",
     "get_bhashini_endpoint",
-    "get_crop_satellite_api_key",
-    "get_crop_satellite_endpoint",
     "get_database_url",
     "get_environment",
     "get_identity_api_key",
@@ -122,24 +122,22 @@ def get_agristack_api_key() -> str | None:
     return _get_service_setting("AGRISTACK_REGISTRY_API_KEY", "AgriStack Registry API Key")
 
 
-def get_crop_satellite_endpoint() -> str | None:
-    """Returns Digital Crop Survey & Remote-Sensing Satellite API endpoint URL.
+def get_agristack_dcs_endpoint() -> str | None:
+    """Returns AgriStack Digital Crop Survey (DCS via UFSI) API endpoint URL.
 
     Raises:
-        ServiceConfigurationError: In production if 'CROP_SATELLITE_API_ENDPOINT' is missing.
+        ServiceConfigurationError: In production if 'AGRISTACK_DCS_API_ENDPOINT' is missing.
     """
-    return _get_service_setting(
-        "CROP_SATELLITE_API_ENDPOINT", "Crop Satellite Verification API Endpoint"
-    )
+    return _get_service_setting("AGRISTACK_DCS_API_ENDPOINT", "AgriStack DCS (UFSI) API Endpoint")
 
 
-def get_crop_satellite_api_key() -> str | None:
-    """Returns Digital Crop Survey & Remote-Sensing Satellite API key.
+def get_agristack_dcs_api_key() -> str | None:
+    """Returns AgriStack Digital Crop Survey (DCS via UFSI) API key.
 
     Raises:
-        ServiceConfigurationError: In production if 'CROP_SATELLITE_API_KEY' is missing.
+        ServiceConfigurationError: In production if 'AGRISTACK_DCS_API_KEY' is missing.
     """
-    return _get_service_setting("CROP_SATELLITE_API_KEY", "Crop Satellite Verification API Key")
+    return _get_service_setting("AGRISTACK_DCS_API_KEY", "AgriStack DCS (UFSI) API Key")
 
 
 def get_identity_endpoint() -> str | None:

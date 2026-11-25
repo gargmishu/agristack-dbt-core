@@ -559,7 +559,14 @@ class LedgerPersistenceService:
         funnel_query = text(DEDUPLICATED_CITIZEN_JOURNEY_FUNNEL_SQL)
         with self.database_engine.connect() as database_connection:
             query_result = database_connection.execute(funnel_query)
-            return [dict(row_mapping) for row_mapping in query_result.mappings()]
+            funnel_rows: list[dict[str, object]] = []
+            for row_mapping in query_result.mappings():
+                row_dict = dict(row_mapping)
+                metadata_dict = self._parse_metadata_dictionary(row_dict.get("governance_metadata"))
+                row_dict["crop_verification_source"] = metadata_dict.get("crop_verification_source")
+                row_dict["crop_verification_status"] = metadata_dict.get("crop_verification_status")
+                funnel_rows.append(row_dict)
+            return funnel_rows
 
     def fetch_governance_audit_history(self, claim_id: str) -> list[dict[str, object]]:
         """Fetch the immutable audit trail for a claim.

@@ -57,6 +57,7 @@ _MANDATORY_SUBSIDY_ENTITIES: Final[tuple[DomainEntityKey, ...]] = (
 )
 _MAX_REPROMPT_ATTEMPTS: Final[int] = 3
 _MERGED_TURN_CONFIDENCE_FLOOR: Final[float] = 0.91
+_AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = 0.85
 
 
 @dataclass(frozen=True)
@@ -241,7 +242,7 @@ class ClaimOrchestrator:
                 intake=intake,
                 payload_id=payload_id,
                 extracted_entities=effective_entities,
-                escalation_case_id=governance_outcome.escalation_case_id,
+                governance_outcome=governance_outcome,
             )
 
         final_result = OrchestrationExecutionResult(
@@ -717,9 +718,10 @@ class ClaimOrchestrator:
         intake: PublicAgentStandardizedIntakePayload,
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
-        escalation_case_id: str,
+        governance_outcome: GovernanceOutcomePayload,
     ) -> str:
         """Constructs and stages an escalation ticket in the case management service."""
+        escalation_case_id = str(governance_outcome.escalation_case_id)
         case_payload = CaseworkerCaseReviewPayload(
             escalation_case_id=escalation_case_id,
             session_id=intake.session_id,
@@ -728,7 +730,10 @@ class ClaimOrchestrator:
             application_intent=extracted_entities.application_intent,
             extracted_entities=extracted_entities.domain_entities,
             unprocessed_input_content=intake.unprocessed_input_content,
-            escalation_reason=self._resolve_escalation_reason(extracted_entities),
+            escalation_reason=self._resolve_escalation_reason(
+                extracted_entities,
+                governance_outcome=governance_outcome,
+            ),
             staged_at=datetime.now(UTC),
         )
         await self._case_service.stage_incident_ticket(case_payload)
@@ -737,6 +742,8 @@ class ClaimOrchestrator:
     @staticmethod
     def _resolve_escalation_reason(
         extracted_entities: ExtractedEntityPayload,
+        *,
+        governance_outcome: GovernanceOutcomePayload | None = None,
     ) -> EscalationReasonCode:
         """Determines the structured escalation reason for a caseworker review ticket."""
         if extracted_entities.is_adversarial_attempt:
@@ -758,6 +765,18 @@ class ClaimOrchestrator:
         )
         if has_missing_mandatory_entities:
             return EscalationReasonCode.MISSING_MANDATORY_ENTITIES
+
+        if governance_outcome is not None and (
+            (
+                governance_outcome.crop_verification_status is not None
+                and governance_outcome.crop_verification_status.requires_human_escalation
+            )
+            or (
+                governance_outcome.crop_verification_source is not None
+                and extracted_entities.ai_confidence_score >= _AUTO_APPROVE_CONFIDENCE_THRESHOLD
+            )
+        ):
+            return EscalationReasonCode.POLICY_REVIEW_REQUIRED
 
         return EscalationReasonCode.LOW_AI_CONFIDENCE
 
@@ -813,6 +832,14 @@ class ClaimOrchestrator:
                 metadata_dictionary["verified_crop_name"] = str(crop_value)
             if survey_value:
                 metadata_dictionary["verified_survey_number"] = str(survey_value)
+            if outcome.crop_verification_source is not None:
+                metadata_dictionary["crop_verification_source"] = (
+                    outcome.crop_verification_source.value
+                )
+            if outcome.crop_verification_status is not None:
+                metadata_dictionary["crop_verification_status"] = (
+                    outcome.crop_verification_status.value
+                )
 
             if outcome.governance_action.is_approval:
                 application_status = "APPROVED"

@@ -7,11 +7,11 @@ import pytest
 from src.config.service_settings import (
     get_active_crop_season,
     get_agristack_api_key,
+    get_agristack_dcs_api_key,
+    get_agristack_dcs_endpoint,
     get_agristack_endpoint,
     get_bhashini_api_key,
     get_bhashini_endpoint,
-    get_crop_satellite_api_key,
-    get_crop_satellite_endpoint,
     get_environment,
     get_identity_endpoint,
     get_openspp_endpoint,
@@ -43,8 +43,8 @@ def test_service_settings_non_production_returns_none_when_unset(
     monkeypatch.delenv("BHASHINI_API_KEY", raising=False)
     monkeypatch.delenv("AGRISTACK_REGISTRY_API_ENDPOINT", raising=False)
     monkeypatch.delenv("AGRISTACK_REGISTRY_API_KEY", raising=False)
-    monkeypatch.delenv("CROP_SATELLITE_API_ENDPOINT", raising=False)
-    monkeypatch.delenv("CROP_SATELLITE_API_KEY", raising=False)
+    monkeypatch.delenv("AGRISTACK_DCS_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("AGRISTACK_DCS_API_KEY", raising=False)
     monkeypatch.delenv("SCHEME_POLICY_API_ENDPOINT", raising=False)
     monkeypatch.delenv("SCHEME_POLICY_API_KEY", raising=False)
     monkeypatch.delenv("SLM_MODEL_NAME", raising=False)
@@ -53,8 +53,8 @@ def test_service_settings_non_production_returns_none_when_unset(
     assert get_bhashini_api_key() is None
     assert get_agristack_endpoint() is None
     assert get_agristack_api_key() is None
-    assert get_crop_satellite_endpoint() is None
-    assert get_crop_satellite_api_key() is None
+    assert get_agristack_dcs_endpoint() is None
+    assert get_agristack_dcs_api_key() is None
     assert get_scheme_policy_endpoint() is None
     assert get_scheme_policy_api_key() is None
     assert get_slm_model_name() is None
@@ -64,10 +64,14 @@ def test_service_settings_returns_configured_values(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("BHASHINI_API_ENDPOINT", "https://bhashini.gov.in/api")
     monkeypatch.setenv("BHASHINI_API_KEY", "secret_bhashini_token")
+    monkeypatch.setenv("AGRISTACK_DCS_API_ENDPOINT", "https://ufsi.agristack.gov.in")
+    monkeypatch.setenv("AGRISTACK_DCS_API_KEY", "secret_dcs_token")
     monkeypatch.setenv("SLM_MODEL_NAME", "sovereign-indic-slm-7b")
 
     assert get_bhashini_endpoint() == "https://bhashini.gov.in/api"
     assert get_bhashini_api_key() == "secret_bhashini_token"
+    assert get_agristack_dcs_endpoint() == "https://ufsi.agristack.gov.in"
+    assert get_agristack_dcs_api_key() == "secret_dcs_token"
     assert get_slm_model_name() == "sovereign-indic-slm-7b"
 
 
@@ -100,7 +104,8 @@ def test_service_settings_production_fail_fast_all_services(
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.delenv("SLM_API_ENDPOINT", raising=False)
     monkeypatch.delenv("AGRISTACK_REGISTRY_API_ENDPOINT", raising=False)
-    monkeypatch.delenv("CROP_SATELLITE_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("AGRISTACK_DCS_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("AGRISTACK_DCS_API_KEY", raising=False)
     monkeypatch.delenv("MOSIP_API_ENDPOINT", raising=False)
     monkeypatch.delenv("OPENSPP_API_ENDPOINT", raising=False)
     monkeypatch.delenv("SCHEME_POLICY_API_ENDPOINT", raising=False)
@@ -112,8 +117,11 @@ def test_service_settings_production_fail_fast_all_services(
     with pytest.raises(ServiceConfigurationError, match="AGRISTACK_REGISTRY_API_ENDPOINT"):
         get_agristack_endpoint()
 
-    with pytest.raises(ServiceConfigurationError, match="CROP_SATELLITE_API_ENDPOINT"):
-        get_crop_satellite_endpoint()
+    with pytest.raises(ServiceConfigurationError, match="AGRISTACK_DCS_API_ENDPOINT"):
+        get_agristack_dcs_endpoint()
+
+    with pytest.raises(ServiceConfigurationError, match="AGRISTACK_DCS_API_KEY"):
+        get_agristack_dcs_api_key()
 
     with pytest.raises(ServiceConfigurationError, match="MOSIP_API_ENDPOINT"):
         get_identity_endpoint()

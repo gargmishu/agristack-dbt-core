@@ -69,11 +69,17 @@
         "deployment_status": "LIVE_AND_OPERATIONAL",
         "##_architecture_note": "AI outputs only inform eligibility decisions; this registry remains the sole authoritative source of truth for parcel ownership."
       },
-      "crop_verification_satellite_rail": {
-        "system_name": "Digital Crop Survey (DCS) & Multi-Spectral Satellite Stress Verification Gateway",
+      "crop_verification_dcs_rail": {
+        "system_name": "Sovereign AgriStack Digital Crop Survey (DCS via UFSI / OpenG2P crop-sown-registry) & Inline WINDS / IMD Weather Triggers",
         "classification": "Authoritative Source Registry",
-        "source_of_truth_for": "Seasonal crop sowing declarations and geospatial ALU/AMED plot-level crop stress verification",
+        "source_of_truth_for": "State-notified seasonal crop sowing records (FARMER_SEASON_SUMMARY) and optional inline block-level WINDS / IMD weather calamity triggers for statutory CAG auditability",
         "deployment_status": "LIVE_AND_OPERATIONAL"
+      },
+      "optional_remote_sensing_corroboration_rail": {
+        "system_name": "Optional Pluggable Remote-Sensing Corroboration Adapter",
+        "classification": "Optional Secondary Corroboration Extension (Disabled by Default)",
+        "source_of_truth_for": "Optional supplementary vegetation corroboration signal injected strictly via dependency injection; never a mandatory dependency",
+        "deployment_status": "OPTIONAL_OPT_IN"
       },
       "scheme_policy_mcp_rail": {
         "system_name": "National Metadata Dataset Service (Data DHARA NMDS 2.0 MCP Server)",

@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger (
     CHECK (
         governance_action NOT IN ('AUTO_REJECT', 'MANUAL_REJECT')
         OR json_extract(governance_metadata, '$.rejection_reason') IS NOT NULL
+    ),
+    CHECK (
+        json_extract(governance_metadata, '$.crop_verification_source') IS NULL
+        OR json_extract(governance_metadata, '$.crop_verification_source') IN (
+            'AGRISTACK_DCS',
+            'AGRISTACK_DCS_WINDS'
+        )
     )
 );
 
@@ -136,7 +143,8 @@ SELECT
     g.governance_action,
     g.disbursement_status,
     json_extract(g.governance_metadata, '$.approval_amount') AS approval_amount,
-    json_extract(g.governance_metadata, '$.rejection_reason') AS rejection_reason
+    json_extract(g.governance_metadata, '$.rejection_reason') AS rejection_reason,
+    json_extract(g.governance_metadata, '$.crop_verification_source') AS crop_verification_source
 FROM session_telemetry_log t
 LEFT JOIN staging_committed_extractions e
     ON t.session_id = e.session_id

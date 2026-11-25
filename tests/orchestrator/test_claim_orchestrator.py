@@ -469,3 +469,81 @@ async def test_claim_orchestrator_resolves_live_status_check_from_ledger() -> No
         )
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_orchestrator_pending_dcs_escalates_to_officer_with_zero_pii_leak(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging  # noqa: PLC0415
+
+    from src.data_models.common import (  # noqa: PLC0415
+        CropVerificationSource,
+        CropVerificationStatus,
+    )
+
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    case_service = CaseManagementService()
+    raw_aadhaar_sentinel = "234567890123"
+    raw_phone_sentinel = "9876543210"
+    try:
+        orchestrator = ClaimOrchestrator(
+            case_management_service=case_service,
+            ledger_persistence_service=persistence_service,
+        )
+        intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-dcs-pending-01",
+            tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+            channel_type=ChannelType.WHATSAPP,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.HINDI,
+            unprocessed_input_content="Karnal zila gehu fasal khasra DCS-PLOT-PENDING-202",
+            received_at=datetime.now(UTC),
+        )
+        with caplog.at_level(logging.INFO):
+            result = await orchestrator.execute_orchestration_cycle(
+                intake=intake,
+                extracted_entities=ExtractedEntityPayload(
+                    application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                    ai_confidence_score=0.95,
+                    domain_entities={
+                        DomainEntityKey.DISTRICT: "Karnal",
+                        DomainEntityKey.CROP_NAME: "Wheat",
+                        DomainEntityKey.SURVEY_NUMBER: "DCS-PLOT-PENDING-202",
+                    },
+                ),
+            )
+
+        assert result.requires_reprompt is False
+        assert (
+            result.governance_outcome.governance_action == GovernanceAction.ROUTE_FOR_MANUAL_REVIEW
+        )
+        assert result.governance_outcome.disbursement_txn_id is None
+        assert result.disbursement_callback is None
+        assert (
+            result.governance_outcome.crop_verification_source
+            == CropVerificationSource.AGRISTACK_DCS
+        )
+        assert (
+            result.governance_outcome.crop_verification_status
+            == CropVerificationStatus.PENDING_SURVEY
+        )
+        assert result.caseworker_ticket_id is not None
+        staged_ticket = case_service.get_staged_case(result.caseworker_ticket_id)
+        assert staged_ticket is not None
+        assert staged_ticket.escalation_reason == EscalationReasonCode.POLICY_REVIEW_REQUIRED
+
+        funnel_rows = persistence_service.fetch_deduplicated_citizen_journey_funnel()
+        assert len(funnel_rows) == 1
+        assert funnel_rows[0]["crop_verification_source"] == "AGRISTACK_DCS"
+        assert funnel_rows[0]["governance_action"] == "ROUTE_FOR_MANUAL_REVIEW"
+
+        # Zero-Trust PII check across outcome payload, persisted funnel row, and emitted logs
+        combined_audit_surface = (
+            f"{result.governance_outcome.model_dump_json()} {funnel_rows[0]} {caplog.text}"
+        )
+        assert raw_aadhaar_sentinel not in combined_audit_surface
+        assert raw_phone_sentinel not in combined_audit_surface
+    finally:
+        persistence_service.dispose()

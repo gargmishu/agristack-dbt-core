@@ -1,10 +1,12 @@
 from typing import Final
 
+from src.data_models.common import CropVerificationStatus
 from src.services.dpi.dpi_mock_fixtures import (
     INVALID_LAND_RECORD_PREFIX,
     INVALID_SURVEY_NUMBER,
     MOCK_CADASTRAL_REGISTRY,
     MOCK_CASE_REJECT_PREFIX,
+    MOCK_DCS_SEASON_SUMMARY_REGISTRY,
     MOCK_FAIL_STAGE_NOTE,
     MOCK_PAYMENT_FAIL_TRIGGER,
     MOCK_PAYMENT_FAILURE_REASON,
@@ -14,6 +16,7 @@ from src.services.dpi.dpi_mock_fixtures import (
 
 EXPECTED_TOKEN_LENGTH: Final[int] = 64
 EXPECTED_REGISTRY_SIZE: Final[int] = 3
+EXPECTED_DCS_REGISTRY_SIZE: Final[int] = 4
 
 
 def test_dpi_mock_fixtures_integrity() -> None:
@@ -28,3 +31,12 @@ def test_dpi_mock_fixtures_integrity() -> None:
     assert len(MOCK_CADASTRAL_REGISTRY) >= EXPECTED_REGISTRY_SIZE
     assert MOCK_CADASTRAL_REGISTRY["LAND-REC-1002"].district == "Pune"
     assert MOCK_CADASTRAL_REGISTRY["LAND-REC-3006"].is_entitled is False
+    assert len(MOCK_DCS_SEASON_SUMMARY_REGISTRY) >= EXPECTED_DCS_REGISTRY_SIZE
+    assert (
+        MOCK_DCS_SEASON_SUMMARY_REGISTRY["DCS-PLOT-PADDY-101"].survey_status
+        == CropVerificationStatus.VERIFIED
+    )
+    assert (
+        MOCK_DCS_SEASON_SUMMARY_REGISTRY["DCS-PLOT-PENDING-202"].survey_status
+        == CropVerificationStatus.PENDING_SURVEY
+    )

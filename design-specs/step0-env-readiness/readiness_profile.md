@@ -26,13 +26,13 @@
 *   **Configuration:** Suite of government-hosted APIs providing Automatic Speech Recognition (ASR), Neural Machine Translation (NMT), and Text-to-Speech (TTS) capabilities across 22 Scheduled Indian languages.
 *   **Rationale:** Enables voice-first and multilingual interfaces across India's linguistic landscape (`8000 Hz` narrowband PSTN/GSM and `16000 Hz` wideband PCM). Confirm the selected service endpoint's data-residency, retention, and processing terms before sending citizen content.
 
-### Core Land & Crop Registries: Federated AgriStack & Digital Crop Survey (DCS)
+### Core Land & Crop Registries: Federated AgriStack (`11 Crore+ Farmer IDs`) & Digital Crop Survey (`DCS` via `UFSI`)
 
-*   **Configuration:** A federated system encompassing separated registries for verifiable farmer, cadastral land, and physical crop data:
-    1.  **The Farmer & Identity Registry:** Provides a registry identifier and verification status through its authorized interface.
+*   **Configuration:** A federated system encompassing separated sovereign registries for verifiable farmer, cadastral land, and seasonal crop data:
+    1.  **The Farmer & Identity Registry:** Provides a sovereign Farmer ID (`11 Crore+` enrolled farmers) and verification status through its authorized interface.
     2.  **The Farmland Plot Registry (Cadastral Land Registry):** Contains geo-referenced cadastral land maps and survey/Khasra ownership details.
-    3.  **The Crop Sown & Satellite Verification Registry:** Combines Digital Crop Survey (DCS) seasonal declarations with multi-spectral satellite stress indices (ALU/AMED plot polygons).
-*   **Rationale:** Establishes separated, independently auditable verification boundaries for identity, legal land ownership, and physical crop cultivation across state registries.
+    3.  **The Digital Crop Survey (`DCS` via `UFSI`) & Block Weather Trigger (`WINDS` / IMD) Registry:** Anchors statutory crop verification on state-notified AgriStack `DCS` (`UFSI`, interoperable with `OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`) plot records and optional block-level `WINDS` / IMD weather calamity triggers. Optical remote-sensing corroboration is kept strictly as an optional, pluggable secondary adapter (disabled by default) to preserve platform independence and avoid hard dependencies under monsoon cloud cover and `<2`-acre intercropped plot boundaries.
+*   **Rationale:** Establishes separated, CAG-auditable sovereign verification boundaries for identity, legal land ownership, and physical seasonal crop cultivation without mandatory proprietary API lock-in.
 
 ### Policy Metadata Block: Data DHARA (NMDS 2.0) Model Context Protocol (`/mcp`) Server
 

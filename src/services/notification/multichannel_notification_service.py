@@ -362,7 +362,7 @@ class MultichannelNotificationService:
 
     @staticmethod
     def _format_dpi_verification_block(request: NotificationRequestPayload) -> str:
-        """Formats verified AgriStack cadastral, satellite DCS, and policy registry details."""
+        """Formats verified AgriStack cadastral, DCS crop survey, and policy registry details."""
         if not (
             request.verified_district
             and request.verified_crop_name
@@ -375,7 +375,7 @@ class MultichannelNotificationService:
             f"`{request.verified_crop_name}` · "
             f"Khasra `{request.verified_survey_number}`{season_tag}\n"
             "• *DPI Checks Passed:* Farmer ID (MOSIP) ✓ · Cadastral Land ✓ · "
-            "Satellite DCS ✓ · Scheme Policy ✓\n"
+            "AgriStack DCS ✓ · Scheme Policy ✓\n"
         )
 
     @staticmethod

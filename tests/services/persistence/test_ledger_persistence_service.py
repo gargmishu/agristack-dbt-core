@@ -107,6 +107,7 @@ async def test_live_orchestrator_relational_persistence_and_deduplication() -> N
         assert session_funnel["extracted_crop_type"] == "Wheat"
         assert session_funnel["application_status"] == "APPROVED"
         assert session_funnel["governance_action"] == "AUTO_APPROVE"
+        assert session_funnel["crop_verification_source"] == "AGRISTACK_DCS"
 
         # Verify immutable audit history trigger recorded the governance ledger insertion
         audit_history = persistence_service.fetch_governance_audit_history(
@@ -117,6 +118,45 @@ async def test_live_orchestrator_relational_persistence_and_deduplication() -> N
         assert audit_history[0]["new_application_status"] == "APPROVED"
         assert audit_history[0]["governance_action"] == "AUTO_APPROVE"
         assert audit_history[0]["actor_id"] == "SYSTEM:GATE3_ADJUDICATOR"
+    finally:
+        persistence_service.dispose()
+
+
+def test_governance_ledger_rejects_unrecognized_crop_verification_source() -> None:
+    """Verifies SQL CHECK constraint rejects unknown crop_verification_source metadata values."""
+    from sqlalchemy.exc import IntegrityError  # noqa: PLC0415
+
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        persistence_service.record_session_telemetry(
+            session_id="sess-invalid-crop-src-01",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="COMPLETED",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-invalid-crop-src-01",
+            session_id="sess-invalid-crop-src-01",
+            attempt_id=1,
+            raw_unstructured_text="Karnal Wheat",
+            extraction_confidence=0.96,
+            processing_state="COMMITTED",
+        )
+        with pytest.raises(IntegrityError):
+            persistence_service.record_governance_decision(
+                claim_id="claim-invalid-crop-src-01",
+                session_id="sess-invalid-crop-src-01",
+                payload_id="ext-invalid-crop-src-01",
+                tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+                application_status="APPROVED",
+                claimant_eligibility_status="ELIGIBLE",
+                governance_action="AUTO_APPROVE",
+                disbursement_status="PENDING",
+                governance_metadata={
+                    "approval_amount": 6000.0,
+                    "crop_verification_source": "UNVERIFIED_EXTERNAL_API",
+                },
+            )
     finally:
         persistence_service.dispose()
 

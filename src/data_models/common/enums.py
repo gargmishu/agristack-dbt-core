@@ -10,6 +10,8 @@ __all__ = [
     "ApplicationIntent",
     "ApplicationStatus",
     "ChannelType",
+    "CropVerificationSource",
+    "CropVerificationStatus",
     "DisbursementFailureCode",
     "DisbursementStatus",
     "DomainEntityKey",
@@ -493,3 +495,62 @@ class NotificationDeliveryStatus(StrEnum):
     SENT = "SENT"
     DELIVERED = "DELIVERED"
     FAILED = "FAILED"
+
+
+class CropVerificationStatus(StrEnum):
+    """Authoritative Gate-2 crop cultivation verification status from sovereign registries.
+
+    Distinguishes deterministic registry confirmation, explicit mismatch, and incomplete/disputed
+    ground-truth surveys so pending or disputed field records escalate to human officers rather
+    than triggering false rejections:
+    - `VERIFIED`: Authoritative AgriStack Digital Crop Survey (DCS via UFSI / OpenG2P
+      `FARMER_SEASON_SUMMARY`) confirms the declared crop for the active season.
+    - `PENDING_SURVEY`: Seasonal DCS plot survey enumeration is pending publication; must route
+      to human agricultural officer review (`ROUTE_FOR_MANUAL_REVIEW`).
+    - `DISPUTED`: Plot crop record is disputed or exhibits intercropping/corroboration ambiguity;
+      must route to human agricultural officer review (`ROUTE_FOR_MANUAL_REVIEW`).
+    - `CROP_MISMATCH`: Authoritative DCS record confirms a mismatched or ineligible crop type;
+      triggers deterministic rejection (`INELIGIBLE_CROP_TYPE`).
+    - `WEATHER_TRIGGER_NOT_MET`: Block-level WINDS / IMD weather calamity feed confirms no active
+      calamity threshold breach for the block and season (`POLICY_EXCLUSION`).
+
+    See: decisions/step3.1_foundational_mock_boundaries.md
+    See: decisions/step4.3_three_gate_governance_and_conversational_loops.md
+    """
+
+    VERIFIED = "VERIFIED"
+    PENDING_SURVEY = "PENDING_SURVEY"
+    DISPUTED = "DISPUTED"
+    CROP_MISMATCH = "CROP_MISMATCH"
+    WEATHER_TRIGGER_NOT_MET = "WEATHER_TRIGGER_NOT_MET"
+
+    @property
+    def requires_human_escalation(self) -> bool:
+        """Returns True when survey status requires District Agricultural Officer review."""
+        return self in (CropVerificationStatus.PENDING_SURVEY, CropVerificationStatus.DISPUTED)
+
+    @property
+    def is_explicit_mismatch(self) -> bool:
+        """Returns True when authoritative registry/weather checks confirm ineligibility."""
+        return self in (
+            CropVerificationStatus.CROP_MISMATCH,
+            CropVerificationStatus.WEATHER_TRIGGER_NOT_MET,
+        )
+
+
+class CropVerificationSource(StrEnum):
+    """Non-PII provenance identifier for Gate-2 crop cultivation verification sources.
+
+    Recorded in `GovernanceOutcomePayload` and `application_governance_ledger.governance_metadata`
+    for statutory CAG auditability without exposing raw citizen identifiers:
+    - `AGRISTACK_DCS`: Default sovereign AgriStack Digital Crop Survey (UFSI / OpenG2P
+      `crop-sown-registry`).
+    - `AGRISTACK_DCS_WINDS`: Sovereign AgriStack DCS combined with block-level WINDS / IMD
+      weather calamity trigger verification.
+
+    See: decisions/step3.1_foundational_mock_boundaries.md
+    See: decisions/step3.7_live_service_integration.md
+    """
+
+    AGRISTACK_DCS = "AGRISTACK_DCS"
+    AGRISTACK_DCS_WINDS = "AGRISTACK_DCS_WINDS"

@@ -2,17 +2,17 @@
 
 **Solution Name:** AgriStack Direct Benefits (`agristack-dbt-core`)  
 **DPGA Nomination ID:** `GID0094462`  
-**Standards Supported:** G2P Connect (DCI) v1.0.0, CDPI 2026 DPI-AI Architecture, RFC 7807 Problem Details  
+**Standards Supported:** G2P Connect (DCI) v1.0.0, AgriStack `UFSI` / `OpenG2P crop-sown-registry` (`FARMER_SEASON_SUMMARY`), `WINDS` / IMD Weather Triggers, CDPI 2026 DPI-AI Architecture, RFC 7807 Problem Details  
 
 ---
 
 ## 1. Purpose & Architectural Scope
 
-This integration guide provides ecosystem maintainers (**OpenG2P**, **OpenSPP**, **Glific / Project Tech4Dev**, **Digital Green**, **COSS / EkStep Foundation [`VoicEra`]**, and **Bhashini**) and **Digital Public Goods Alliance (DPGA)** technical reviewers with a self-contained blueprint and copy-pasteable HTTP recipes to evaluate **AgriStack DBT Core** as a **Zero-Trust Sovereign AI Intake & 3-Gate Governance Layer**.
+This integration guide provides ecosystem maintainers (**OpenG2P**, **OpenSPP**, **Glific / Project Tech4Dev**, **Digital Green**, **OpenAgriNet / COSS / EkStep Foundation [`VoicEra`]**, and **Bhashini**) and **Digital Public Goods Alliance (DPGA)** technical reviewers with a self-contained blueprint and copy-pasteable HTTP recipes to evaluate **AgriStack DBT Core** as a **Zero-Trust Sovereign AI Intake & 3-Gate Governance Layer**.
 
 **AgriStack DBT Core** bridges two critical layers of the Digital Public Infrastructure (DPI) stack:
 1. **Upstream Citizen Engagement & Real-Time Telephony Channels (Glific / WhatsApp Cloud API, Self-Hosted `8kHz` SIP/PSTN Voice Runtimes such as `VoicEra`, USSD `*99#` / `*147#`, and Transactional SMS):** Ingests vernacular citizen voice (`8000 Hz` narrowband PSTN/GSM and `16000 Hz` wideband PCM) and text claims from Layer 1 carrier/telephony runtimes, enforces volatile RAM-only SHA-256 HMAC identity tokenization and synchronous adversarial prompt-injection filtering (< 5 ms) in Layer 2, and invokes stateless Layer 3 **Bhashini** speech/translation models (`ASR`, `NMT`, `TTS`) and constrained Small Language Model entity extraction in Gate 1.
-2. **Downstream Social Protection & Payment Rails (OpenG2P, OpenSPP, Federated Farmer Registries, and G2P Connect v1.0.0 Payment Bridges):** Enforces a deterministic 3-Gate Governance Pipeline (0% generative AI involvement in financial eligibility) and exchanges cryptographically signed **G2P Connect (DCI) v1.0.0** envelopes (`search`, `on-search`, `disburse`, `on-disburse`).
+2. **Downstream Sovereign Agriculture, Social Protection & Payment Rails (AgriStack `11 Crore+ Farmer IDs`, Digital Crop Survey `DCS` via `UFSI` / `OpenG2P crop-sown-registry`, `WINDS` / IMD Weather Triggers, OpenG2P / OpenSPP, and G2P Connect v1.0.0 Payment Bridges):** Enforces a deterministic 3-Gate Governance Pipeline (0% generative AI involvement in financial eligibility), defaults Gate-2 crop verification exclusively to open sovereign `DCS` (`UFSI` / `FARMER_SEASON_SUMMARY`) and optional inline block weather triggers (with zero built-in remote-sensing code or proprietary API dependencies), and exchanges cryptographically signed **G2P Connect (DCI) v1.0.0** envelopes (`search`, `on-search`, `disburse`, `on-disburse`).
 
 ---
 
@@ -20,14 +20,26 @@ This integration guide provides ecosystem maintainers (**OpenG2P**, **OpenSPP**,
 
 ```mermaid
 flowchart TD
-    A["Glific / WhatsApp, IVR, USSD & SMS<br/>(Layer 1 Carrier Edge Ingress)"] --> B["Layer 2: Perimeter Security Gateway<br/>(RAM-Only HMAC Tokenization & Prompt Firewall)"]
-    B -->|"Adversarial Threat Detected"| R["Deterministic Rejection / Caseworker Staging<br/>(Zero Financial Execution)"]
-    B -->|"Zero-PII Standardized Contract"| C["Layer 3: Public Agent Intake Gateway<br/>(Gate 1: Bhashini ASR/NMT & SLM Entity Extraction)"]
-    C --> D{"Layer 4: Three-Gate Governance<br/>(Gate 2 Completeness & Gate 3 Policy Matrix)"}
-    D -->|"Confidence >= 0.85 & Registry Match"| E["G2P Connect v1.0.0 Envelope Mapper<br/>(Signed search / disburse Envelopes)"]
-    D -->|"Confidence < 0.85 or Land Discrepancy"| F["OpenG2P / OpenSPP Caseworker Queue<br/>(Human-in-the-Loop Escalation)"]
-    E --> G["G2P Connect Payment Bridge / NPCI APBS<br/>(Asynchronous on-disburse Callback)"]
-    F --> H["Immutable Relational Governance Ledger<br/>(Zero-PII Audit Trail & Citizen Funnel)"]
+    A["Glific / WhatsApp, IVR, USSD, SMS<br/>Layer 1 Carrier Edge Ingress"]
+    B["Layer 2: Perimeter Security<br/>RAM-Only HMAC Tokenization<br/>and Prompt Firewall"]
+    R["Deterministic Rejection or<br/>Caseworker Staging<br/>Zero Financial Execution"]
+    C["Layer 3: Public Agent Intake<br/>Gate 1: Bhashini ASR/NMT<br/>and SLM Entity Extraction"]
+    D1["Layer 4: Sovereign Registry Check<br/>AgriStack DCS (UFSI), WINDS/IMD,<br/>Cadastral Plot, Policy Matrix"]
+    D{"Gate 3<br/>Outcome?"}
+    E["G2P Connect v1.0.0 Mapper<br/>Signed search / disburse"]
+    F["OpenG2P / OpenSPP Queue<br/>Officer HITL Escalation"]
+    G["Payment Bridge / NPCI APBS<br/>Async on-disburse Callback"]
+    H["Immutable Relational Ledger<br/>Zero-PII Audit and Provenance"]
+
+    A --> B
+    B -->|"Adversarial Threat"| R
+    B -->|"Zero-PII Contract"| C
+    C --> D1
+    D1 --> D
+    D -->|"Verified >= 0.85"| E
+    D -->|"< 0.85 / Pending DCS"| F
+    E --> G
+    F --> H
     G --> H
 
     classDef ingress fill:#e8f0fe,stroke:#4c78a8,color:#172b4d,stroke-width:1.5px
@@ -42,7 +54,7 @@ flowchart TD
     class A ingress
     class B security
     class C intake
-    class D governance
+    class D1,D governance
     class E,G approved
     class F review
     class R rejected
@@ -73,7 +85,7 @@ docker compose --profile simulation run --rm pilot-simulation
 
 ### 4.1 Glific / WhatsApp Cloud API Webhook (`POST /v1/webhooks/whatsapp`)
 
- Glific workflows can forward inbound citizen WhatsApp messages directly to `/v1/webhooks/whatsapp`. When webhook signature enforcement is enabled, the Layer 2 Perimeter Security Gateway validates the `X-Hub-Signature-256` HMAC-SHA256 digest before any payload parsing occurs.
+Glific workflows can forward inbound citizen WhatsApp messages directly to `/v1/webhooks/whatsapp`. When webhook signature enforcement is enabled, the Layer 2 Perimeter Security Gateway validates the `X-Hub-Signature-256` HMAC-SHA256 digest before any payload parsing occurs.
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/webhooks/whatsapp \
@@ -92,7 +104,8 @@ curl -s -X POST http://localhost:8000/v1/webhooks/whatsapp \
 
 **Key Security & Governance Guarantees Verified:**
 - The raw `originating_phone_number` (`+919812011111`) is hashed in volatile RAM into a 64-character SHA-256 HMAC `tokenized_citizen_id` and is never written to logs or SQL tables.
-- Gate 3 cross-references the extracted survey number (`124/2A`) and district (`Pune`) against the Federated Farmer Registry and returns `AUTO_APPROVE` with an initiated `disbursement_txn_id`.
+- Sovereign registry cross-matching verifies the extracted survey number (`124/2A`), crop, and district (`Pune`) against the Federated Farmer Registry and **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P FARMER_SEASON_SUMMARY`)**, returning `AUTO_APPROVE` with an initiated `disbursement_txn_id` and non-PII `crop_verification_source: "AGRISTACK_DCS"` provenance.
+- If a plot's `DCS` record is `PENDING_SURVEY` or `DISPUTED`, or verification confidence falls below `0.85`, the claim escalates cleanly to the OpenG2P / OpenSPP caseworker queue (`ROUTE_FOR_MANUAL_REVIEW`) rather than issuing a false rejection.
 
 ---
 
@@ -204,3 +217,32 @@ curl -s http://localhost:8000/v1/audit/funnel
 # 2. Fetch append-only SQL trigger governance history for a specific claim
 curl -s http://localhost:8000/v1/audit/history/claim-sess-adv-check-202
 ```
+
+---
+
+### 4.6 Sovereign AgriStack `DCS` (`UFSI`) / `OpenG2P crop-sown-registry` & `WINDS` Interoperability
+
+Gate-2 crop verification queries sovereign **AgriStack Digital Crop Survey (`DCS` via `UFSI`)** endpoints interoperable with the **`OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`** JSON contract, honoring optional inline block-level **`WINDS` / IMD** weather trigger flags. Optical remote sensing is intentionally excluded from core Gate-2 code (available strictly as an external extension via the open crop verification interface) to eliminate proprietary API dependencies and avoid monsoon cloud-cover false rejections on fragmented `<2`-acre smallholder plots:
+
+```json
+{
+  "farmer_season_summary": {
+    "summary_id": "UFSI-FSS-2026-PADDY-101",
+    "season": "KHARIF-2026",
+    "survey_status": "VERIFIED",
+    "winds_weather_trigger_met": true,
+    "sown_crops": [
+      {
+        "crop_code": "0101",
+        "crop_name": "Paddy",
+        "confidence_score": 0.96
+      }
+    ]
+  }
+}
+```
+
+- When `survey_status` is `VERIFIED` and confidence is `>= 0.85`, Gate 3 records non-PII provenance (`AGRISTACK_DCS` or `AGRISTACK_DCS_WINDS`) and approves the claim when all other gates pass.
+- When `survey_status` is `PENDING_SURVEY` or `DISPUTED`, or verification confidence is `< 0.85`, the claim escalates deterministically to the OpenG2P / OpenSPP caseworker queue (`ROUTE_FOR_MANUAL_REVIEW`).
+- When the claimed crop explicitly mismatches the authoritative `sown_crops` list or `winds_weather_trigger_met` is `false`, Gate 3 issues a deterministic rejection (`INELIGIBLE_CROP_TYPE` or `POLICY_EXCLUSION`).
+

@@ -345,11 +345,11 @@
       }
     },
     "step_06_agricultural_registry_crossmatch": {
-      "action": "Cross-examine land parcel records, ownership parameters, physical crop/satellite stress indices, and scheme policy calamity notifications using masked tokens.",
+      "action": "Cross-examine land parcel records, ownership parameters, sovereign AgriStack Digital Crop Survey (DCS via UFSI) plot records, block-level WINDS / IMD weather triggers, and scheme policy calamity notifications using masked tokens.",
       "execution_scope": "All channels. Completely insulated from cleartext PII identity strings.",
       "infrastructure_dependencies": {
-        "core_agricultural_registry": "Federated AgriStack Cadastral Land Registry (Farmer Registry & Farmland Plot Registry)",
-        "crop_satellite_verification_rail": "Digital Crop Survey (DCS) & Multi-Spectral ALU/AMED Satellite Stress Verification Gateway",
+        "core_agricultural_registry": "Federated AgriStack Farmer Registry (11 Crore+ Farmer IDs) & Farmland Plot Registry",
+        "crop_verification_dcs_rail": "Sovereign AgriStack Digital Crop Survey (DCS via UFSI / OpenG2P crop-sown-registry FARMER_SEASON_SUMMARY) + Optional WINDS / IMD Block Weather Trigger Feed (with strictly opt-in pluggable remote-sensing corroboration disabled by default)",
         "scheme_policy_mcp_rail": "National Metadata Dataset Service (Data DHARA NMDS 2.0 Model Context Protocol Server — /mcp tools: search_datasets, get_metadata, get_table)"
       },
       "input_contract": {

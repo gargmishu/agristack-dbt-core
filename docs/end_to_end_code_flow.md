@@ -61,25 +61,27 @@ sequenceDiagram
 
     %% Gate 3: Policy Adjudication Matrix
     rect rgb(240, 255, 240)
-    Note over L4: Gate 3: Policy Adjudication
-    L4->>DPI: Verify Identity Token
+    Note over L4: Gate 3: Sovereign Registry & Policy Adjudication
+    L4->>DPI: Verify Identity Token (MOSIP / Farmer ID)
     DPI-->>L4: Identity Result
-    L4->>DPI: Check Land, Crop & Season
-    DPI-->>L4: Entitlement Result
+    L4->>DPI: Verify Cadastral Plot, AgriStack DCS (UFSI) & WINDS/IMD
+    DPI-->>L4: Crop Survey Status, Confidence & Provenance
+    L4->>DPI: Verify Scheme Policy (Data DHARA) & Beneficiary Enrollment
+    DPI-->>L4: Policy Entitlement Result
     Note over L4: Prevent Duplicate Seasonal Claims
     end
 
     %% Post-decision execution
     rect rgb(255, 245, 245)
     Note over L4,DPI: Decision Execution & Notification
-    alt AUTO_APPROVE: eligible, unique, score >= 0.85
+    alt AUTO_APPROVE: eligible, DCS verified, unique, score >= 0.85
         L4->>DPI: Initiate Payment
         DPI-->>L4: Payment Result
         L4->>Deliv: Send Approval Notice
-    else ROUTE_FOR_MANUAL_REVIEW: low score, flagged, or retry limit
+    else ROUTE_FOR_MANUAL_REVIEW: score < 0.85, pending/disputed DCS, flagged, or retry limit
         L4->>L4: Stage Review Case
         L4->>Deliv: Send Review Notice
-    else AUTO_REJECT: ineligible or duplicate claim
+    else AUTO_REJECT: explicit registry/crop/weather mismatch or duplicate claim
         L4->>Deliv: Send Rejection Notice
     end
     Deliv->>L1: Send Channel-Adapted Notice
@@ -155,24 +157,39 @@ flowchart TD
 
 ### Layer 4 Governance: Claim Evaluation & Governance Outcome
 
-Gate 2 handles intent and intake completeness. Status and scheme inquiries follow a read-only route, while appeals go to caseworker review. District and crop are required at intake; a survey number may be resolved during registry matching. A citizen clarification reply is a new ingress interaction, not a bypass around the perimeter controls. Gate 3 verifies identity and entitlement against sovereign registries.
+Gate 2 handles intent and intake completeness. Status and scheme inquiries follow a read-only route, while appeals go to caseworker review. A citizen clarification reply is a new ingress interaction, not a bypass around the perimeter controls. Sovereign registry cross-matching verifies Farmer ID, cadastral landholding, **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry`)**, optional inline block-level **`WINDS` / IMD** weather triggers, and Data DHARA scheme policy coverage—keeping optical remote sensing outside core adjudication (available strictly as an external extension via the open crop verification interface).
 
 ```mermaid
 flowchart TD
-    A["Extracted domain entity contract"] --> B["Gate 2: Validate intent and completeness"]
-    B --> C{"Adversarial signal?"}
-    C -- "Yes" --> S["Manual security review"]
-    C -- "No" --> D{"Intent"}
-    D -- "Status or scheme inquiry" --> E["Read-only inquiry result"]
-    D -- "Appeal" --> R["Caseworker review"]
-    D -- "Claim" --> F{"Required details complete?"}
-    F -- "No; attempts remain" --> G["Request clarification<br/>Reply re-enters through Layer 1"]
-    F -- "No; limit reached" --> R
-    F -- "Yes" --> H["Gate 3: Verify identity, landholding,<br/>crop, season, and duplicate status"]
-    H --> I{"Authoritative result"}
-    I -- "Eligible, unique, confidence >= 0.85" --> J["Approve claim<br/>Disbursement status: PENDING"]
-    I -- "Low confidence or unresolved result" --> R
-    I -- "Ineligible or duplicate" --> K["Reject claim with reason"]
+    A["Extracted domain entity contract"]
+    B["Gate 2: Validate intent<br/>and completeness"]
+    C{"Adversarial<br/>signal?"}
+    S["Manual security review"]
+    D{"Intent"}
+    E["Read-only inquiry result"]
+    R["Caseworker review"]
+    F{"Details<br/>complete?"}
+    G["Request clarification<br/>Reply re-enters Layer 1"]
+    H["Sovereign Registry Check<br/>Identity, Plot, AgriStack DCS,<br/>WINDS/IMD, Policy (opt-in RS)"]
+    I{"Authoritative<br/>result?"}
+    J["Approve claim<br/>Disbursement: PENDING"]
+    K["Reject claim with reason"]
+
+    A --> B
+    B --> C
+    C -->|"Yes"| S
+    C -->|"No"| D
+    D -->|"Status / inquiry"| E
+    D -->|"Appeal"| R
+    D -->|"Claim"| F
+    F -->|"No (retry left)"| G
+    F -->|"No (limit hit)"| R
+    F -->|"Yes"| H
+    H --> I
+    I -->|"Verified >= 0.85"| J
+    I -->|"< 0.85 / Pending"| R
+    I -->|"Mismatch / Dup"| K
+
     classDef contract fill:#e8f0fe,stroke:#4c78a8,color:#172b4d,stroke-width:1.5px
     classDef governance fill:#eef2ff,stroke:#5968a8,color:#252b55,stroke-width:1.5px
     classDef success fill:#e6f4ea,stroke:#4a8f5b,color:#173b20,stroke-width:1.5px
@@ -180,13 +197,12 @@ flowchart TD
     classDef reject fill:#fde8e8,stroke:#b94a48,color:#4a1515,stroke-width:1.5px
     class A contract
     class B,C,D,F,H,I governance
-    class E,G,R review
-    class S,R review
+    class E,G,R,S review
     class J success
     class K reject
 ```
 
-**Outcome rules:** Claims with confidence of at least `0.85` and verified as eligible and unique are approved. Adversarial signals route to manual security review. Confidence below `0.85`, unresolved verification, or exhausted clarification attempts route to manual case review. Only authoritative ineligibility or a duplicate active claim results in rejection; an unavailable or inconclusive registry result is not proof of ineligibility. Payment dispatch follows approval asynchronously and does not change the governance outcome.
+**Outcome rules:** Claims with confidence of at least `0.85` across both intake extraction and sovereign AgriStack `DCS` (`UFSI`) crop verification—verified as eligible and unique—are approved with non-PII verification provenance (e.g., `AGRISTACK_DCS`) recorded in the governance ledger. Adversarial signals route to manual security review. Confidence below `0.85`, pending or disputed `DCS` survey records, or exhausted clarification attempts route to manual agricultural officer review. Only authoritative ineligibility (explicit crop/land/weather/policy mismatch) or a duplicate active claim results in rejection; an unavailable or pending registry survey is never treated as proof of ineligibility. Payment dispatch follows approval asynchronously and does not change the governance outcome.
 
 ### Notification Egress: Channel-Adapted Citizen Notice
 
