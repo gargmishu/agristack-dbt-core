@@ -12,6 +12,7 @@ from src.services.ai.slm_extractor import (
     SlmExtractor,
     create_slm_extractor,
 )
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 
 __all__ = [
     "BhashiniService",
@@ -20,6 +21,7 @@ __all__ = [
     "MockBhashiniService",
     "MockSlmExtractor",
     "SlmExtractor",
+    "VernacularEntityParser",
     "create_bhashini_service",
     "create_slm_extractor",
 ]

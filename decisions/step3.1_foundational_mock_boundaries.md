@@ -49,9 +49,10 @@ The DPI Services simulate cross-matching and clearing operations against nationa
   * Evaluates citizen identity tokens against simulated cadastral land records (`LAND-REC-1002`, `LAND-REC-2004`, `LAND-REC-3006`).
   * Verifies parcel ownership matching (district, taluka, village, survey/Khasra number).
 
-### 3.3 Physical Crop & Satellite Stress Verification (Crop Verification Service)
+### 3.3 Sovereign AgriStack Digital Crop Survey & Weather Verification (Crop Verification Service)
 * **Capabilities:**
-  * Evaluates seasonal crop sown declarations (`Wheat`, `Rice`, `Cotton`) and multi-spectral satellite stress indices against Digital Crop Survey (DCS) and geospatial ALU/AMED plot records.
+  * Evaluates seasonal crop sown declarations (`Wheat`, `Rice`, `Paddy`, `Cotton`, `Onion`) against simulated **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`)** plot records and optional block-level **`WINDS` / IMD** weather calamity triggers.
+  * Distinguishes deterministic outcomes across verified plots (`VERIFIED`), pending/disputed field enumerations (`PENDING_SURVEY`, `DISPUTED`, or partial confidence `< 0.85` routing cleanly to District Agricultural Officer review), explicit crop mismatches (`CROP_MISMATCH`), and unmet block weather triggers (`WEATHER_TRIGGER_NOT_MET`).
 
 ### 3.4 Scheme Policy & Calamity Notification Metadata (Scheme Policy Service)
 * **Capabilities:**
@@ -79,3 +80,13 @@ The completion of Step 3.1 requires:
 1. All AI and DPI simulation test suites passing with zero external network dependencies.
 2. Complete static type checking and formatting compliance.
 3. Stable mock interfaces are available for integration by security and orchestration consumers.
+
+---
+
+## 5. Architecture Update Note: Sovereign `DCS`-First Default & Optional Remote-Sensing Boundary
+
+* **Decision:** Sovereign **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`)** combined with optional inline block-level **`WINDS` / IMD** weather triggers is the sole built-in Gate-2 crop verification provider. Optical remote sensing is intentionally excluded from core Gate-2 code; state deployments that wish to supplement sovereign `DCS` records with earth-observation imagery can wrap or implement the crop verification interface externally with zero changes to core adjudication.
+* **Rationale:**
+  1. **Statutory CAG Auditability:** Benefit disbursements must anchor on state-notified sovereign `DCS` (`UFSI`) and `WINDS`/IMD weather records rather than unnotified external imagery signals.
+  2. **Agronomic & Physical Realism:** Kharif monsoon cloud cover and fragmented `<2`-acre multi-cropped smallholder plots limit standalone optical remote sensing; anchoring core adjudication on sovereign ground-truth surveys avoids false rejections of eligible farmers.
+  3. **Platform Independence & Open Standards (DPGA Indicators 4 & 8):** Defaulting to open sovereign `UFSI` / `OpenG2P` standards eliminates any mandatory proprietary remote-sensing API dependency while preserving pluggable extensibility at the service interface boundary.

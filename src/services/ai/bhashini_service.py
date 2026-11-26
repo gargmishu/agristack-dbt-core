@@ -181,6 +181,9 @@ class LiveBhashiniService:
             ],
             "inputData": {"audio": [self._build_audio_input(audio_url)]},
         }
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Enforce audio payload size caps
+        # and benchmark live ASR latency prior to forwarding transcripts into downstream
+        # external LLM extraction calls.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
@@ -238,6 +241,8 @@ class LiveBhashiniService:
             ],
             "inputData": {"input": [{"source": text}]},
         }
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Verify Zero-PII redaction and
+        # timeout budgets on live NMT calls.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
@@ -290,6 +295,8 @@ class LiveBhashiniService:
             ],
             "inputData": {"input": [{"source": text}]},
         }
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Benchmark end-to-end IVR voice
+        # turn latency against SIP timeouts.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
@@ -377,12 +384,33 @@ class LiveBhashiniService:
         return None
 
 
+_MAX_REGISTERED_AUDIO_TRANSCRIPTS: Final[int] = 128
+
+
 class MockBhashiniService:
     """Deterministic local simulation of Bhashini perception for offline testing."""
 
+    def __init__(self) -> None:
+        """Initializes local Bhashini simulator with bounded in-memory transcript registry."""
+        self._registered_transcripts: dict[str, str] = {}
+
+    def register_audio_transcript(self, audio_url: str, sanitized_transcript: str) -> None:
+        """Registers a sanitized Zero-PII transcript for a locally recorded sandbox audio URL."""
+        cleaned_url = audio_url.strip()
+        if not cleaned_url:
+            return
+        if len(self._registered_transcripts) >= _MAX_REGISTERED_AUDIO_TRANSCRIPTS:
+            oldest_url = next(iter(self._registered_transcripts))
+            self._registered_transcripts.pop(oldest_url, None)
+        self._registered_transcripts[cleaned_url] = sanitized_transcript.strip()
+
     async def transcribe_audio(self, audio_url: str, language_locale: str) -> str:
-        """Simulates speech transcription with deterministic keywords."""
-        url_lower = audio_url.lower()
+        """Simulates speech transcription using registered sandbox recordings or mock rules."""
+        cleaned_url = audio_url.strip()
+        if cleaned_url in self._registered_transcripts:
+            return self._registered_transcripts[cleaned_url]
+
+        url_lower = cleaned_url.lower()
         if MOCK_STREAM_EMPTY_KEYWORD in url_lower:
             return ""
         if any(error_keyword in url_lower for error_keyword in MOCK_STREAM_ERROR_KEYWORDS):

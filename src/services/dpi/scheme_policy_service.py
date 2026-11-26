@@ -21,6 +21,7 @@ from typing import Any, Final, Protocol, Self
 from httpx import AsyncClient
 
 from src.config.service_settings import (
+    get_active_crop_season,
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
     is_production,
@@ -58,7 +59,7 @@ class SchemePolicyService(Protocol):
         self,
         district: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
         """Queries harmonized scheme policy metadata to verify district and crop coverage."""
         ...
@@ -118,37 +119,19 @@ class LiveSchemePolicyService:
         self,
         district: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
-        """Verifies whether a district and crop are covered under active scheme policy rules.
-
-        Invokes Data DHARA's `get_table` MCP tool (`POST /mcp`) filtered by administrative
-        district on the active seasonal dataset to confirm that the claimed crop variety is
-        eligible for relief under the notified government resolution.
-
-        Args:
-            district: Administrative district name or Local Government Directory (LGD) code.
-            crop_name: Claimed agricultural crop variety.
-            active_season: Active agricultural season dataset identifier (e.g., 'KHARIF-2026').
-
-        Returns:
-            True if the district and crop are covered by the active scheme policy, False otherwise.
-
-        Raises:
-            ServiceRequestPayloadError: If policy query payload is rejected (400/422).
-            ServiceResponsePayloadError: If MCP endpoint returns invalid response schema.
-            ServiceUnavailableError: If MCP endpoint fails, times out, or returns 5xx.
-            ServiceAuthenticationError: If MCP endpoint returns 401/403.
-        """
+        """Verifies whether a district and crop are covered under active scheme policy rules."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
         logger.info(
             "Live querying Data DHARA MCP scheme policy coverage for district=%s crop=%s season=%s",
             district,
             crop_name,
-            active_season,
+            resolved_season,
         )
 
         table_payload = await self.get_table(
-            dataset_id=active_season,
+            dataset_id=resolved_season,
             column="district",
             equals=district,
         )
@@ -310,15 +293,16 @@ class MockSchemePolicyService:
         self,
         district: str,
         crop_name: str,
-        active_season: str = "KHARIF-2026",
+        active_season: str | None = None,
     ) -> bool:
         """Simulates harmonized scheme policy table coverage rules for offline testing."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
         normalized_district = district.strip().upper()
         normalized_crop = crop_name.strip().upper()
         return bool(
             normalized_district
             and normalized_crop
-            and active_season.strip()
+            and resolved_season.strip()
             and not normalized_district.startswith(EXCLUDED_POLICY_PREFIX)
             and not normalized_crop.startswith(EXCLUDED_POLICY_PREFIX)
         )

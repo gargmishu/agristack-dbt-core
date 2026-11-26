@@ -66,16 +66,19 @@ def _configure_sandbox_environment() -> None:
     os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "120")
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "40")
     os.environ.setdefault("ENVIRONMENT", "development")
+    # TODO(docs/live_llm_production_hardening.md#LLM-05): Add an explicit CLI flag and
+    # residency preflight check when opting the interactive sandbox into live external LLM
+    # chat-completions endpoints.
     os.environ.setdefault("SERVICE_RUNTIME_MODE", "MOCK")
 
 
 def _print_startup_banner(host: str, port: int, database_url: str) -> None:
-    """Prints clickable local URLs for the interactive E2E sandbox and OpenAPI docs."""
+    """Prints clickable local URLs for the interactive citizen webapp and OpenAPI docs."""
     base_url = f"http://{host}:{port}"
     print(f"\n{'=' * BANNER_WIDTH}")
-    print("  AGRISTACK DBT CORE — 4-LAYER ZERO-TRUST E2E SANDBOX WEBAPP")
+    print("  AGRISTACK DBT CORE — CITIZEN MULTICHANNEL EXPERIENCE WEBAPP")
     print(f"{'=' * BANNER_WIDTH}")
-    print(f"  Interactive E2E Sandbox UI : {base_url}/sandbox")
+    print(f"  Citizen Multichannel App   : {base_url}/  (also at {base_url}/sandbox)")
     print(f"  Swagger OpenAPI Reference  : {base_url}/docs")
     print(f"  Container Liveness Probe   : {base_url}/healthz")
     print(f"  Relational Audit Ledger    : {database_url}")

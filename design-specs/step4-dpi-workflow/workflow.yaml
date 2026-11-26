@@ -142,21 +142,29 @@ ai_blocks:
 
   - name: "registry_search"
     kind: "sector_specific"
-    interface: "LandRegistryService.verify_land_record(tokenized_citizen_id, land_record_id) + CropVerificationService.verify_crop_cultivation(tokenized_citizen_id, land_record_id, crop_name, active_season) + G2pConnectMapperService.build_registry_search_envelope(...)"
-    provider: "Federated AgriStack Cadastral Land Registry (POST /v1/land/cadastral/verify), Digital Crop Survey & Google DeepMind AnthroKrishi ALU/AMED Satellite Gateway on OpenAgriNet (POST /v1/crop-satellite/verify) & G2P Connect v1.0.0 search/on-search"
+    interface: "LandRegistryService.verify_land_record(tokenized_citizen_id, land_record_id) + CropVerificationService.verify_crop_cultivation(tokenized_citizen_id, land_record_id, crop_name, active_season, block_lgd_code) + G2pConnectMapperService.build_registry_search_envelope(...)"
+    provider: "Federated AgriStack Cadastral Land Registry (POST /v1/land/cadastral/verify), Sovereign AgriStack Digital Crop Survey (DCS via UFSI POST /v1/ufsi/dcs/crop-sown/verify, interoperable with OpenG2P crop-sown-registry FARMER_SEASON_SUMMARY and optional inline WINDS / IMD block weather triggers), & G2P Connect v1.0.0 search/on-search"
     io:
       in:
         - "request.payload.tokenized_citizen_id"
         - "extracted_entity_payload.domain_entities.survey_number"
         - "extracted_entity_payload.domain_entities.district"
+        - "extracted_entity_payload.domain_entities.taluka"
         - "extracted_entity_payload.domain_entities.crop_name"
         - "active_season"
-      out: ["is_land_verified", "is_crop_verified", "land_record_id"]
+      out:
+        - "is_land_verified"
+        - "crop_verification_result.is_crop_verified"
+        - "crop_verification_result.survey_status"
+        - "crop_verification_result.verification_confidence"
+        - "crop_verification_result.verification_source"
+        - "crop_verification_result.winds_weather_trigger_met"
+        - "land_record_id"
     governance:
-      purpose: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`) and physical seasonal crop cultivation & stress via Digital Crop Survey / AnthroKrishi ALU & AMED satellite APIs (`CropVerificationService.verify_crop_cultivation`) using pseudonymized identity tokens"
+      purpose: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`) and sovereign seasonal crop cultivation via AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P FARMER_SEASON_SUMMARY`) plus optional block-level `WINDS` / IMD weather calamity triggers (`CropVerificationService.verify_crop_cultivation`) using pseudonymized identity tokens"
       data_minimization: true
       logging: true
-      fallback: "auto_reject_land_or_crop_mismatch"
+      fallback: "escalate_pending_or_disputed_dcs_to_human_agent_and_auto_reject_explicit_mismatch"
 
   - name: "social_registry_check"
     kind: "sector_specific"
@@ -185,7 +193,10 @@ ai_blocks:
         - "extracted_entity_payload.is_adversarial_attempt"
         - "is_identity_verified"
         - "is_land_verified"
-        - "is_crop_verified"
+        - "crop_verification_result.is_crop_verified"
+        - "crop_verification_result.survey_status"
+        - "crop_verification_result.verification_confidence"
+        - "crop_verification_result.verification_source"
         - "is_policy_covered"
         - "has_duplicate_active_claim"
         - "attempt_count"
@@ -195,8 +206,10 @@ ai_blocks:
         - "governance_outcome.disbursement_txn_id"
         - "governance_outcome.escalation_case_id"
         - "governance_outcome.rejection_reason"
+        - "governance_outcome.crop_verification_source"
+        - "governance_outcome.crop_verification_status"
     governance:
-      purpose: "Enforce Gate 2 mandatory entity completeness (3-strike reprompt ceiling) and Gate 3 deterministic >=0.85 confidence and registry/satellite/policy verification matrix"
+      purpose: "Enforce mandatory entity completeness (3-strike reprompt ceiling) and deterministic >=0.85 AI and AgriStack DCS survey confidence plus sovereign registry/weather/policy verification matrix, routing pending/disputed DCS records or <0.85 confidence to District Agricultural Officer HITL review"
       data_minimization: true
       logging: true
       fallback: "escalate_to_human_agent"
@@ -335,16 +348,16 @@ steps:
 
   - id: "step_06_agricultural_registry_crossmatch"
     call: "registry_search"
-    description: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`), verify physical seasonal crop sowing and stress via Digital Crop Survey & Google DeepMind AnthroKrishi ALU/AMED satellite APIs (`CropVerificationService.verify_crop_cultivation`), and emit signed G2P Connect v1.0.0 `search` / `on-search` envelopes (`G2pConnectMapperService.build_registry_search_envelope`) using only `tokenized_citizen_id`, `survey_number` (`land_record_id`), `crop_name`, and `active_season`."
+    description: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`), verify sovereign seasonal crop cultivation via AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`) and optional inline block-level `WINDS` / IMD weather calamity triggers (`CropVerificationService.verify_crop_cultivation`), and emit signed G2P Connect v1.0.0 `search` / `on-search` envelopes (`G2pConnectMapperService.build_registry_search_envelope`) using only `tokenized_citizen_id`, `survey_number` (`land_record_id`), `crop_name`, `active_season`, and optional `taluka` (`block_lgd_code`)."
     on_success: "step_07_social_benefits_registry_submission"
     on_failure:
       action: "fallback"
       to: "step_08_governance_threshold_evaluation"
-      citizen_message: "Your land or seasonal crop record could not be automatically matched."
+      citizen_message: "Your land or seasonal crop survey record requires additional verification."
 
   - id: "step_07_social_benefits_registry_submission"
     call: "social_registry_check"
-    condition: "is_identity_verified == true and is_land_verified == true and is_crop_verified == true"
+    condition: "is_identity_verified == true and is_land_verified == true and crop_verification_result.survey_status not in ['CROP_MISMATCH', 'WEATHER_TRIGGER_NOT_MET']"
     description: "Verify district and crop calamity notification coverage via EkStep Data DHARA NMDS 2.0 / MCP endpoints (`SchemePolicyService.verify_scheme_policy_coverage`), verify beneficiary scheme enrollment in the OpenSPP / OpenG2P beneficiary registry (`BeneficiaryRegistryService.query_beneficiary_eligibility`), and check `application_governance_ledger` for seasonal anti-double-dipping (`(tokenized_citizen_id, active_season)`)."
     on_success: "step_08_governance_threshold_evaluation"
     on_failure:
@@ -354,7 +367,7 @@ steps:
 
   - id: "step_08_governance_threshold_evaluation"
     call: "check_benefit_eligibility"
-    description: "Evaluate Three-Gate Governance Matrix in `ClaimOrchestrator` and `ClaimAdjudicator.evaluate_claim`: Gate 1 (modality & adversarial zeroing check `is_adversarial_attempt == false`), Gate 2 (mandatory `district` and `crop_name` completeness with 3-strike conversational retry ceiling `attempt_count < 3`), and Gate 3 (`ai_confidence_score >= 0.85`, `is_identity_verified == true`, `is_land_verified == true`, `is_crop_verified == true`, `is_policy_covered == true`, and `has_duplicate_active_claim == false`)."
+    description: "Evaluate Three-Gate Governance Matrix in `ClaimOrchestrator` and `ClaimAdjudicator.evaluate_claim`: Gate 1 (modality & adversarial zeroing check `is_adversarial_attempt == false`), Gate 2 (mandatory entity completeness with 3-strike conversational retry ceiling plus sovereign AgriStack `DCS` via `UFSI` & `WINDS`/IMD crop verification), and Gate 3 (`ai_confidence_score >= 0.85`, `crop_verification_result.verification_confidence >= 0.85`, `crop_verification_result.survey_status == 'VERIFIED'`, `is_identity_verified == true`, `is_land_verified == true`, `is_policy_covered == true`, and `has_duplicate_active_claim == false`)."
     on_success: "step_09_governance_routing_engine"
     on_failure:
       action: "fallback"
@@ -363,7 +376,7 @@ steps:
 
   - id: "step_09_governance_routing_engine"
     call: "check_benefit_eligibility"
-    description: "Render deterministic `GovernanceOutcomePayload`: (a) `AUTO_APPROVE` (`ELIGIBLE`) -> route to `step_10` automated payout, (b) `REQUEST_MORE_INFO` (`REQUIRES_REVIEW`) -> conversational re-prompt via `step_12` if missing mandatory entities and `attempt_count < 3` on IVR Voice, WhatsApp, or SMS, (c) `ROUTE_FOR_MANUAL_REVIEW` (`REQUIRES_REVIEW`) -> route to `step_11` human caseworker queue (`SPP-CASE-YYYY-XXXXXX`) if `ai_confidence_score < 0.85`, `is_adversarial_attempt == true`, or `attempt_count >= 3`, or (d) `AUTO_REJECT` (`INELIGIBLE`) -> route to `step_12` with deterministic `RejectionReasonCode` (`DUPLICATE_CLAIM_ACTIVE_SEASON`, `IDENTITY_NOT_VERIFIED`, `LAND_RECORD_NOT_FOUND`, `INELIGIBLE_CROP_TYPE`, or `POLICY_EXCLUSION`)."
+    description: "Render deterministic `GovernanceOutcomePayload` with non-PII `crop_verification_source` provenance (e.g., `AGRISTACK_DCS`): (a) `AUTO_APPROVE` (`ELIGIBLE`) -> route to `step_10` automated payout, (b) `REQUEST_MORE_INFO` (`REQUIRES_REVIEW`) -> conversational re-prompt via `step_12` if missing mandatory entities and `attempt_count < 3` on IVR Voice, WhatsApp, or SMS, (c) `ROUTE_FOR_MANUAL_REVIEW` (`REQUIRES_REVIEW`) -> route to `step_11` human caseworker queue (`SPP-CASE-YYYY-XXXXXX`) if `ai_confidence_score < 0.85`, `crop_verification_result.verification_confidence < 0.85`, `crop_verification_result.survey_status in ['PENDING_SURVEY', 'DISPUTED']`, `is_adversarial_attempt == true`, or `attempt_count >= 3`, or (d) `AUTO_REJECT` (`INELIGIBLE`) -> route to `step_12` with deterministic `RejectionReasonCode` (`DUPLICATE_CLAIM_ACTIVE_SEASON`, `IDENTITY_NOT_VERIFIED`, `LAND_RECORD_NOT_FOUND`, `INELIGIBLE_CROP_TYPE`, or `POLICY_EXCLUSION`)."
     on_success: "step_10_automated_payout_disbursement"
     on_failure:
       action: "escalate"
@@ -412,6 +425,8 @@ outputs:
     disbursement_status: "PENDING | INITIATED | SUCCESS | FAILED | RETURNED | null"
     escalation_case_id: "string | null"
     rejection_reason: "IDENTITY_NOT_VERIFIED | LAND_RECORD_NOT_FOUND | INELIGIBLE_CROP_TYPE | POLICY_EXCLUSION | DUPLICATE_CLAIM_ACTIVE_SEASON | null"
+    crop_verification_source: "AGRISTACK_DCS | AGRISTACK_DCS_WINDS | null"
+    crop_verification_status: "VERIFIED | PENDING_SURVEY | DISPUTED | CROP_MISMATCH | WEATHER_TRIGGER_NOT_MET | null"
   audit_trail_ref: "application_governance_ledger_history.history_id"
 
 logging:

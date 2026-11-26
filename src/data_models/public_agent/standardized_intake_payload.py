@@ -13,6 +13,7 @@ from src.data_models.common import (
     SessionId,
     StrictBaseModel,
     StructureLevel,
+    ThreatCategory,
     UnprocessedInputContent,
     UtcTimestamp,
 )
@@ -45,15 +46,21 @@ class PublicAgentStandardizedIntakePayload(StrictBaseModel):
     3. Payload-Aware URL Validation: Unlike generic Pydantic models where type validation alone
        may allow "https://[IP_ADDRESS]" or localhost schemes, this schema implements a runtime
        check enforcing that all signed audio URLs resolve to valid domain endpoints.
+    4. detected_threat_category: Propagates Layer 2 perimeter prompt-injection detections
+       directly into Layer 3 so text threats short-circuit into Security Zeroing without
+       duplicating or dropping firewall verdicts across layers.
 
     Invariants:
     - Enforces compatibility matrix between `channel_type` and `structure_level` (e.g. IVR
       allows
       FREE_TEXT or DTMF_SELECTION; USSD allows MENU_SELECTION).
     - `unprocessed_input_content` must not be empty or whitespace-only.
+    - `detected_threat_category` may only be set on free-text or menu text payloads (never on
+      untranscribed AUDIO URLs or numeric DTMF keypad selections).
 
     See: decisions/step2.0_canonical_domain_schemas.md (Section 4.2)
     See: decisions/step0.3_zero_trust_tokenization.md
+    See: decisions/step3.2_security_and_ingestion_firewalls.md
     """
 
     session_id: SessionId
@@ -75,6 +82,24 @@ class PublicAgentStandardizedIntakePayload(StrictBaseModel):
         LanguageLocale.HINDI,
         description="Supported BCP 47 language code (defaults to hi-IN)",
     )
+    detected_threat_category: ThreatCategory | None = Field(
+        default=None,
+        description="Adversarial threat category detected at Layer 2 perimeter pre-inspection",
+    )
+
+    @model_validator(mode="after")
+    def validate_threat_category_modality(self) -> "PublicAgentStandardizedIntakePayload":
+        """Ensures Layer 2 threat flags are only attached to inspectable text payloads."""
+        if self.detected_threat_category is not None:
+            if self.payload_type.is_audio:
+                raise ValueError(
+                    "detected_threat_category cannot be set on untranscribed AUDIO URL payloads"
+                )
+            if self.structure_level == StructureLevel.DTMF_SELECTION:
+                raise ValueError(
+                    "detected_threat_category cannot be set on numeric DTMF_SELECTION payloads"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_channel_structure_matrix(self) -> "PublicAgentStandardizedIntakePayload":

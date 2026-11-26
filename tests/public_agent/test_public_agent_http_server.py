@@ -633,3 +633,218 @@ async def test_e2e_multiturn_reprompt_completion_and_xray_extracted_entities() -
             assert funnel_rows[0]["application_status"] == "APPROVED"
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> None:
+    """Verifies partial turn carry-over ('Sangrur' -> 'Chawal') and read-only CHECK_STATUS."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        farmer_phone = "+919812077111"
+        session_id = "sess-citizen-multiturn-001"
+
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            root_response = await client.get("/")
+            assert root_response.status_code == HTTPStatus.OK
+            assert "AgriStack DBT Core" in root_response.text
+
+            # Greeting turn: asks citizen intent (1/2/3) without consuming an attempt
+            greeting_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": session_id,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.citizen.turn0",
+                    "payload_type": "text",
+                    "text_body": "hello",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert greeting_response.status_code == HTTPStatus.OK
+            greeting_json = greeting_response.json()
+            assert greeting_json["requires_reprompt"] is True
+            assert "1" in greeting_json["outbound_notification"]["formatted_message"]
+            assert "2" in greeting_json["outbound_notification"]["formatted_message"]
+
+            # Turn 1: Only district stated -> asks for crop_name with zero fabricated fields
+            turn_one_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": session_id,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.citizen.turn1",
+                    "payload_type": "text",
+                    "text_body": "Meri fasal Barabanki mein kharab ho gayi",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_one_response.status_code == HTTPStatus.OK
+            turn_one_json = turn_one_response.json()
+            assert turn_one_json["requires_reprompt"] is True
+            assert turn_one_json["extracted_entities"]["domain_entities"] == {
+                "district": "Barabanki"
+            }
+            assert "fasal ka naam" in turn_one_json["outbound_notification"]["formatted_message"]
+
+            # Turn 2: Bare open-vocabulary crop reply ('Makhana') -> merges & asks for Khasra
+            turn_two_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": session_id,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.citizen.turn2",
+                    "payload_type": "text",
+                    "text_body": "Makhana",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_two_response.status_code == HTTPStatus.OK
+            turn_two_json = turn_two_response.json()
+            assert turn_two_json["requires_reprompt"] is True
+            assert turn_two_json["extracted_entities"]["domain_entities"] == {
+                "district": "Barabanki",
+                "crop_name": "Makhana",
+            }
+            assert "khasra" in turn_two_json["outbound_notification"]["formatted_message"].lower()
+
+            # Turn 3: Bare Khasra reply ('204/2') -> merges all 3 & AUTO_APPROVEs with parcel card
+            turn_three_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": session_id,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.citizen.turn3",
+                    "payload_type": "text",
+                    "text_body": "204/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_three_response.status_code == HTTPStatus.OK
+            turn_three_json = turn_three_response.json()
+            assert turn_three_json["requires_reprompt"] is False
+            assert turn_three_json["extracted_entities"]["domain_entities"] == {
+                "district": "Barabanki",
+                "crop_name": "Makhana",
+                "survey_number": "204/2",
+            }
+            assert turn_three_json["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            approved_message = turn_three_json["outbound_notification"]["formatted_message"]
+            assert "Barabanki" in approved_message
+            assert "Makhana" in approved_message
+            assert "Khasra `204/2`" in approved_message
+            assert "Farmer ID (MOSIP)" in approved_message
+            approved_txn_id = turn_three_json["governance_outcome"]["disbursement_txn_id"]
+            assert approved_txn_id is not None
+
+            # Status check on fresh session returns existing TXN without double-dip rejection
+            status_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-citizen-status-002",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.citizen.status1",
+                    "payload_type": "text",
+                    "text_body": "Mera claim status kya hai?",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert status_response.status_code == HTTPStatus.OK
+            status_json = status_response.json()
+            assert status_json["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            assert status_json["governance_outcome"]["disbursement_txn_id"] == approved_txn_id
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_voice_media_upload_ivr_speech_and_appeal_manual_approval() -> None:
+    """Verifies /sandbox/media voice upload -> IVR Devanagari speech turn & appeal manual review."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            media_response = await client.post(
+                "/sandbox/media",
+                json={
+                    "transcript_text": "मेरी चावल की खेती संगरूर में खराब हो गई, खसरा नंबर १०४/२",
+                    "duration_seconds": 6,
+                },
+            )
+            assert media_response.status_code == HTTPStatus.CREATED
+            media_json = media_response.json()
+            audio_url = media_json["audio_recording_url"]
+            media_id = media_json["media_id"]
+
+            playback_response = await client.get(f"/sandbox/media/{media_id}.wav")
+            assert playback_response.status_code == HTTPStatus.OK
+            assert playback_response.content.startswith(b"RIFF")
+
+            ivr_response = await client.post(
+                "/v1/webhooks/ivr",
+                json={
+                    "session_id": "sess-ivr-voice-real-001",
+                    "originating_phone_number": "+919812099222",
+                    "audio_recording_url": audio_url,
+                    "audio_duration_seconds": 6,
+                    "sample_rate_hz": 8000,
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert ivr_response.status_code == HTTPStatus.OK
+            ivr_json = ivr_response.json()
+            assert ivr_json["extracted_entities"]["domain_entities"] == {
+                "district": "संगरूर",
+                "crop_name": "चावल",
+                "survey_number": "104/2",
+            }
+            assert ivr_json["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            assert "swikrit ho gaya hai" in ivr_json["outbound_notification"]["formatted_message"]
+
+            # Appeal submission escalates to caseworker queue and officer approval issues TXN ID
+            appeal_response = await client.post(
+                "/v1/webhooks/sms",
+                json={
+                    "session_id": "sess-sms-appeal-001",
+                    "originating_phone_number": "+919812099333",
+                    "channel_message_id": "SM.appeal.99333",
+                    "text_body": "Mujhe apne reject claim par appeal karni hai",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert appeal_response.status_code == HTTPStatus.OK
+            case_id = appeal_response.json()["governance_outcome"]["escalation_case_id"]
+            assert case_id is not None
+
+            approve_response = await client.post(
+                f"/v1/caseworker/cases/{case_id}/review",
+                json={
+                    "escalation_case_id": case_id,
+                    "reviewer_id": "OFFICER-SANGRUR-01",
+                    "governance_action": "MANUAL_APPROVE",
+                    "approved_amount": 15000.0,
+                    "review_notes": "Verified crop damage patwari panchnama during appeal hearing.",
+                    "reviewed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert approve_response.status_code == HTTPStatus.OK
+            manual_txn_id = approve_response.json()["disbursement_txn_id"]
+            assert manual_txn_id.startswith("TXN-2026-")
+    finally:
+        persistence_service.dispose()

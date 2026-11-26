@@ -6,7 +6,7 @@
 
 This document defines the live service integration architecture, HTTP transport adapters, resiliency patterns, and zero-PII security rules for **Phase 3, Step 3.7: Live Service Integration** within the AgriStack Zero-Trust DPI Orchestrator.
 
-Step 3.7 provides production-ready HTTP client adapters that connect internal service abstractions to live sovereign AI models (Bhashini Speech & Translation, Sovereign SLM) and authoritative national DPI registries (MOSIP Identity, AgriStack Cadastral Land Records, Digital Crop Survey & Satellite Verification, Data DHARA Scheme Policy MCP, OpenSPP/OpenG2P Beneficiary Protection, and NPCI/PFMS Payment Rails).
+Step 3.7 provides production-ready HTTP client adapters that connect internal service abstractions to live sovereign AI models (Bhashini Speech & Translation, Sovereign SLM) and authoritative national DPI registries (MOSIP Identity, AgriStack Cadastral Land Records, AgriStack Digital Crop Survey `DCS` via `UFSI` + optional inline `WINDS`/IMD weather triggers, Data DHARA Scheme Policy MCP, OpenSPP/OpenG2P Beneficiary Protection, and NPCI/PFMS Payment Rails).
 
 ```
                [ Layer 3 / Layer 4 Domain Engines ]
@@ -18,7 +18,7 @@ Step 3.7 provides production-ready HTTP client adapters that connect internal se
  │                      │              │ Registry Clients     │
  │ - Bhashini ASR/NMT   │              │ - MOSIP Token Auth   │
  │ - Sovereign SLM NLU  │              │ - AgriStack Cadastre │
- │ - Vernacular TTS     │              │ - Crop & Satellite   │
+ │ - Vernacular TTS     │              │ - AgriStack DCS/WINDS│
  │ - Connection Pool    │              │ - Scheme Policy MCP  │
  │                      │              │ - Beneficiary Reg    │
  │                      │              │ - NPCI/PFMS Clearing │
@@ -38,16 +38,16 @@ Step 3.7 provides production-ready HTTP client adapters that connect internal se
 ### 2.1 Production Invariants
 
 1. **Fail-Closed & Zero Mock Leakage in Production:**
-   In production runtime environments, service clients must strictly communicate with live authoritative sovereign endpoints. If an authoritative registry (MOSIP, AgriStack, Crop/Satellite, Data DHARA MCP, OpenSPP) or financial rail (NPCI/PFMS) is unreachable, times out, or returns a 5xx server error, the system must **fail closed**—raising service unavailable exceptions and routing claims to manual caseworker review. Falling back to local mock fixtures in production is strictly prohibited to prevent fraudulent payouts or invalid benefit determinations on simulated data.
+   In production runtime environments, service clients must strictly communicate with live authoritative sovereign endpoints. If an authoritative registry (MOSIP, AgriStack Cadastre, AgriStack `DCS` / `UFSI`, Data DHARA MCP, OpenSPP) or financial rail (NPCI/PFMS) is unreachable, times out, or returns a 5xx server error, the system must **fail closed**—raising service unavailable exceptions and routing claims to manual caseworker review. Falling back to local mock fixtures in production is strictly prohibited to prevent fraudulent payouts or invalid benefit determinations on simulated data.
 2. **Fail-Fast Startup Configuration:**
-   In production mode, all external endpoint URLs and authentication credentials are mandatory. If any required service endpoint or API key is unconfigured or blank, container startup fails immediately with an explicit configuration error, enforcing the Zero-Trust principle of never running with missing secrets or unconfigured endpoints.
+   In production mode, all required external endpoint URLs and authentication credentials are mandatory. If any active service endpoint or API key is unconfigured or blank, container startup fails immediately with an explicit configuration error, enforcing the Zero-Trust principle of never running with missing secrets or unconfigured endpoints.
 3. **Persistent Singleton HTTP Connection Pooling:**
    Production workloads mandate a process-wide, persistent HTTP client connection pool with strict connection limits, keep-alive recycling, and reuse across requests. Ephemeral per-request HTTP client creation is prohibited in production to prevent socket file descriptor exhaustion (thousands of sockets in `TIME_WAIT`) and eliminate per-request TLS handshake latency overhead.
 4. **The Zero-PII Transport Invariant:**
    Downstream DPI requests for claim processing must use the approved 64-character HMAC-SHA-256 identity token and PII-redacted domain data. Raw Aadhaar must not be directly hashed or sent to downstream claim services. Any legally authorized identity-verification exchange is a separate, explicitly scoped perimeter flow and must use the approved provider protocol and controls.
 5. **Strict Timeout Ceilings:**
    - AI Perception Services (ASR, NMT, SLM): 2.0-second connection & read timeout.
-   - Authoritative DPI Registries (MOSIP, AgriStack, Crop/Satellite, Data DHARA MCP, OpenSPP): 3.0-second timeout.
+   - Authoritative DPI Registries (MOSIP, AgriStack Cadastre, AgriStack `DCS` / `UFSI`, Data DHARA MCP, OpenSPP): 3.0-second timeout.
    - Financial Clearing Rails (NPCI, PFMS): 5.0-second timeout with idempotent transaction key tracking.
 6. **Header Sanitization & Redaction:**
    All outbound API keys and Bearer tokens are injected via secure client configuration and strictly masked in all telemetry logs.
@@ -108,10 +108,10 @@ External service integration differentiates between infrastructure outages and i
 * Validates parcel ownership and registered cadastral boundaries.
 * **Production Boundary:** Mandatory endpoint URL and API key; persistent HTTP connection pool; fails closed on outage.
 
-### 4.3 Digital Crop Survey & Satellite Stress Verification Client
-* Queries `/v1/crop-satellite/verify` with HMAC citizen tokens, district, survey/Khasra number, and declared crop name.
-* Validates seasonal crop sowing declarations and multi-spectral satellite stress indices (ALU/AMED plot polygons).
-* **Production Boundary:** Mandatory endpoint URL and API key; persistent HTTP connection pool; fails closed on outage.
+### 4.3 AgriStack Digital Crop Survey (`DCS` via `UFSI`) & Inline Weather Trigger Client
+* **Sovereign Default:** Queries `/v1/ufsi/dcs/crop-sown/verify` with HMAC citizen tokens, survey/Khasra plot ID, claimed crop code/name, season, and optional block/LGD code. Accepts both direct `UFSI` responses and `OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY` payloads, honoring optional inline `winds_weather_trigger_met` block-level `WINDS` / IMD calamity flags when returned by the state gateway (with no separate WINDS endpoint required).
+* **External Extensibility:** Optical remote sensing is intentionally excluded from core Gate-2 code (zero remote-sensing endpoints, environment variables, or proprietary dependencies); states opting to supplement sovereign `DCS` records with earth-observation imagery can compose or implement the crop verification interface externally.
+* **Production Boundary:** Mandatory `AGRISTACK_DCS_API_ENDPOINT` and `AGRISTACK_DCS_API_KEY`; persistent HTTP connection pool; fails closed on outage.
 
 ### 4.4 Data DHARA (NMDS 2.0) Scheme Policy MCP Client
 * Dispatches JSON-RPC 2.0 `tools/call` envelopes (`get_table`, `search_datasets`, `get_metadata`) to `/mcp` on the National Metadata Dataset Service (Data DHARA) MCP server.

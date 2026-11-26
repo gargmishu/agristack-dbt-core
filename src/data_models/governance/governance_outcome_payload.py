@@ -10,6 +10,8 @@ from pydantic import Field, model_validator
 
 from src.data_models.common import (
     AiConfidenceScore,
+    CropVerificationSource,
+    CropVerificationStatus,
     DisbursementStatus,
     DisbursementTxnId,
     EligibilityStatus,
@@ -90,6 +92,14 @@ class GovernanceOutcomePayload(StrictBaseModel):
         min_length=5,
         max_length=2000,
         description="Internal caseworker audit notes carried from manual adjudication",
+    )
+    crop_verification_source: CropVerificationSource | None = Field(
+        default=None,
+        description="Non-PII provenance source for Gate-2 crop verification (e.g., AGRISTACK_DCS)",
+    )
+    crop_verification_status: CropVerificationStatus | None = Field(
+        default=None,
+        description="Authoritative Gate-2 crop survey status (e.g., VERIFIED, PENDING_SURVEY)",
     )
 
     @model_validator(mode="after")

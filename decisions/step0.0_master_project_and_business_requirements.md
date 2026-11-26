@@ -91,8 +91,8 @@ Localized Small Language Model extracts structured domain parameters:
 ### 5.2 Separated Sovereign Registry Cross-Verification
 Cross-examines citizen assertions across four separated sovereign DPI boundaries:
 * **Identity Registry Verification:** Confirms tokenized farmer identity and active registry standing.
-* **Cadastral Land Registry Verification (AgriStack UFSI):** Verifies parcel ownership deed (`survey_number`) and district boundary intersection.
-* **Crop & Satellite Verification Registry (Digital Crop Survey & ALU/AMED):** Confirms seasonal crop cultivation (`crop_name`, `season`) and multi-spectral satellite stress verification.
+* **Cadastral Land Registry Verification (AgriStack UFSI):** Verifies parcel ownership deed (`survey_number`) and district boundary intersection across AgriStack (`11 Crore+ Farmer IDs`).
+* **Digital Crop Survey & Block Weather Trigger Verification (AgriStack `DCS` via `UFSI` & `WINDS` / IMD):** Confirms seasonal crop cultivation (`crop_name`, `season`) against state-notified `DCS` (`UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`) plot records and optional block-level `WINDS` / IMD weather calamity triggers, keeping optical remote sensing strictly as an optional pluggable corroboration adapter disabled by default.
 * **Scheme Policy & Calamity Metadata Registry (Data DHARA `/mcp`):** Queries the National Metadata Dataset Service (NMDS 2.0 / Data DHARA) over JSON-RPC 2.0 Streamable HTTP (`POST /mcp` tools: `search_datasets`, `get_metadata`, `get_table`) to verify active district-and-crop calamity notifications.
 * **Output:** `registry_match_flag = true/false` and verified plot/policy provenance.
 

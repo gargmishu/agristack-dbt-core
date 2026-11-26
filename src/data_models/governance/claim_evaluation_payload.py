@@ -5,10 +5,9 @@ See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 3.1 & 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 4.3)
 """
 
-from typing import Final
-
 from pydantic import Field
 
+from src.config.service_settings import get_active_crop_season
 from src.data_models.common import (
     CropSeason,
     ExtractionPayloadId,
@@ -17,8 +16,6 @@ from src.data_models.common import (
     StrictBaseModel,
 )
 from src.data_models.governance.extracted_entity_payload import ExtractedEntityPayload
-
-_DEFAULT_ACTIVE_SEASON: Final[str] = "KHARIF-2026"
 
 __all__ = ["ClaimEvaluationPayload"]
 
@@ -34,7 +31,7 @@ class ClaimEvaluationPayload(StrictBaseModel):
         payload_id: Extraction payload tracking identifier.
         tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
         extracted_payload: Extracted entity payload containing intent and domain entities.
-        active_season: Agricultural crop season identifier (e.g. 'KHARIF-2026').
+        active_season: Agricultural crop season identifier resolved from config or UTC calendar.
         approved_payouts_ledger: Set of (tokenized_citizen_id, season) tuples tracking prior
             disbursements.
 
@@ -45,7 +42,7 @@ class ClaimEvaluationPayload(StrictBaseModel):
     payload_id: ExtractionPayloadId
     tokenized_citizen_id: HmacCitizenToken
     extracted_payload: ExtractedEntityPayload
-    active_season: CropSeason = _DEFAULT_ACTIVE_SEASON
+    active_season: CropSeason = Field(default_factory=get_active_crop_season)
     approved_payouts_ledger: set[tuple[str, str]] = Field(
         default_factory=set,
         description=(

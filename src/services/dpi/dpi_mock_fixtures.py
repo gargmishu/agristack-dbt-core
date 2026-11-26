@@ -16,7 +16,7 @@ See: roadmap.md (Phase 3 Step 3.1)
 
 from typing import Final, NamedTuple
 
-from src.data_models.common import DisbursementFailureCode
+from src.data_models.common import CropVerificationStatus, DisbursementFailureCode
 
 __all__ = [
     "EXCLUDED_POLICY_PREFIX",
@@ -25,12 +25,15 @@ __all__ = [
     "INVALID_SURVEY_NUMBER",
     "MOCK_CADASTRAL_REGISTRY",
     "MOCK_CASE_REJECT_PREFIX",
+    "MOCK_DCS_SEASON_SUMMARY_REGISTRY",
     "MOCK_FAIL_STAGE_NOTE",
     "MOCK_PAYMENT_FAILURE_REASON",
     "MOCK_PAYMENT_FAIL_TRIGGER",
+    "UNMET_WINDS_BLOCK_PREFIX",
     "UNVERIFIED_IDENTITY_PREFIX",
     "UNVERIFIED_IDENTITY_TOKEN_ZERO",
     "MockCadastralParcel",
+    "MockDcsSeasonSummaryRecord",
 ]
 
 UNVERIFIED_IDENTITY_TOKEN_ZERO: Final[str] = "0" * 64
@@ -40,6 +43,8 @@ INVALID_LAND_RECORD_PREFIX: Final[str] = "INVALID"
 INVALID_SURVEY_NUMBER: Final[str] = "000/0"
 INELIGIBLE_CROP_PREFIX: Final[str] = "INELIGIBLE_CROP"
 EXCLUDED_POLICY_PREFIX: Final[str] = "EXCLUDED_POLICY"
+
+UNMET_WINDS_BLOCK_PREFIX: Final[str] = "NO_CALAMITY_BLOCK"
 
 MOCK_CASE_REJECT_PREFIX: Final[str] = "REJECT"
 MOCK_FAIL_STAGE_NOTE: Final[str] = "fail_stage"
@@ -76,6 +81,19 @@ class MockCadastralParcel(NamedTuple):
     is_entitled: bool
 
 
+class MockDcsSeasonSummaryRecord(NamedTuple):
+    """Immutable offline AgriStack Digital Crop Survey (`UFSI` / `OpenG2P FARMER_SEASON_SUMMARY`).
+
+    Simulates plot-level ground-truth crop survey records enumerated under sovereign state
+    Digital Crop Survey protocols.
+    """
+
+    summary_id: str
+    sown_crops: tuple[str, ...]
+    survey_status: CropVerificationStatus
+    verification_confidence: float
+
+
 MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
     "LAND-REC-1002": MockCadastralParcel(
         survey_number="124/2A",
@@ -100,5 +118,32 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Palkhed",
         owner_hmac_prefix="c9d8e7f6",
         is_entitled=False,
+    ),
+}
+
+MOCK_DCS_SEASON_SUMMARY_REGISTRY: Final[dict[str, MockDcsSeasonSummaryRecord]] = {
+    "DCS-PLOT-PADDY-101": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-PADDY-101",
+        sown_crops=("PADDY", "RICE", "0101"),
+        survey_status=CropVerificationStatus.VERIFIED,
+        verification_confidence=0.96,
+    ),
+    "DCS-PLOT-PENDING-202": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-PENDING-202",
+        sown_crops=("PADDY", "WHEAT"),
+        survey_status=CropVerificationStatus.PENDING_SURVEY,
+        verification_confidence=0.70,
+    ),
+    "DCS-PLOT-DISPUTED-303": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-DISPUTED-303",
+        sown_crops=("COTTON", "SOYBEAN"),
+        survey_status=CropVerificationStatus.DISPUTED,
+        verification_confidence=0.65,
+    ),
+    "DCS-PLOT-LOWCONF-404": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-LOWCONF-404",
+        sown_crops=("WHEAT", "ONION", "PADDY"),
+        survey_status=CropVerificationStatus.VERIFIED,
+        verification_confidence=0.78,
     ),
 }

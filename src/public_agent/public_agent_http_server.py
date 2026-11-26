@@ -12,12 +12,13 @@ See: decisions/step4.5_database_persistence_and_analytical_deduplication.md
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any, Final
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 
 from src.config import is_production
@@ -51,9 +52,19 @@ from src.data_models.raw_ingress import (
 from src.errors import validation_exception_handler
 from src.gateway import CarrierAuthValidator
 from src.orchestrator import CaseManagementService, ClaimOrchestrator
+from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.public_agent.public_agent_api import PublicAgentApi, PublicAgentIntakeResult
 from src.public_agent.public_agent_sandbox_renderer import PublicAgentSandboxRenderer
+from src.public_agent.sandbox_audio_store import SandboxAudioStore
+from src.services.ai.bhashini_service import (
+    BhashiniService,
+    MockBhashiniService,
+    create_bhashini_service,
+)
 from src.services.dpi import G2pConnectMapperService
+from src.services.notification.multichannel_notification_service import (
+    MultichannelNotificationService,
+)
 from src.services.persistence import LedgerPersistenceService
 
 __all__ = [
@@ -61,8 +72,11 @@ __all__ = [
     "create_public_agent_http_app",
 ]
 
+_ROOT_UI_PATH: Final[str] = "/"
 _HEALTH_PATH: Final[str] = "/healthz"
 _SANDBOX_UI_PATH: Final[str] = "/sandbox"
+_SANDBOX_MEDIA_UPLOAD_PATH: Final[str] = "/sandbox/media"
+_SANDBOX_MEDIA_DOWNLOAD_PATH: Final[str] = "/sandbox/media/{media_id}.wav"
 _WHATSAPP_WEBHOOK_PATH: Final[str] = "/v1/webhooks/whatsapp"
 _IVR_WEBHOOK_PATH: Final[str] = "/v1/webhooks/ivr"
 _USSD_WEBHOOK_PATH: Final[str] = "/v1/webhooks/ussd"
@@ -209,6 +223,8 @@ class PublicAgentHttpServer:
         public_agent_api: PublicAgentApi | None = None,
         case_management_service: CaseManagementService | None = None,
         ledger_persistence_service: LedgerPersistenceService | None = None,
+        bhashini_service: BhashiniService | None = None,
+        sandbox_audio_store: SandboxAudioStore | None = None,
         whatsapp_connector: WhatsAppConnector | None = None,
         ivr_connector: IvrConnector | None = None,
         ussd_connector: UssdConnector | None = None,
@@ -224,14 +240,26 @@ class PublicAgentHttpServer:
         self._ledger_persistence_service = ledger_persistence_service or LedgerPersistenceService(
             database_url="sqlite:///:memory:"
         )
+        self._bhashini_service: BhashiniService | None = bhashini_service
+        self._sandbox_audio_store = sandbox_audio_store or SandboxAudioStore()
         if public_agent_api is not None:
             self._public_agent_api = public_agent_api
         else:
+            resolved_bhashini_service = self._bhashini_service or create_bhashini_service()
+            self._bhashini_service = resolved_bhashini_service
             orchestrator = ClaimOrchestrator(
                 case_management_service=self._case_management_service,
                 ledger_persistence_service=self._ledger_persistence_service,
             )
-            self._public_agent_api = PublicAgentApi(orchestrator=orchestrator)
+            extractor = IntakeEntityExtractor(bhashini_service=resolved_bhashini_service)
+            delivery_service = MultichannelNotificationService(
+                bhashini_service=resolved_bhashini_service
+            )
+            self._public_agent_api = PublicAgentApi(
+                extractor=extractor,
+                orchestrator=orchestrator,
+                delivery_service=delivery_service,
+            )
 
         self._whatsapp_connector = whatsapp_connector or WhatsAppConnector()
         self._ivr_connector = ivr_connector or IvrConnector()
@@ -263,12 +291,73 @@ class PublicAgentHttpServer:
         )
 
     async def handle_sandbox_dashboard(self) -> HTMLResponse:
-        """Renders the self-contained 3-pane End-to-End Zero-Trust test dashboard."""
+        """Renders the interactive citizen multichannel webapp (non-production)."""
         rendered_html = self._sandbox_renderer.render_sandbox_html(
             whatsapp_auth_enabled=self._whatsapp_app_secret is not None,
             bearer_auth_enabled=self._carrier_bearer_token is not None,
         )
         return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
+
+    async def handle_sandbox_media_upload(self, incoming_request: Request) -> JSONResponse:
+        """Stores an ephemeral RAM-only voice recording and registers its Zero-PII transcript."""
+        payload_mapping = await self._parse_json_mapping(incoming_request)
+        raw_transcript = payload_mapping.get("transcript_text", "")
+        transcript_text = raw_transcript if isinstance(raw_transcript, str) else ""
+        raw_audio_base64 = payload_mapping.get("audio_base64")
+        audio_base64 = raw_audio_base64 if isinstance(raw_audio_base64, str) else None
+        raw_media_type = payload_mapping.get("media_type", "audio/wav")
+        media_type = raw_media_type if isinstance(raw_media_type, str) else "audio/wav"
+        raw_duration = payload_mapping.get("duration_seconds", 5)
+        duration_seconds = int(raw_duration) if isinstance(raw_duration, (int, float)) else 5
+
+        try:
+            audio_clip = self._sandbox_audio_store.store_audio_clip(
+                transcript_text=transcript_text,
+                audio_base64=audio_base64,
+                media_type=media_type,
+                duration_seconds=duration_seconds,
+            )
+        except ValueError as upload_error:
+            return self._build_problem_response(
+                http_status=HTTPStatus.BAD_REQUEST,
+                error_type="https://api.agristack.gov.in/errors/invalid-audio-upload",
+                title="Invalid Sandbox Audio Upload",
+                detail=str(upload_error),
+            )
+
+        base_url_prefix = str(incoming_request.base_url).rstrip("/")
+        audio_recording_url = f"{base_url_prefix}/sandbox/media/{audio_clip.media_id}.wav"
+        if isinstance(self._bhashini_service, MockBhashiniService):
+            self._bhashini_service.register_audio_transcript(
+                audio_url=audio_recording_url,
+                sanitized_transcript=audio_clip.sanitized_transcript,
+            )
+
+        return JSONResponse(
+            status_code=HTTPStatus.CREATED,
+            content={
+                "media_id": audio_clip.media_id,
+                "audio_recording_url": audio_recording_url,
+                "audio_duration_seconds": audio_clip.duration_seconds,
+                "sanitized_transcript": audio_clip.sanitized_transcript,
+            },
+        )
+
+    async def handle_sandbox_media_download(self, media_id: str) -> Response:
+        """Streams an ephemeral RAM-only voice clip by media_id for browser audio playback."""
+        audio_clip = self._sandbox_audio_store.get_audio_clip(media_id)
+        if audio_clip is None:
+            return self._build_problem_response(
+                http_status=HTTPStatus.NOT_FOUND,
+                error_type="https://api.agristack.gov.in/errors/media-not-found",
+                title="Sandbox Audio Clip Not Found",
+                detail=f"Audio clip '{media_id}' is not present in memory.",
+            )
+        return Response(
+            content=audio_clip.audio_bytes,
+            media_type=audio_clip.media_type,
+            status_code=HTTPStatus.OK,
+        )
 
     async def handle_whatsapp_webhook(self, incoming_request: Request) -> JSONResponse:
         """Processes inbound Meta WhatsApp Business API webhook events."""
@@ -355,21 +444,27 @@ class PublicAgentHttpServer:
             )
 
         updated_status = self._case_management_service.get_case_status(escalation_case_id)
+        disbursement_txn_id: str | None = None
         if updated_status is not None:
-            self._persist_caseworker_review_decision(
+            disbursement_txn_id = self._persist_caseworker_review_decision(
                 staged_case=staged_case,
                 application_status=updated_status,
                 review_outcome=review_outcome,
             )
 
+        response_payload: dict[str, object] = {
+            "escalation_case_id": escalation_case_id,
+            "application_status": updated_status,
+            "governance_action": review_outcome.governance_action,
+            "reviewer_id": review_outcome.reviewer_id,
+        }
+        if disbursement_txn_id is not None:
+            response_payload["disbursement_txn_id"] = disbursement_txn_id
+            response_payload["disbursement_status"] = "PENDING"
+
         return JSONResponse(
             status_code=HTTPStatus.OK,
-            content={
-                "escalation_case_id": escalation_case_id,
-                "application_status": updated_status,
-                "governance_action": review_outcome.governance_action,
-                "reviewer_id": review_outcome.reviewer_id,
-            },
+            content=response_payload,
         )
 
     async def handle_payment_callback(self, incoming_request: Request) -> JSONResponse:
@@ -466,12 +561,31 @@ class PublicAgentHttpServer:
         )
         if self._enable_sandbox_ui:
             fastapi_app.add_api_route(
+                _ROOT_UI_PATH,
+                self.handle_sandbox_dashboard,
+                methods=["GET"],
+                response_class=HTMLResponse,
+                include_in_schema=False,
+            )
+            fastapi_app.add_api_route(
                 _SANDBOX_UI_PATH,
                 self.handle_sandbox_dashboard,
                 methods=["GET"],
                 tags=[_TAG_SYSTEM_READINESS],
                 response_class=HTMLResponse,
-                summary="Interactive 3-pane End-to-End Zero-Trust Sandbox UI (non-production)",
+                summary="Interactive Citizen Multichannel Experience & Zero-Trust Sandbox UI",
+            )
+            fastapi_app.add_api_route(
+                _SANDBOX_MEDIA_UPLOAD_PATH,
+                self.handle_sandbox_media_upload,
+                methods=["POST"],
+                include_in_schema=False,
+            )
+            fastapi_app.add_api_route(
+                _SANDBOX_MEDIA_DOWNLOAD_PATH,
+                self.handle_sandbox_media_download,
+                methods=["GET"],
+                include_in_schema=False,
             )
         fastapi_app.add_api_route(
             _WHATSAPP_WEBHOOK_PATH,
@@ -673,11 +787,15 @@ class PublicAgentHttpServer:
         staged_case: CaseworkerCaseReviewPayload,
         application_status: ApplicationStatus,
         review_outcome: CaseworkerReviewOutcomePayload,
-    ) -> None:
+    ) -> str | None:
         """Updates application_governance_ledger with officer review outcome and fires trigger."""
         eligibility_status = EligibilityStatus.REQUIRES_REVIEW
+        disbursement_txn_id: str | None = None
+        disbursement_status: str | None = None
         if review_outcome.governance_action == GovernanceAction.MANUAL_APPROVE:
             eligibility_status = EligibilityStatus.ELIGIBLE
+            disbursement_txn_id = f"TXN-2026-{secrets.randbelow(900000) + 100000:06d}"
+            disbursement_status = "PENDING"
         if review_outcome.governance_action == GovernanceAction.MANUAL_REJECT:
             eligibility_status = EligibilityStatus.INELIGIBLE
 
@@ -686,6 +804,8 @@ class PublicAgentHttpServer:
             "escalation_case_id": review_outcome.escalation_case_id,
             "review_notes": review_outcome.review_notes,
         }
+        if disbursement_txn_id is not None:
+            metadata["disbursement_txn_id"] = disbursement_txn_id
         if review_outcome.approved_amount is not None:
             metadata["approval_amount"] = review_outcome.approved_amount
         if review_outcome.rejection_reason is not None:
@@ -700,8 +820,10 @@ class PublicAgentHttpServer:
             claimant_eligibility_status=str(eligibility_status),
             governance_action=str(review_outcome.governance_action),
             evaluated_at=review_outcome.reviewed_at.isoformat(),
+            disbursement_status=disbursement_status,
             governance_metadata=metadata,
         )
+        return disbursement_txn_id
 
     @staticmethod
     async def _parse_json_mapping(incoming_request: Request) -> Mapping[str, object]:
@@ -737,14 +859,21 @@ class PublicAgentHttpServer:
     def _serialize_intake_result(intake_result: PublicAgentIntakeResult) -> dict[str, object]:
         """Serializes PublicAgentIntakeResult into a JSON-compatible dictionary."""
         orchestration_outcome = intake_result.orchestration_result
+        outbound_payload = (
+            intake_result.outbound_notification.model_dump(mode="json")
+            if intake_result.outbound_notification is not None
+            else None
+        )
         return {
             "session_id": intake_result.session_id,
             "channel_type": intake_result.channel_type,
             "tokenized_citizen_id": intake_result.intake_payload.tokenized_citizen_id,
+            "detected_threat_category": intake_result.intake_payload.detected_threat_category,
             "requires_reprompt": orchestration_outcome.requires_reprompt,
             "reprompt_message": orchestration_outcome.reprompt_message,
             "extracted_entities": orchestration_outcome.extracted_entities.model_dump(mode="json"),
             "governance_outcome": orchestration_outcome.governance_outcome.model_dump(mode="json"),
+            "outbound_notification": outbound_payload,
             "transmission_ack": intake_result.transmission_ack.model_dump(mode="json"),
         }
 

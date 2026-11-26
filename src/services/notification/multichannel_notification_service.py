@@ -93,14 +93,16 @@ class MultichannelNotificationService:
     # Primary Public Workflow Entrypoint
     # -------------------------------------------------------------------------
 
-    async def dispatch_notification(self, request: NotificationRequestPayload) -> TransmissionAck:
-        """Prepares and dispatches notification through the appropriate edge connector.
+    async def prepare_and_dispatch_notification(
+        self, request: NotificationRequestPayload
+    ) -> tuple[OutboundNotificationPayload, TransmissionAck]:
+        """Prepares the channel-formatted notification payload and dispatches it via connector.
 
         Args:
             request: Validated NotificationRequestPayload specifying channel and determination.
 
         Returns:
-            Authoritative carrier TransmissionAck receipt.
+            Tuple of (OutboundNotificationPayload, TransmissionAck).
         """
         payload = await self._prepare_notification(request)
         transmission_ack = await self._dispatch_to_connector(payload)
@@ -111,6 +113,18 @@ class MultichannelNotificationService:
             payload.channel_type,
             payload.delivery_status,
         )
+        return payload, transmission_ack
+
+    async def dispatch_notification(self, request: NotificationRequestPayload) -> TransmissionAck:
+        """Prepares and dispatches notification through the appropriate edge connector.
+
+        Args:
+            request: Validated NotificationRequestPayload specifying channel and determination.
+
+        Returns:
+            Authoritative carrier TransmissionAck receipt.
+        """
+        _, transmission_ack = await self.prepare_and_dispatch_notification(request)
         return transmission_ack
 
     # -------------------------------------------------------------------------
@@ -179,62 +193,84 @@ class MultichannelNotificationService:
         return await self._sms_connector.send_outbound_notification(payload)
 
     def _format_rich_card(self, request: NotificationRequestPayload) -> str:
-        """Formats rich WhatsApp markdown card message.
-
-        Args:
-            request: Notification request containing action and outcome details.
-
-        Returns:
-            Formatted Markdown card string for WhatsApp channel.
-        """
+        """Formats rich WhatsApp markdown card message."""
+        is_hindi = request.language_locale.is_hindi
         if request.governance_action.is_approval:
+            hindi_line = "आपका फसल राहत आवेदन *स्वीकृत (APPROVED)* हो गया है।\n" if is_hindi else ""
+            dpi_summary_block = self._format_dpi_verification_block(request)
             return (
                 "🌾 *AgriStack Sovereign Relief Confirmation*\n\n"
+                f"{hindi_line}"
                 "Your crop loss subsidy claim has been *APPROVED*.\n\n"
+                f"{dpi_summary_block}"
                 f"• *Transaction ID:* `{request.disbursement_txn_id}`\n"
                 "• *Status:* Direct Benefit Transfer (DBT) clearing initiated.\n\n"
                 "The funds will be credited directly to your Aadhaar-linked bank account."
             )
         if request.governance_action.is_review:
+            hindi_line = "आपका आवेदन कृषि अधिकारी के पास जांच के लिए भेजा गया है।\n" if is_hindi else ""
+            parcel_line = self._format_partial_parcel_line(request)
             return (
                 "📋 *AgriStack Claim Staged for Review*\n\n"
+                f"{hindi_line}"
                 "Your application requires verification by a District Agricultural Officer.\n\n"
+                f"{parcel_line}"
                 f"• *Incident Case ID:* `{request.escalation_case_id}`\n"
                 "• *Status:* Assigned to verification queue.\n\n"
                 "You will receive an update once the officer review is completed."
             )
         if request.governance_action.is_rejection:
             helpline = get_helpline_number()
+            hindi_line = "आपका सब्सिडी आवेदन इस समय स्वीकृत नहीं हो सका।\n" if is_hindi else ""
             return (
                 "❌ *AgriStack Claim Determination*\n\n"
+                f"{hindi_line}"
                 "Your subsidy application could not be approved at this time.\n\n"
                 f"• *Reason:* {request.rejection_reason}\n"
                 f"• *Helpline:* Dial toll-free {helpline} to file an appeal or inquiry."
             )
+        if request.is_greeting_menu:
+            return self._format_whatsapp_greeting_menu(is_hindi=is_hindi)
+
         # REQUEST_MORE_INFO / Clarification
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=False)
+        hindi_entity_label = self._format_entity_label(request.missing_entity, is_hindi=True)
+        hindi_line = f"कृपया आगे बढ़ने के लिए अपना *{hindi_entity_label}* बताएं।\n" if is_hindi else ""
+        survey_hint = self._format_survey_clarification_hint(
+            missing_entity=request.missing_entity,
+            is_hindi=is_hindi,
+        )
         return (
             "ℹ️ *AgriStack Clarification Needed*\n\n"
+            f"{hindi_line}"
             f"Please provide your *{entity_label}* to proceed with your claim.\n\n"
+            f"{survey_hint}"
             "Reply directly to this message with the requested details."
         )
 
     def _format_spoken_voice_text(self, request: NotificationRequestPayload) -> str:
-        """Formats vernacular text string for Bhashini Text-To-Speech (TTS) synthesis.
-
-        Args:
-            request: Notification request containing action and locale details.
-
-        Returns:
-            Phonetically formatted vernacular text string for voice synthesis.
-        """
+        """Formats vernacular text string for Bhashini Text-To-Speech (TTS) synthesis."""
         is_hindi = request.language_locale.is_hindi
         if request.governance_action.is_approval:
+            parcel_prefix = ""
+            if (
+                request.verified_district
+                and request.verified_crop_name
+                and request.verified_survey_number
+            ):
+                parcel_prefix = (
+                    f"AgriStack bhumi abhilekh se zila {request.verified_district}, "
+                    f"fasal {request.verified_crop_name}, khasra {request.verified_survey_number} "
+                    "satyapit hua. "
+                    if is_hindi
+                    else f"Verified AgriStack plot {request.verified_survey_number} for "
+                    f"{request.verified_crop_name} in {request.verified_district}. "
+                )
             return (
-                f"Aapka fasal rahat aavedan swikrit ho gaya hai. "
+                f"{parcel_prefix}Aapka fasal rahat aavedan swikrit ho gaya hai. "
                 f"Transaction sankhya hai {request.disbursement_txn_id}."
                 if is_hindi
-                else f"Your crop loss subsidy claim is approved. "
+                else f"{parcel_prefix}Your crop loss subsidy claim is approved. "
                 f"Transaction reference is {request.disbursement_txn_id}."
             )
         if request.governance_action.is_review:
@@ -251,6 +287,15 @@ class MultichannelNotificationService:
                 if is_hindi
                 else f"Your application could not be approved due to: {request.rejection_reason}."
             )
+        if request.is_greeting_menu:
+            return (
+                "Namaste! AgriStack Kisan Sahayata mein aapka swagat hai. "
+                "Fasal rahat aavedan ke liye apna zila, fasal aur khasra sankhya bolein, "
+                "ya apne aavedan ka status poochein."
+                if is_hindi
+                else "Welcome to AgriStack Citizen Helpline. Speak your district, crop name, "
+                "and survey number to apply for relief, or ask to check your claim status."
+            )
         # REQUEST_MORE_INFO
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=is_hindi)
         return (
@@ -260,17 +305,19 @@ class MultichannelNotificationService:
         )
 
     def _format_plain_text(self, request: NotificationRequestPayload) -> str:
-        """Formats compact plain text string strictly under 160 characters for SMS and USSD.
-
-        Args:
-            request: Notification request containing action and outcome details.
-
-        Returns:
-            Concise text string strictly bounded to maximum 160 characters.
-        """
+        """Formats compact plain text string strictly under 160 characters for SMS and USSD."""
         if request.governance_action.is_approval:
+            parcel_tag = (
+                f" ({request.verified_district}/{request.verified_crop_name}"
+                f"/#{request.verified_survey_number})"
+                if request.verified_district
+                and request.verified_crop_name
+                and request.verified_survey_number
+                else ""
+            )
             message = (
-                f"AgriStack: Claim Approved. Txn: {request.disbursement_txn_id}. DBT initiated."
+                f"AgriStack: Claim Approved{parcel_tag}. "
+                f"Txn: {request.disbursement_txn_id}. DBT initiated."
             )
         elif request.governance_action.is_review:
             message = (
@@ -280,6 +327,11 @@ class MultichannelNotificationService:
         elif request.governance_action.is_rejection:
             helpline = get_helpline_number()
             message = f"AgriStack: Claim Rejected ({request.rejection_reason}). Help: {helpline}."
+        elif request.is_greeting_menu:
+            message = (
+                "AgriStack Helpline: Reply 1 (or District, Crop & Khasra) to apply, "
+                "2 for Status, or 3 for Appeal."
+            )
         else:
             entity_label = self._format_entity_label(request.missing_entity, is_hindi=False)
             message = f"AgriStack: Missing {entity_label}. Reply to update."
@@ -288,16 +340,84 @@ class MultichannelNotificationService:
         return message[:MAX_USSD_CHARACTERS]
 
     @staticmethod
+    def _format_whatsapp_greeting_menu(*, is_hindi: bool) -> str:
+        """Formats the bilingual WhatsApp greeting menu asking the citizen's intent first."""
+        hindi_block = (
+            "नमस्ते! बताइए हम आपकी किस प्रकार सहायता कर सकते हैं?\n"
+            "• *1* — फसल नुकसान सब्सिडी आवेदन (जिला, फसल व खसरा नंबर)\n"
+            "• *2* — अपने आवेदन का स्टेटस जानें\n"
+            "• *3* — अस्वीकृत दावे पर अपील दर्ज करें\n\n"
+            if is_hindi
+            else ""
+        )
+        return (
+            "🙏 *AgriStack Citizen Helpline*\n\n"
+            f"{hindi_block}"
+            "How can we help you today?\n"
+            "• Reply *1* to apply for crop loss relief "
+            "(or share your *District, Crop & Khasra/Survey No.*)\n"
+            "• Reply *2* to check your claim status\n"
+            "• Reply *3* to file an appeal"
+        )
+
+    @staticmethod
+    def _format_dpi_verification_block(request: NotificationRequestPayload) -> str:
+        """Formats verified AgriStack cadastral, DCS crop survey, and policy registry details."""
+        if not (
+            request.verified_district
+            and request.verified_crop_name
+            and request.verified_survey_number
+        ):
+            return ""
+        season_tag = f" (`{request.verified_season}`)" if request.verified_season else ""
+        return (
+            f"• *Verified AgriStack Parcel:* `{request.verified_district}` · "
+            f"`{request.verified_crop_name}` · "
+            f"Khasra `{request.verified_survey_number}`{season_tag}\n"
+            "• *DPI Checks Passed:* Farmer ID (MOSIP) ✓ · Cadastral Land ✓ · "
+            "AgriStack DCS ✓ · Scheme Policy ✓\n"
+        )
+
+    @staticmethod
+    def _format_partial_parcel_line(request: NotificationRequestPayload) -> str:
+        """Formats stated district/crop summary on officer-review escalation cards."""
+        stated_parts = [
+            part
+            for part in (
+                request.verified_district,
+                request.verified_crop_name,
+                f"Khasra {request.verified_survey_number}"
+                if request.verified_survey_number
+                else None,
+            )
+            if part
+        ]
+        if not stated_parts:
+            return ""
+        return f"• *Stated Claim Details:* `{' · '.join(stated_parts)}`\n"
+
+    @staticmethod
+    def _format_survey_clarification_hint(
+        *,
+        missing_entity: DomainEntityKey | None,
+        is_hindi: bool,
+    ) -> str:
+        """Adds an example and officer-lookup fallback hint when asking for Khasra/survey number."""
+        if missing_entity != DomainEntityKey.SURVEY_NUMBER:
+            return ""
+        if is_hindi:
+            return (
+                "💡 _उदाहरण: `101/2` या `204`। यदि खसरा नंबर याद नहीं है तो `पता नहीं` "
+                "(`don't know`) लिखें ताकि कृषि अधिकारी भूमि रिकॉर्ड से जांच कर सकें।_\n\n"
+            )
+        return (
+            "💡 _Example: `101/2` or `204`. If you don't remember your survey number, "
+            "reply `don't know` to forward your claim for officer lookup._\n\n"
+        )
+
+    @staticmethod
     def _format_entity_label(entity: DomainEntityKey | None, is_hindi: bool = False) -> str:
-        """Returns human-readable, channel-adapted label for a DomainEntityKey.
-
-        Args:
-            entity: Domain entity key to format, or None.
-            is_hindi: Whether to format the label in Hindi vernacular.
-
-        Returns:
-            Channel-adapted human-readable string label.
-        """
+        """Returns human-readable, channel-adapted label for a DomainEntityKey."""
         if entity is None:
             return "kripya vivaran" if is_hindi else "required details"
         if is_hindi:

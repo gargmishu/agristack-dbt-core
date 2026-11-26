@@ -54,6 +54,21 @@ async def test_prepare_whatsapp_auto_approve(
     assert "APPROVED" in payload.formatted_message
     assert payload.audio_playback_url is None
 
+    verified_parcel_request = NotificationRequestPayload(
+        session_id="sess_12345679",
+        channel_type=ChannelType.WHATSAPP,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        language_locale=LanguageLocale.ENGLISH,
+        disbursement_txn_id="TXN-2026-981246",
+        verified_district="Karnal",
+        verified_crop_name="Paddy",
+        verified_survey_number="DCS-PLOT-PADDY-101",
+        verified_season="KHARIF-2026",
+    )
+    verified_payload = await delivery_service._prepare_notification(verified_parcel_request)
+    assert "AgriStack DCS ✓" in verified_payload.formatted_message
+    assert "Satellite DCS" not in verified_payload.formatted_message
+
 
 @pytest.mark.asyncio
 async def test_prepare_whatsapp_manual_review(

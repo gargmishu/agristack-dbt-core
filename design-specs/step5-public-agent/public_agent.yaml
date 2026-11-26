@@ -99,6 +99,7 @@ public_agent:
         - "safeguards_failure"
         - "adversarial_prompt_injection_detected"
         - "low_confidence_below_0_85"
+        - "pending_or_disputed_dcs_crop_survey"
         - "registry_mismatch_or_not_found"
         - "max_conversational_retries_exceeded"
         - "appeal_requested"

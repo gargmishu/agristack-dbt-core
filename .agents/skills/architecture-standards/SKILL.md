@@ -57,7 +57,7 @@ The platform is structured into four strictly decoupled architectural layers:
 │ External AI Blocks     │      │ Authoritative DPI Rails│
 │ - Bhashini ASR/NMT/TTS │      │ - Identity Verification│
 │ - Sovereign SLM Engine │      │ - Cadastral Land Reg   │
-│                        │      │ - Crop/Satellite Check │
+│                        │      │ - AgriStack DCS & WINDS│
 │                        │      │ - Scheme Policy MCP    │
 │                        │      │ - Beneficiary Registry │
 │                        │      │ - NPCI/PFMS Payout Rail│

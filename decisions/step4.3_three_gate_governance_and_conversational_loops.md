@@ -36,9 +36,9 @@ Rural callers interacting over voice or messaging frequently omit required detai
 
 | Adjudication Outcome | Trigger Conditions | Downstream Execution & Side Effects | Eligibility Status |
 | :--- | :--- | :--- | :--- |
-| **`AUTO_APPROVE`** (Automated Payout) | AI confidence $\ge 0.85$, unique active-season claim, verified identity token, verified cadastral land parcel, verified physical crop cultivation, and active scheme policy calamity coverage | Generates transaction ID (`TXN-2026-*`), initiates disbursement on payment clearance rails (`DisbursementStatus.PENDING`), and dispatches approval receipt | `ELIGIBLE` |
-| **`ROUTE_FOR_MANUAL_REVIEW`** (Caseworker Escalation) | AI confidence $< 0.85$, incomplete entities after 3 attempts, or adversarial threat flag | Generates escalation ticket (`SPP-CASE-2026-*`), stages incident in social protection case queue, and dispatches review notification | `REQUIRES_REVIEW` |
-| **`AUTO_REJECT`** (Automated Rejection) | Duplicate active-season claim (`DUPLICATE_CLAIM_ACTIVE_SEASON`), unverified identity (`IDENTITY_NOT_VERIFIED`), land mismatch (`LAND_RECORD_NOT_FOUND`), unverified crop (`CROP_CULTIVATION_NOT_VERIFIED`), or uncovered calamity policy (`SCHEME_POLICY_NOT_COVERED`) | Terminates claim processing, records explicit rejection reason code, and dispatches transparent rejection explanation | `INELIGIBLE` |
+| **`AUTO_APPROVE`** (Automated Payout) | AI extraction & AgriStack `DCS` (`UFSI`) confidence $\ge 0.85$, unique active-season claim, verified identity token, verified cadastral land parcel, `VERIFIED` sovereign `DCS` crop cultivation (+ optional `WINDS`/IMD weather trigger when queried), and active scheme policy calamity coverage | Generates transaction ID (`TXN-2026-*`), records non-PII `crop_verification_source` provenance (e.g., `AGRISTACK_DCS`), initiates disbursement on payment clearance rails (`DisbursementStatus.PENDING`), and dispatches approval receipt | `ELIGIBLE` |
+| **`ROUTE_FOR_MANUAL_REVIEW`** (Caseworker Escalation) | AI or crop-survey confidence $< 0.85$, pending or disputed `DCS` crop survey (`PENDING_SURVEY` / `DISPUTED`), incomplete entities after 3 attempts, or adversarial threat flag | Generates escalation ticket (`SPP-CASE-2026-*`), stages incident in social protection case queue for District Agricultural Officer review, and dispatches review notification | `REQUIRES_REVIEW` |
+| **`AUTO_REJECT`** (Automated Rejection) | Duplicate active-season claim (`DUPLICATE_CLAIM_ACTIVE_SEASON`), unverified identity (`IDENTITY_NOT_VERIFIED`), land mismatch (`LAND_RECORD_NOT_FOUND`), explicit `DCS` crop mismatch (`INELIGIBLE_CROP_TYPE`), or unmet `WINDS`/IMD weather trigger / uncovered calamity policy (`POLICY_EXCLUSION`) | Terminates claim processing, records explicit rejection reason code and non-PII provenance, and dispatches transparent rejection explanation | `INELIGIBLE` |
 
 
 ## 5. End-to-End Verification Matrix
@@ -51,9 +51,9 @@ The automated simulation test suite verifies all three governance gates and bran
    * Verifies turn 2 conversational recovery advancing to `AUTO_APPROVE`.
    * Verifies turn 3 exhaustion terminating reprompts (`requires_reprompt = False`) and escalating to caseworker review (`ROUTE_FOR_MANUAL_REVIEW`).
 3. **Gate 3 Tri-State Policy Adjudication Matrix:**
-   * Verifies straight-through automated payout approval (`AUTO_APPROVE`) and payment rail callback generation.
-   * Verifies low-confidence manual review escalation (`ROUTE_FOR_MANUAL_REVIEW`) and caseworker ticket staging.
-   * Verifies deterministic auto-rejection across statutory rejection codes (`DUPLICATE_CLAIM_ACTIVE_SEASON`, `IDENTITY_NOT_VERIFIED`, `LAND_RECORD_NOT_FOUND`, `CROP_CULTIVATION_NOT_VERIFIED`, `SCHEME_POLICY_NOT_COVERED`).
+   * Verifies straight-through automated payout approval (`AUTO_APPROVE`) via default sovereign AgriStack `DCS` (`UFSI`) with `AGRISTACK_DCS` provenance and payment rail callback generation.
+   * Verifies low-confidence (`< 0.85`) and pending/disputed `DCS` survey (`PENDING_SURVEY` / `DISPUTED`) manual review escalation (`ROUTE_FOR_MANUAL_REVIEW`) with caseworker ticket staging.
+   * Verifies deterministic auto-rejection across statutory rejection codes (`DUPLICATE_CLAIM_ACTIVE_SEASON`, `IDENTITY_NOT_VERIFIED`, `LAND_RECORD_NOT_FOUND`, `INELIGIBLE_CROP_TYPE`, `POLICY_EXCLUSION`).
 
 ---
 
@@ -61,5 +61,11 @@ The automated simulation test suite verifies all three governance gates and bran
 
 ### Positive Consequences
 * **Guaranteed Termination:** The hard cap of 3 conversational attempts mathematically guarantees that no citizen interaction can enter an infinite clarification loop.
-* **Deterministic Auditability:** Every automated approval or rejection is backed by verifiable registry lookups (identity, cadastral land records, physical crop/satellite checks, scheme policy calamity notifications, and season ledger) and explicit statutory reason codes.
-* **Zero Hallucinated Disbursements:** Low-confidence AI extractions ($< 0.85$) are structurally barred from triggering treasury payouts and are deterministically routed to human caseworkers.
+* **Deterministic Auditability:** Every automated approval or rejection is backed by verifiable sovereign registry lookups (identity, cadastral land records, AgriStack `DCS` via `UFSI` / `OpenG2P crop-sown-registry`, optional `WINDS`/IMD weather triggers, scheme policy calamity notifications, and season ledger), non-PII verification provenance, and explicit statutory reason codes.
+* **Zero Hallucinated Disbursements & Fair Smallholder Escalation:** Low-confidence extractions or crop surveys ($< 0.85$) and pending/disputed `DCS` field enumerations are structurally barred from triggering treasury payouts and are deterministically routed to human agricultural officers rather than falsely auto-rejected.
+
+---
+
+## 7. Architecture Update Note: Sovereign `DCS`-First Verification & Optional Remote-Sensing Boundary
+
+Gate-2 crop verification defaults exclusively to sovereign **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P FARMER_SEASON_SUMMARY`)** and optional inline block-level **`WINDS` / IMD** weather triggers. Optical remote sensing is intentionally kept outside core Gate-2 code (avoiding monsoon cloud cover and `<2`-acre intercropped plot ambiguity from blocking or rejecting eligible farmers); state deployments wishing to layer external earth-observation corroboration can wrap or implement the crop verification interface externally while preserving the `< 0.85` confidence officer-review guardrail and statutory CAG auditability.

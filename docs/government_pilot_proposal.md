@@ -2,7 +2,7 @@
 ## Next-Generation Direct Benefit Transfer (DBT) Orchestrator for Agriculture
 
 **Prepared for:** State Departments of Agriculture & State Information Technology Development Agencies  
-**Supported Standards:** AgriStack, Digital India Bhashini, MOSIP, OpenSPP, and NPCI/PFMS Rails  
+**Supported Standards:** AgriStack (`11 Crore+ Farmer IDs`, Cadastral Land Registry & Digital Crop Survey `DCS` via `UFSI`), `WINDS` / IMD Weather Triggers, Digital India Bhashini, MOSIP, OpenSPP / OpenG2P, and NPCI / PFMS Rails  
 **Regulatory Alignment:** Digital Personal Data Protection (DPDP) Act 2023 & Aadhaar Act §29  
 
 ---
@@ -16,16 +16,25 @@ State Direct Benefit Transfer (DBT) schemes for agriculture—including crop los
 3. **Cloud & AI Inference Cost Overruns**: Deploying massive language models across millions of citizen interactions rapidly exhausts state IT budgets on GPU hosting.
 4. **Audit Liability & Double-Dipping Fraud**: Disbursing public funds without immutable, tamper-evident audit logs risks adverse Comptroller and Auditor General (CAG) findings, while lack of cross-season deduplication enables fraudulent double-claiming.
 
-**AgriStack DBT Core** is a sovereign-aligned, Zero-Trust Direct Benefit Transfer simulation and orchestration platform. It enables farmers to apply for agricultural entitlements in their native spoken dialect via WhatsApp Voice Notes, IVR phone calls, USSD menu signaling (`*147#`), or SMS, and coordinates deterministic adjudication against land registries and treasury rails. Direct identifiers are tokenized at the Layer 2 perimeter, and free-text content must be redacted before downstream processing.
+**AgriStack DBT Core** is a sovereign-aligned, Zero-Trust Direct Benefit Transfer simulation and orchestration platform. It enables farmers to apply for agricultural entitlements in their native spoken dialect via WhatsApp Voice Notes, IVR phone calls, USSD menu signaling (`*147#`), or SMS, and coordinates deterministic adjudication against sovereign land, Digital Crop Survey (`DCS` via `UFSI`), weather calamity (`WINDS` / IMD), and treasury rails. Direct identifiers are tokenized at the Layer 2 perimeter, and free-text content must be redacted before downstream processing.
 
 ```mermaid
-flowchart LR
-    A["Farmer Interaction<br/>(WhatsApp / IVR / USSD / SMS)"] --> B["Perimeter Security<br/>(Tokenization & Threat Screening)"]
-    B --> C["Intake & Entity Extraction<br/>(Speech and Text Processing)"]
-    C --> D["Governance Decision<br/>(Completeness, Eligibility & Uniqueness)"]
-    D --> E["Approved Claim<br/>(Asynchronous Payment Processing)"]
-    D --> F["Manual Review<br/>(Caseworker Queue)"]
-    D --> G["Rejected Claim<br/>(Reason Recorded)"]
+flowchart TD
+    A["Farmer Interaction<br/>(WhatsApp / IVR / USSD / SMS)"]
+    B["Perimeter Security<br/>(Tokenization and Threat Screening)"]
+    C["Intake and Entity Extraction<br/>(Speech and Text Processing)"]
+    D["Governance Decision<br/>(Completeness, AgriStack DCS/WINDS,<br/>and Uniqueness)"]
+    E["Approved Claim<br/>(Asynchronous Payment Rails)"]
+    F["Manual Review<br/>(Caseworker Queue)"]
+    G["Rejected Claim<br/>(Reason Recorded)"]
+
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    D --> F
+    D --> G
+
     classDef ingress fill:#e8f0fe,stroke:#4c78a8,color:#172b4d,stroke-width:1.5px
     classDef security fill:#fff4dd,stroke:#c28a1a,color:#49330b,stroke-width:1.5px
     classDef intake fill:#e5f5f2,stroke:#3b8f83,color:#123c37,stroke-width:1.5px
@@ -64,12 +73,12 @@ To prevent unsustainable GPU compute costs:
 
 ### 2.4 Deterministic Three-Gate Governance & Anti-Double-Dipping
 Government funds are never allocated by non-deterministic artificial intelligence:
-- **Gate 1 (Ingress & Modality)**: Standardizes multi-channel carrier events into canonical intake contracts.
-- **Gate 2 (Completeness & Conversational Loops)**: Checks for mandatory domain parameters (District and Crop Name) and initiates bounded clarification before escalating. Survey/Khasra Number is optional at intake and may be resolved during Gate 3 registry matching.
-- **Gate 3 (Deterministic Policy Matrix)**: Evaluates extracted parameters against AgriStack cadastral land records, Digital Crop Survey & satellite stress indices, Data DHARA scheme policy calamity notifications, and seasonal double-dipping ledgers:
-  - **Automated Payout (`AUTO_APPROVE`)**: Extraction confidence $\ge 85\%$, land ownership, crop cultivation, and active calamity policy verified across registries, with no prior claim in the active season.
-  - **Caseworker Review (`ROUTE_FOR_MANUAL_REVIEW`)**: Extraction confidence $< 85\%$, boundary discrepancies, or flagged overrides staged into district caseworker queues.
-  - **Automated Rejection (`AUTO_REJECT`)**: Ineligible land record, unverified crop/calamity season, or duplicate claim.
+- **Gate 1 (Ingress & Modality)**: Standardizes multi-channel carrier events into canonical zero-PII intake contracts and performs vernacular speech/entity extraction.
+- **Gate 2 (Completeness & Sovereign Registry Grounding)**: Validates mandatory claim entities through bounded multi-turn clarification and anchors crop verification on state-notified **AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`)** plot records plus optional inline block-level **`WINDS` / IMD** weather calamity triggers. Because Kharif monsoon cloud cover and fragmented `<2`-acre intercropped smallholder plots limit standalone optical imagery, optical remote sensing is intentionally excluded from core Gate-2 code (states wishing to add earth-observation corroboration can extend the open crop verification interface externally).
+- **Gate 3 (Deterministic Policy Matrix)**: Evaluates verified AgriStack Farmer Registry (`11 Crore+ Farmer IDs`), cadastral land records, `DCS` (`UFSI`) crop status, `WINDS`/IMD triggers, Data DHARA scheme policy calamity notifications, and seasonal double-dipping ledgers:
+  - **Automated Payout (`AUTO_APPROVE`)**: Intake and `DCS` survey confidence $\ge 85\%$, land ownership, seasonal crop sowing, and active calamity policy verified across sovereign registries, with no prior claim in the active season.
+  - **Caseworker Review (`ROUTE_FOR_MANUAL_REVIEW`)**: Extraction or crop-survey confidence $< 85\%$, pending or disputed `DCS` plot enumeration, boundary discrepancies, or flagged overrides staged into Block Agriculture Officer (BAO) / district caseworker queues.
+  - **Automated Rejection (`AUTO_REJECT`)**: Ineligible land record, explicit `DCS` crop mismatch, unmet block weather calamity trigger, uncovered calamity season, or duplicate claim.
 
 ---
 
@@ -101,17 +110,17 @@ flowchart LR
 ```
 
 ### Phase 1: Containerized Sandbox, Historical Replay & Baseline Calibration
-- Launch the self-contained containerized orchestrator sandbox on Day 1 with zero external network dependencies to replay anonymized historical district claims and validate deterministic scheme rules against sovereign policy catalogs (Data DHARA).
+- Launch the self-contained containerized orchestrator sandbox on Day 1 with zero external network dependencies to replay anonymized historical district claims and validate deterministic scheme rules against sovereign policy catalogs (Data DHARA) and offline AgriStack `DCS` (`UFSI`) simulation fixtures.
 - Initiate external telecom and cloud lead-time workflows in parallel: TRAI DLT principal entity and template registration, telecom shortcode/USSD (`*147#`) carrier routing, WhatsApp Business API verification, state IVR SIP trunk allocation, and State Data Centre (SDC) / MeghRaj firewall clearances.
 - Establish empirical pre-pilot district baseline: Sample existing portal and assisted workflows across representative blocks to measure local completion rates, application turnaround time, drop-off rates, and citizen facilitation costs.
 - **Readiness Exit Gate**: 100% deterministic adjudication parity and zero-PII tokenization verified on historical claim replays; district baseline metrics documented; carrier and state cloud onboarding requests submitted.
 
 ### Phase 2: State Cloud Deployment, Cadastral Registry Peering & Channel Binding
 - **Sovereign Infrastructure & Secret Binding**: Deploy the orchestrator in state-approved infrastructure—the State Data Centre (SDC), MeghRaj (NIC's Government of India Cloud), or a dedicated MeitY-empanelled cloud tenancy—and connect the perimeter security gateway to state secret managers for tokenization key management.
-- **Secure Revenue & Farmer Registry Peering**: Establish mutual TLS (mTLS) and state intranet peering across the Department of Agriculture and the Revenue Department to query state land revenue portals (such as AgriStack, Bhulekh, or e-Bhoomi), Digital Crop Survey and satellite indices, and social protection registries.
+- **Secure Revenue, Farmer Registry & Digital Crop Survey Peering**: Establish mutual TLS (mTLS) and state intranet peering across the Department of Agriculture and the Revenue Department to query state land revenue portals (such as AgriStack `UFSI`, Bhulekh, or e-Bhoomi), **AgriStack Digital Crop Survey (`DCS` / `OpenG2P crop-sown-registry`)**, optional inline block-level **`WINDS` / IMD** weather triggers, and social protection registries—with zero proprietary remote-sensing API dependency.
 - **Schema Alignment, Channel Binding & Resilience Testing**: Map localized cadastral revenue schemas (including joint holdings and fragmented survey/Khasra plot notations) to canonical intake contracts, bind live WhatsApp/IVR/USSD/SMS carrier webhooks, and verify sandbox fallbacks and retry queues against intermittent registry downtime.
-- **Caseworker Review Deployment & Training**: Deploy the web-based district caseworker review queue and train Block Agriculture Officers (BAOs) and district reviewers on manual escalation workflows.
-- **Readiness Exit Gate**: Production mTLS peering active across Agriculture and Revenue registries; end-to-end carrier webhooks verified in staging; BAO caseworkers trained and signed off on the review dashboard.
+- **Caseworker Review Deployment & Training**: Deploy the web-based district caseworker review queue and train Block Agriculture Officers (BAOs) and district reviewers on manual escalation workflows (including pending or disputed `DCS` plot reviews).
+- **Readiness Exit Gate**: Production mTLS peering active across Agriculture, `DCS` (`UFSI`), and Revenue registries; end-to-end carrier webhooks verified in staging; BAO caseworkers trained and signed off on the review dashboard.
 
 ### Phase 3: Shadow-Mode Trial & Controlled District Rollout
 - **Cohort A: Shadow-Mode & Officer-Verified Sub-District Trial (5 Blocks / 500 Farmers)**: Supervised trial with 500 farmers across 5 selected administrative development blocks (sub-district revenue units) chosen to represent diverse cellular connectivity, irrigation profiles, and dialect variations. During Cohort A, 100% of automated approval recommendations (`AUTO_APPROVE`) operate in shadow/officer-verified mode—counter-checked by Block Agriculture Officers alongside the existing departmental workflow before treasury submission—to validate zero false-positive payouts and calibrate regional dialect recognition.

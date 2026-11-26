@@ -4,6 +4,7 @@ from pydantic import Field, model_validator
 
 from src.data_models.common import (
     ChannelType,
+    CropSeason,
     DisbursementTxnId,
     DomainEntityKey,
     EscalationCaseId,
@@ -27,7 +28,7 @@ class NotificationRequestPayload(StrictBaseModel):
     - Approvals require `disbursement_txn_id`.
     - Escalations require `escalation_case_id`.
     - Rejections require `rejection_reason`.
-    - Clarifications (`REQUEST_MORE_INFO`) require `missing_entity`.
+    - Clarifications (`REQUEST_MORE_INFO`) require `missing_entity` unless `is_greeting_menu=True`.
 
     See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
     """
@@ -52,6 +53,32 @@ class NotificationRequestPayload(StrictBaseModel):
         default=None,
         description="Populated when governance action is REQUEST_MORE_INFO / clarification",
     )
+    is_greeting_menu: bool = Field(
+        default=False,
+        description="True when responding to an initial citizen greeting with the service menu",
+    )
+    verified_district: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Verified administrative district from AgriStack registry cross-match",
+    )
+    verified_crop_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Verified seasonal crop variety from Digital Crop Survey cross-match",
+    )
+    verified_survey_number: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Verified cadastral Khasra/survey parcel identifier",
+    )
+    verified_season: CropSeason | None = Field(
+        default=None,
+        description="Verified active scheme season covered by calamity policy",
+    )
 
     @model_validator(mode="after")
     def validate_action_specific_requirements(self) -> "NotificationRequestPayload":
@@ -68,6 +95,10 @@ class NotificationRequestPayload(StrictBaseModel):
             raise ValueError(
                 f"rejection_reason is required for rejection action '{self.governance_action}'"
             )
-        if self.governance_action == GovernanceAction.REQUEST_MORE_INFO and not self.missing_entity:
+        if (
+            self.governance_action == GovernanceAction.REQUEST_MORE_INFO
+            and not self.missing_entity
+            and not self.is_greeting_menu
+        ):
             raise ValueError("missing_entity is required for action 'REQUEST_MORE_INFO'")
         return self

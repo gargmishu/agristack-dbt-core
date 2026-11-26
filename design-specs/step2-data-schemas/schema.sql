@@ -76,6 +76,7 @@ CREATE TABLE session_extraction_details (
     extraction_confidence DECIMAL(4, 3) CHECK (extraction_confidence >= 0.000 AND extraction_confidence <= 1.000),
     extracted_district VARCHAR(100),
     extracted_crop_type VARCHAR(100),
+    extracted_survey_number VARCHAR(64),
     reported_anomaly VARCHAR(200),
     processing_state processing_state_enum NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -110,6 +111,13 @@ CREATE TABLE application_governance_ledger (
     ),
     CONSTRAINT chk_rejection_requires_reason CHECK (
         governance_action NOT IN ('AUTO_REJECT', 'MANUAL_REJECT') OR (governance_metadata ? 'rejection_reason')
+    ),
+    CONSTRAINT chk_crop_verification_source_enum CHECK (
+        governance_metadata->'crop_verification_source' IS NULL
+        OR governance_metadata->>'crop_verification_source' IN (
+            'AGRISTACK_DCS',
+            'AGRISTACK_DCS_WINDS'
+        )
     )
 );
 
@@ -288,6 +296,7 @@ SELECT
     (governance_metadata->>'review_notes')::text AS review_notes,
     (governance_metadata->>'fraud_flag_code')::text AS fraud_flag_code,
     (governance_metadata->>'disbursement_txn_id')::text AS disbursement_txn_id,
+    (governance_metadata->>'crop_verification_source')::text AS crop_verification_source,
     ARRAY(SELECT jsonb_array_elements_text(governance_metadata->'missing_info_fields')) AS missing_info_fields
 FROM application_governance_ledger;
 
@@ -315,7 +324,8 @@ SELECT
     g.approval_amount,
     g.rejection_reason,
     g.fraud_flag_code,
-    g.disbursement_txn_id
+    g.disbursement_txn_id,
+    g.crop_verification_source
 FROM session_telemetry_log t
 LEFT JOIN staging_committed_extractions e
     ON t.session_id = e.session_id
