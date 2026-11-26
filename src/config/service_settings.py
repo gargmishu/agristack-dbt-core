@@ -88,7 +88,8 @@ def get_slm_endpoint() -> str | None:
     Raises:
         ServiceConfigurationError: In production if 'SLM_API_ENDPOINT' is missing or empty.
     """
-    # TODO(TODO.md#LLM-01): Enforce egress domain allowlisting for live external LLM endpoints.
+    # TODO(docs/live_llm_production_hardening.md#LLM-01): Enforce egress domain allowlisting
+    # for live external LLM endpoints.
     return _get_service_setting("SLM_API_ENDPOINT", "Sovereign SLM Endpoint")
 
 
@@ -98,7 +99,8 @@ def get_slm_api_key() -> str | None:
     Raises:
         ServiceConfigurationError: In production if 'SLM_API_KEY' is missing or empty.
     """
-    # TODO(TODO.md#LLM-01): Load live external LLM API keys from a managed secret vault.
+    # TODO(docs/live_llm_production_hardening.md#LLM-01): Load live external LLM API keys
+    # from a managed secret vault.
     return _get_service_setting("SLM_API_KEY", "Sovereign SLM API Key")
 
 
@@ -233,8 +235,9 @@ def get_database_url() -> str:
 
 def get_slm_model_name() -> str | None:
     """Returns optional SLM model identifier for structured chat-completions extraction."""
-    # TODO(TODO.md#LLM-01): Validate configured model identifiers against approved sovereign
-    # or zero-retention hosted LLM model allowlists in production deployments.
+    # TODO(docs/live_llm_production_hardening.md#LLM-01): Validate configured model
+    # identifiers against approved sovereign or zero-retention hosted LLM model allowlists
+    # in production deployments.
     raw_model = os.getenv("SLM_MODEL_NAME")
     return raw_model.strip() if raw_model and raw_model.strip() else None
 

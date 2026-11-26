@@ -181,8 +181,9 @@ class LiveBhashiniService:
             ],
             "inputData": {"audio": [self._build_audio_input(audio_url)]},
         }
-        # TODO(TODO.md#LLM-06): Enforce audio payload size caps and benchmark live ASR latency
-        # prior to forwarding transcripts into downstream external LLM extraction calls.
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Enforce audio payload size caps
+        # and benchmark live ASR latency prior to forwarding transcripts into downstream
+        # external LLM extraction calls.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
@@ -240,7 +241,8 @@ class LiveBhashiniService:
             ],
             "inputData": {"input": [{"source": text}]},
         }
-        # TODO(TODO.md#LLM-06): Verify Zero-PII redaction and timeout budgets on live NMT calls.
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Verify Zero-PII redaction and
+        # timeout budgets on live NMT calls.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
@@ -293,7 +295,8 @@ class LiveBhashiniService:
             ],
             "inputData": {"input": [{"source": text}]},
         }
-        # TODO(TODO.md#LLM-06): Benchmark end-to-end IVR voice turn latency against SIP timeouts.
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Benchmark end-to-end IVR voice
+        # turn latency against SIP timeouts.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,
