@@ -24,7 +24,8 @@ COPY scripts/ ./scripts/
 COPY design-specs/step2-data-schemas/schema.sql ./design-specs/step2-data-schemas/schema.sql
 
 RUN pip install --no-cache-dir . \
-    && chown -R agristack:agristack /app
+    && mkdir -p /data \
+    && chown -R agristack:agristack /app /data
 
 USER agristack
 

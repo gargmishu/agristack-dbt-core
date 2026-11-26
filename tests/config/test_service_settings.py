@@ -1,10 +1,12 @@
 """Unit tests for external service settings, dynamic crop season, and fail-fast validators."""
 
 from datetime import UTC, datetime
+from typing import Final
 
 import pytest
 
 from src.config.service_settings import (
+    DEV_DEFAULT_PEPPER_SECRET,
     get_active_crop_season,
     get_agristack_api_key,
     get_agristack_dcs_api_key,
@@ -12,6 +14,8 @@ from src.config.service_settings import (
     get_agristack_endpoint,
     get_bhashini_api_key,
     get_bhashini_endpoint,
+    get_carrier_bearer_token,
+    get_enable_sandbox_ui,
     get_environment,
     get_identity_endpoint,
     get_openspp_endpoint,
@@ -20,9 +24,15 @@ from src.config.service_settings import (
     get_scheme_policy_endpoint,
     get_slm_endpoint,
     get_slm_model_name,
+    get_whatsapp_app_secret,
     is_production,
+    validate_production_security_settings,
 )
 from src.errors.service_errors import ServiceConfigurationError
+
+PRODUCTION_PEPPER_SECRET: Final[str] = "prod_rotated_hsm_pepper_secret_2026_unique"  # noqa: S105
+PRODUCTION_WHATSAPP_SECRET: Final[str] = "prod_whatsapp_hmac_secret_2026"  # noqa: S105
+PRODUCTION_CARRIER_TOKEN: Final[str] = "prod_carrier_bearer_token_2026"  # noqa: S105
 
 
 def test_environment_default_and_is_production(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,3 +144,130 @@ def test_service_settings_production_fail_fast_all_services(
 
     with pytest.raises(ServiceConfigurationError, match="NPCI_APBS_API_ENDPOINT"):
         get_payment_endpoint()
+
+
+def test_webhook_auth_settings_non_production_and_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
+    assert get_whatsapp_app_secret() is None
+    assert get_carrier_bearer_token() is None
+
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", f"  {PRODUCTION_WHATSAPP_SECRET}  ")
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", f"  {PRODUCTION_CARRIER_TOKEN}  ")
+    assert get_whatsapp_app_secret() == PRODUCTION_WHATSAPP_SECRET
+    assert get_carrier_bearer_token() == PRODUCTION_CARRIER_TOKEN
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", "   ")
+    with pytest.raises(ServiceConfigurationError, match="WHATSAPP_APP_SECRET"):
+        get_whatsapp_app_secret()
+    with pytest.raises(ServiceConfigurationError, match="CARRIER_BEARER_TOKEN"):
+        get_carrier_bearer_token()
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected_result"),
+    [
+        ("true", True),
+        ("TRUE", True),
+        ("1", True),
+        ("yes", True),
+        ("on", True),
+        ("false", False),
+        ("FALSE", False),
+        ("0", False),
+        ("no", False),
+        ("off", False),
+    ],
+)
+def test_get_enable_sandbox_ui_parses_boolean_values_in_development(
+    monkeypatch: pytest.MonkeyPatch,
+    raw_value: str,
+    expected_result: bool,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", raw_value)
+    assert get_enable_sandbox_ui() is expected_result
+
+
+def test_get_enable_sandbox_ui_defaults_and_fail_closed_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("ENABLE_SANDBOX_UI", raising=False)
+    assert get_enable_sandbox_ui() is True
+
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "not_a_boolean")
+    with pytest.raises(ServiceConfigurationError, match="ENABLE_SANDBOX_UI"):
+        get_enable_sandbox_ui()
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ENABLE_SANDBOX_UI", raising=False)
+    assert get_enable_sandbox_ui() is False
+
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
+    assert get_enable_sandbox_ui() is False
+
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "true")
+    with pytest.raises(ServiceConfigurationError, match="ENABLE_SANDBOX_UI"):
+        get_enable_sandbox_ui()
+
+
+def test_validate_production_security_settings_noop_in_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", DEV_DEFAULT_PEPPER_SECRET)
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "true")
+
+    validate_production_security_settings()
+
+
+def test_validate_production_security_settings_passes_when_hardened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", PRODUCTION_WHATSAPP_SECRET)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", PRODUCTION_CARRIER_TOKEN)
+    monkeypatch.delenv("ENABLE_SANDBOX_UI", raising=False)
+
+    validate_production_security_settings()
+
+
+@pytest.mark.parametrize(
+    ("override_variable", "override_value", "expected_match"),
+    [
+        ("AGRISTACK_PEPPER_SECRET", None, "AGRISTACK_PEPPER_SECRET"),
+        ("AGRISTACK_PEPPER_SECRET", "   ", "AGRISTACK_PEPPER_SECRET"),
+        ("AGRISTACK_PEPPER_SECRET", DEV_DEFAULT_PEPPER_SECRET, "AGRISTACK_PEPPER_SECRET"),
+        ("WHATSAPP_APP_SECRET", None, "WHATSAPP_APP_SECRET"),
+        ("CARRIER_BEARER_TOKEN", None, "CARRIER_BEARER_TOKEN"),
+        ("ENABLE_SANDBOX_UI", "true", "ENABLE_SANDBOX_UI"),
+    ],
+)
+def test_validate_production_security_settings_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    override_variable: str,
+    override_value: str | None,
+    expected_match: str,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", PRODUCTION_WHATSAPP_SECRET)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", PRODUCTION_CARRIER_TOKEN)
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
+
+    if override_value is None:
+        monkeypatch.delenv(override_variable, raising=False)
+    else:
+        monkeypatch.setenv(override_variable, override_value)
+
+    with pytest.raises(ServiceConfigurationError, match=expected_match):
+        validate_production_security_settings()

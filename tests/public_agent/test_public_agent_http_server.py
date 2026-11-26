@@ -12,6 +12,7 @@ from typing import Final
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from src.config import DEV_DEFAULT_PEPPER_SECRET
 from src.data_models.common import (
     ChannelType,
     GovernanceAction,
@@ -19,12 +20,14 @@ from src.data_models.common import (
     RejectionReasonCode,
 )
 from src.data_models.disbursement import G2pConnectAction, G2pConnectHeader
+from src.errors.service_errors import ServiceConfigurationError
 from src.orchestrator import CaseManagementService, ClaimOrchestrator
 from src.public_agent import PublicAgentApi, PublicAgentHttpServer, create_public_agent_http_app
 from src.services.dpi import G2pConnectMapperService
 from src.services.persistence import LedgerPersistenceService
 
 TEST_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
+PRODUCTION_PEPPER_SECRET: Final[str] = "prod_rotated_hsm_pepper_secret_2026_unique"  # noqa: S105
 TEST_WHATSAPP_SECRET: Final[str] = "whatsapp_webhook_hmac_signing_secret_2026"  # noqa: S105
 TEST_BEARER_TOKEN: Final[str] = "telecom_carrier_bearer_secret_token_2026"  # noqa: S105
 BASE_TEST_URL: Final[str] = "http://testserver"
@@ -36,9 +39,13 @@ EXPECTED_SLM_SUBSIDY_CONFIDENCE: Final[float] = 0.96
 @pytest.fixture(autouse=True)
 def configure_test_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sets mandatory environment variables for perimeter firewall initialization."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", TEST_PEPPER_SECRET)
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "60")
     monkeypatch.setenv("RATE_LIMIT_CAPACITY", "20")
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("ENABLE_SANDBOX_UI", raising=False)
 
 
 @pytest.mark.asyncio
@@ -554,6 +561,9 @@ async def test_sandbox_ui_route_disabled_in_production_by_default(
         public_agent_api = PublicAgentApi(orchestrator=orchestrator)
 
         monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
+        monkeypatch.setenv("WHATSAPP_APP_SECRET", TEST_WHATSAPP_SECRET)
+        monkeypatch.setenv("CARRIER_BEARER_TOKEN", TEST_BEARER_TOKEN)
         production_server = PublicAgentHttpServer(
             public_agent_api=public_agent_api,
             case_management_service=case_management_service,
@@ -848,3 +858,215 @@ async def test_e2e_voice_media_upload_ivr_speech_and_appeal_manual_approval() ->
             assert manual_txn_id.startswith("TXN-2026-")
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_factory_loads_webhook_secrets_and_sandbox_toggle_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies create_public_agent_http_app wires webhook auth and sandbox toggle from env."""
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", TEST_WHATSAPP_SECRET)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", TEST_BEARER_TOKEN)
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
+
+    fastapi_app = create_public_agent_http_app(database_url="sqlite:///:memory:")
+    whatsapp_payload = {
+        "session_id": "sess-env-wa-001",
+        "originating_phone_number": "+919812011111",
+        "channel_message_id": "wamid.env.test.001",
+        "payload_type": str(PayloadType.TEXT),
+        "text_body": "Mujhe PM KISAN ki kist nahi mili hai, zila Pune, survey 124/2A",
+        "received_at": datetime.now(UTC).isoformat(),
+    }
+    raw_bytes = json.dumps(whatsapp_payload).encode("utf-8")
+    valid_digest = hmac.new(
+        TEST_WHATSAPP_SECRET.encode("utf-8"),
+        raw_bytes,
+        hashlib.sha256,
+    ).hexdigest()
+    ussd_payload = {
+        "session_id": "sess-env-ussd-002",
+        "originating_phone_number": "+919812055555",
+        "ussd_service_code": "*147#",
+        "ussd_user_digit_selection": "1*2*101",
+        "received_at": datetime.now(UTC).isoformat(),
+    }
+
+    async with AsyncClient(
+        transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
+    ) as client:
+        sandbox_response = await client.get("/sandbox")
+        assert sandbox_response.status_code == HTTPStatus.NOT_FOUND
+        root_response = await client.get("/")
+        assert root_response.status_code == HTTPStatus.NOT_FOUND
+
+        unsigned_whatsapp = await client.post(
+            "/v1/webhooks/whatsapp",
+            content=raw_bytes,
+            headers={"Content-Type": "application/json"},
+        )
+        assert unsigned_whatsapp.status_code == HTTPStatus.UNAUTHORIZED
+
+        signed_whatsapp = await client.post(
+            "/v1/webhooks/whatsapp",
+            content=raw_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": f"sha256={valid_digest}",
+            },
+        )
+        assert signed_whatsapp.status_code == HTTPStatus.OK
+
+        unauthorized_ussd = await client.post("/v1/webhooks/ussd", json=ussd_payload)
+        assert unauthorized_ussd.status_code == HTTPStatus.UNAUTHORIZED
+
+        authorized_ussd = await client.post(
+            "/v1/webhooks/ussd",
+            json=ussd_payload,
+            headers={"Authorization": f"Bearer {TEST_BEARER_TOKEN}"},
+        )
+        assert authorized_ussd.status_code == HTTPStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_factory_explicit_kwargs_override_environment_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies explicit factory kwargs take precedence over environment variables."""
+    explicit_bearer = "explicit_kwarg_carrier_bearer_token_2026"
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "env_whatsapp_secret_ignored")
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", "env_bearer_token_ignored")
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
+
+    fastapi_app = create_public_agent_http_app(
+        whatsapp_app_secret=TEST_WHATSAPP_SECRET,
+        carrier_bearer_token=explicit_bearer,
+        database_url="sqlite:///:memory:",
+        enable_sandbox_ui=True,
+    )
+    ussd_payload = {
+        "session_id": "sess-kwarg-override-001",
+        "originating_phone_number": "+919812055555",
+        "ussd_service_code": "*147#",
+        "ussd_user_digit_selection": "1*2*101",
+        "received_at": datetime.now(UTC).isoformat(),
+    }
+
+    async with AsyncClient(
+        transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
+    ) as client:
+        sandbox_response = await client.get("/sandbox")
+        assert sandbox_response.status_code == HTTPStatus.OK
+
+        rejected_env_token = await client.post(
+            "/v1/webhooks/ussd",
+            json=ussd_payload,
+            headers={"Authorization": "Bearer env_bearer_token_ignored"},
+        )
+        assert rejected_env_token.status_code == HTTPStatus.UNAUTHORIZED
+
+        accepted_explicit_token = await client.post(
+            "/v1/webhooks/ussd",
+            json=ussd_payload,
+            headers={"Authorization": f"Bearer {explicit_bearer}"},
+        )
+        assert accepted_explicit_token.status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("override_variable", "override_value", "expected_match"),
+    [
+        ("WHATSAPP_APP_SECRET", None, "WHATSAPP_APP_SECRET"),
+        ("CARRIER_BEARER_TOKEN", None, "CARRIER_BEARER_TOKEN"),
+        ("AGRISTACK_PEPPER_SECRET", None, "AGRISTACK_PEPPER_SECRET"),
+        ("AGRISTACK_PEPPER_SECRET", DEV_DEFAULT_PEPPER_SECRET, "AGRISTACK_PEPPER_SECRET"),
+        ("ENABLE_SANDBOX_UI", "true", "ENABLE_SANDBOX_UI"),
+    ],
+)
+def test_factory_fails_closed_in_production_on_missing_or_insecure_config(
+    monkeypatch: pytest.MonkeyPatch,
+    override_variable: str,
+    override_value: str | None,
+    expected_match: str,
+) -> None:
+    """Verifies create_public_agent_http_app fails closed in production on insecure settings."""
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", TEST_WHATSAPP_SECRET)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", TEST_BEARER_TOKEN)
+    monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
+
+    if override_value is None:
+        monkeypatch.delenv(override_variable, raising=False)
+    else:
+        monkeypatch.setenv(override_variable, override_value)
+
+    with pytest.raises(ServiceConfigurationError, match=expected_match):
+        create_public_agent_http_app(database_url="sqlite:///:memory:")
+
+
+def test_factory_fails_closed_in_production_on_explicit_enable_sandbox_ui_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies explicit enable_sandbox_ui=True is rejected when ENVIRONMENT=production."""
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", TEST_WHATSAPP_SECRET)
+    monkeypatch.setenv("CARRIER_BEARER_TOKEN", TEST_BEARER_TOKEN)
+
+    with pytest.raises(ServiceConfigurationError, match="ENABLE_SANDBOX_UI"):
+        create_public_agent_http_app(
+            database_url="sqlite:///:memory:",
+            enable_sandbox_ui=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_factory_starts_hardened_in_production_with_complete_env_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies full production factory startup enforces auth and disables sandbox routes."""
+    production_env: dict[str, str] = {
+        "ENVIRONMENT": "production",
+        "AGRISTACK_PEPPER_SECRET": PRODUCTION_PEPPER_SECRET,
+        "WHATSAPP_APP_SECRET": TEST_WHATSAPP_SECRET,
+        "CARRIER_BEARER_TOKEN": TEST_BEARER_TOKEN,
+        "DATABASE_URL": "sqlite:///:memory:",
+        "BHASHINI_API_ENDPOINT": "https://dhruva-api.bhashini.gov.in/services/inference/pipeline",
+        "BHASHINI_API_KEY": "prod_bhashini_key",
+        "SLM_API_ENDPOINT": "https://slm.sovereign-ai.gov.in/v1",
+        "SLM_API_KEY": "prod_slm_key",
+        "AGRISTACK_REGISTRY_API_ENDPOINT": "https://agristack.gov.in/api/v1",
+        "AGRISTACK_REGISTRY_API_KEY": "prod_agristack_key",
+        "AGRISTACK_DCS_API_ENDPOINT": "https://ufsi-dcs.agristack.gov.in/api/v1",
+        "AGRISTACK_DCS_API_KEY": "prod_dcs_key",
+        "MOSIP_API_ENDPOINT": "https://mosip.gov.in/api/v1",
+        "MOSIP_API_KEY": "prod_mosip_key",
+        "OPENSPP_API_ENDPOINT": "https://openspp.gov.in/api/v1",
+        "OPENSPP_API_KEY": "prod_openspp_key",
+        "SCHEME_POLICY_API_ENDPOINT": "https://dhara-mcp.mospi.gov.in",
+        "SCHEME_POLICY_API_KEY": "prod_scheme_policy_key",
+        "NPCI_APBS_API_ENDPOINT": "https://npci.org.in/apbs/v1",
+        "NPCI_APBS_API_KEY": "prod_npci_key",
+    }
+    for variable_name, variable_value in production_env.items():
+        monkeypatch.setenv(variable_name, variable_value)
+
+    fastapi_app = create_public_agent_http_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
+    ) as client:
+        health_response = await client.get("/healthz")
+        assert health_response.status_code == HTTPStatus.OK
+
+        sandbox_response = await client.get("/sandbox")
+        assert sandbox_response.status_code == HTTPStatus.NOT_FOUND
+
+        root_response = await client.get("/")
+        assert root_response.status_code == HTTPStatus.NOT_FOUND
+
+        unsigned_whatsapp = await client.post("/v1/webhooks/whatsapp", json={"session_id": "s1"})
+        assert unsigned_whatsapp.status_code == HTTPStatus.UNAUTHORIZED
+
+        unsigned_ivr = await client.post("/v1/webhooks/ivr", json={"session_id": "s2"})
+        assert unsigned_ivr.status_code == HTTPStatus.UNAUTHORIZED

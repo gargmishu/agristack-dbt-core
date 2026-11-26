@@ -9,10 +9,16 @@ services:
       - "8000:8000"
     environment:
       AGRISTACK_PEPPER_SECRET: "${AGRISTACK_PEPPER_SECRET:-sovereign_karnal_pilot_hmac_pepper_2026_secret_key}"
+      DATABASE_URL: "${DATABASE_URL:-sqlite:////data/agristack_pilot.db}"
+      WHATSAPP_APP_SECRET: "${WHATSAPP_APP_SECRET:-}"
+      CARRIER_BEARER_TOKEN: "${CARRIER_BEARER_TOKEN:-}"
+      ENABLE_SANDBOX_UI: "${ENABLE_SANDBOX_UI:-}"
       RATE_LIMIT_PER_MINUTE: "${RATE_LIMIT_PER_MINUTE:-60}"
       RATE_LIMIT_CAPACITY: "${RATE_LIMIT_CAPACITY:-20}"
       ENVIRONMENT: "${ENVIRONMENT:-development}"
       SERVICE_RUNTIME_MODE: "${SERVICE_RUNTIME_MODE:-MOCK}"
+    volumes:
+      - agristack-pilot-data:/data
     read_only: true
     tmpfs:
       - /tmp
@@ -45,3 +51,6 @@ services:
     security_opt:
       - no-new-privileges:true
     command: ["python", "scripts/run_pilot_simulation.py"]
+
+volumes:
+  agristack-pilot-data:

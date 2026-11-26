@@ -21,7 +21,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 
-from src.config import is_production
+from src.config import (
+    get_carrier_bearer_token,
+    get_enable_sandbox_ui,
+    get_whatsapp_app_secret,
+    validate_production_security_settings,
+)
 from src.connectors import (
     IvrConnector,
     SmsConnector,
@@ -236,6 +241,15 @@ class PublicAgentHttpServer:
         enable_sandbox_ui: bool | None = None,
     ) -> None:
         """Initializes the Public Agent HTTP server and wires all Layer 1-4 collaborators."""
+        (
+            resolved_whatsapp_secret,
+            resolved_carrier_token,
+            resolved_enable_sandbox_ui,
+        ) = _resolve_http_security_settings(
+            whatsapp_app_secret=whatsapp_app_secret,
+            carrier_bearer_token=carrier_bearer_token,
+            enable_sandbox_ui=enable_sandbox_ui,
+        )
         self._case_management_service = case_management_service or CaseManagementService()
         self._ledger_persistence_service = ledger_persistence_service or LedgerPersistenceService(
             database_url="sqlite:///:memory:"
@@ -267,11 +281,9 @@ class PublicAgentHttpServer:
         self._sms_connector = sms_connector or SmsConnector()
         self._g2p_connect_mapper = g2p_connect_mapper or G2pConnectMapperService.from_env()
         self._sandbox_renderer = sandbox_renderer or PublicAgentSandboxRenderer()
-        self._whatsapp_app_secret = whatsapp_app_secret
-        self._carrier_bearer_token = carrier_bearer_token
-        self._enable_sandbox_ui = (
-            (not is_production()) if enable_sandbox_ui is None else enable_sandbox_ui
-        )
+        self._whatsapp_app_secret = resolved_whatsapp_secret
+        self._carrier_bearer_token = resolved_carrier_token
+        self._enable_sandbox_ui = resolved_enable_sandbox_ui
         self._app = self._build_fastapi_app()
 
     # -------------------------------------------------------------------------
@@ -930,12 +942,54 @@ def create_public_agent_http_app(
     database_url: str | None = None,
     enable_sandbox_ui: bool | None = None,
 ) -> FastAPI:
-    """Factory function constructing the FastAPI application for Uvicorn ASGI workers."""
-    persistence_service = LedgerPersistenceService(database_url=database_url)
-    server = PublicAgentHttpServer(
-        ledger_persistence_service=persistence_service,
+    """Factory function constructing the FastAPI application for Uvicorn ASGI workers.
+
+    Loads WHATSAPP_APP_SECRET, CARRIER_BEARER_TOKEN, and ENABLE_SANDBOX_UI from environment
+    variables when explicit keyword arguments are omitted, and enforces fail-closed startup
+    security invariants before initializing persistence or collaborators in production.
+    """
+    (
+        resolved_whatsapp_secret,
+        resolved_carrier_token,
+        resolved_enable_sandbox_ui,
+    ) = _resolve_http_security_settings(
         whatsapp_app_secret=whatsapp_app_secret,
         carrier_bearer_token=carrier_bearer_token,
         enable_sandbox_ui=enable_sandbox_ui,
     )
+    persistence_service = LedgerPersistenceService(database_url=database_url)
+    server = PublicAgentHttpServer(
+        ledger_persistence_service=persistence_service,
+        whatsapp_app_secret=resolved_whatsapp_secret,
+        carrier_bearer_token=resolved_carrier_token,
+        enable_sandbox_ui=resolved_enable_sandbox_ui,
+    )
     return server.app
+
+
+def _resolve_http_security_settings(
+    *,
+    whatsapp_app_secret: str | None,
+    carrier_bearer_token: str | None,
+    enable_sandbox_ui: bool | None,
+) -> tuple[str | None, str | None, bool]:
+    """Resolves webhook auth and sandbox UI settings from kwargs or env with fail-closed checks."""
+    resolved_whatsapp_secret = (
+        (whatsapp_app_secret.strip() or None)
+        if whatsapp_app_secret is not None
+        else get_whatsapp_app_secret()
+    )
+    resolved_carrier_token = (
+        (carrier_bearer_token.strip() or None)
+        if carrier_bearer_token is not None
+        else get_carrier_bearer_token()
+    )
+    resolved_enable_sandbox_ui = (
+        enable_sandbox_ui if enable_sandbox_ui is not None else get_enable_sandbox_ui()
+    )
+    validate_production_security_settings(
+        whatsapp_app_secret=resolved_whatsapp_secret or "",
+        carrier_bearer_token=resolved_carrier_token or "",
+        enable_sandbox_ui=resolved_enable_sandbox_ui,
+    )
+    return resolved_whatsapp_secret, resolved_carrier_token, resolved_enable_sandbox_ui

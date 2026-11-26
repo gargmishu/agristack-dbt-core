@@ -8,10 +8,15 @@ See: .agents/skills/zero-trust-security/SKILL.md (Section 2: Fail-Fast Configura
 """
 
 import os
+import secrets
 from datetime import UTC, datetime
 from typing import Final
 
 from src.errors.service_errors import ServiceConfigurationError
+
+# Denylisted development-only pepper secret used by local sandbox scripts and Docker dev
+# defaults; strictly rejected when ENVIRONMENT=production (never used as a runtime fallback).
+DEV_DEFAULT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
 
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
@@ -20,8 +25,11 @@ _KHARIF_START_MONTH: Final[int] = 6
 _KHARIF_END_MONTH: Final[int] = 11
 _ZAID_START_MONTH: Final[int] = 4
 _ZAID_END_MONTH: Final[int] = 5
+_TRUTHY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
+_FALSY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"})
 
 __all__ = [
+    "DEV_DEFAULT_PEPPER_SECRET",
     "get_active_crop_season",
     "get_agristack_api_key",
     "get_agristack_dcs_api_key",
@@ -29,7 +37,9 @@ __all__ = [
     "get_agristack_endpoint",
     "get_bhashini_api_key",
     "get_bhashini_endpoint",
+    "get_carrier_bearer_token",
     "get_database_url",
+    "get_enable_sandbox_ui",
     "get_environment",
     "get_identity_api_key",
     "get_identity_endpoint",
@@ -42,7 +52,9 @@ __all__ = [
     "get_slm_api_key",
     "get_slm_endpoint",
     "get_slm_model_name",
+    "get_whatsapp_app_secret",
     "is_production",
+    "validate_production_security_settings",
 ]
 
 
@@ -264,9 +276,144 @@ def get_active_crop_season(reference_timestamp: datetime | None = None) -> str:
     return f"RABI-{year}"
 
 
+def get_whatsapp_app_secret() -> str | None:
+    """Returns WhatsApp Business webhook HMAC signing secret from environment.
+
+    Raises:
+        ServiceConfigurationError: In production if 'WHATSAPP_APP_SECRET' is missing or empty.
+    """
+    return _get_service_setting("WHATSAPP_APP_SECRET", "WhatsApp Webhook App Secret")
+
+
+def get_carrier_bearer_token() -> str | None:
+    """Returns telecom carrier webhook Bearer token from environment.
+
+    Raises:
+        ServiceConfigurationError: In production if 'CARRIER_BEARER_TOKEN' is missing or empty.
+    """
+    return _get_service_setting("CARRIER_BEARER_TOKEN", "Carrier Webhook Bearer Token")
+
+
+def get_enable_sandbox_ui() -> bool:
+    """Returns whether the interactive E2E sandbox UI routes should be mounted.
+
+    Reads the optional 'ENABLE_SANDBOX_UI' boolean environment variable. Defaults to True in
+    non-production environments and False in production when unset.
+
+    Returns:
+        True if sandbox UI routes should be mounted, False otherwise.
+
+    Raises:
+        ServiceConfigurationError: If 'ENABLE_SANDBOX_UI' is not a valid boolean string, or
+            if sandbox UI is enabled when ENVIRONMENT=production.
+    """
+    raw_flag = os.getenv("ENABLE_SANDBOX_UI")
+    if raw_flag is None or not raw_flag.strip():
+        return not is_production()
+
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        if is_production():
+            raise ServiceConfigurationError(
+                "Interactive sandbox UI ('ENABLE_SANDBOX_UI=true') cannot be enabled when "
+                "ENVIRONMENT=production.",
+                service_name="sandbox_ui",
+            )
+        return True
+
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+
+    raise ServiceConfigurationError(
+        f"Environment variable 'ENABLE_SANDBOX_UI' has invalid boolean value '{raw_flag.strip()}'.",
+        service_name="sandbox_ui",
+    )
+
+
+def validate_production_security_settings(
+    *,
+    whatsapp_app_secret: str | None = None,
+    carrier_bearer_token: str | None = None,
+    enable_sandbox_ui: bool | None = None,
+) -> None:
+    """Enforces fail-closed startup security invariants when ENVIRONMENT=production.
+
+    Validates that:
+    1. 'AGRISTACK_PEPPER_SECRET' is configured and does not equal the development default.
+    2. 'WHATSAPP_APP_SECRET' (or explicit override) is present and non-empty.
+    3. 'CARRIER_BEARER_TOKEN' (or explicit override) is present and non-empty.
+    4. Interactive sandbox UI is strictly disabled ('ENABLE_SANDBOX_UI' is not truthy and
+       explicit override is not True).
+
+    Args:
+        whatsapp_app_secret: Optional explicit WhatsApp webhook HMAC secret override.
+        carrier_bearer_token: Optional explicit carrier webhook Bearer token override.
+        enable_sandbox_ui: Optional explicit interactive sandbox UI toggle override.
+
+    Raises:
+        ServiceConfigurationError: If any mandatory production security invariant is violated.
+    """
+    if not is_production():
+        return
+
+    _validate_production_pepper_secret()
+
+    resolved_whatsapp_secret = (
+        whatsapp_app_secret.strip()
+        if whatsapp_app_secret is not None
+        else (get_whatsapp_app_secret() or "")
+    )
+    if not resolved_whatsapp_secret:
+        raise ServiceConfigurationError(
+            "Required production environment variable 'WHATSAPP_APP_SECRET' "
+            "(WhatsApp Webhook App Secret) is missing or empty.",
+            service_name="whatsapp",
+        )
+
+    resolved_carrier_token = (
+        carrier_bearer_token.strip()
+        if carrier_bearer_token is not None
+        else (get_carrier_bearer_token() or "")
+    )
+    if not resolved_carrier_token:
+        raise ServiceConfigurationError(
+            "Required production environment variable 'CARRIER_BEARER_TOKEN' "
+            "(Carrier Webhook Bearer Token) is missing or empty.",
+            service_name="carrier",
+        )
+
+    resolved_sandbox_ui = (
+        enable_sandbox_ui if enable_sandbox_ui is not None else get_enable_sandbox_ui()
+    )
+    if resolved_sandbox_ui:
+        raise ServiceConfigurationError(
+            "Interactive sandbox UI ('ENABLE_SANDBOX_UI=true') cannot be enabled when "
+            "ENVIRONMENT=production.",
+            service_name="sandbox_ui",
+        )
+
+
 # -----------------------------------------------------------------------------
 # Private Helpers
 # -----------------------------------------------------------------------------
+
+
+def _validate_production_pepper_secret() -> None:
+    """Verifies that AGRISTACK_PEPPER_SECRET is present and not the dev default in production."""
+    raw_pepper = os.getenv("AGRISTACK_PEPPER_SECRET")
+    stripped_pepper = raw_pepper.strip() if raw_pepper else ""
+    if not stripped_pepper:
+        raise ServiceConfigurationError(
+            "Required production environment variable 'AGRISTACK_PEPPER_SECRET' "
+            "(Zero-Trust HMAC Pepper Secret) is missing or empty.",
+            service_name="security",
+        )
+    if secrets.compare_digest(stripped_pepper, DEV_DEFAULT_PEPPER_SECRET):
+        raise ServiceConfigurationError(
+            "Production environment variable 'AGRISTACK_PEPPER_SECRET' must not use the "
+            "development default pepper secret.",
+            service_name="security",
+        )
 
 
 def _get_service_setting(
