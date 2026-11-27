@@ -5,6 +5,8 @@ from src.services.ai.bhashini_service import (
     LiveBhashiniService,
     MockBhashiniService,
     create_bhashini_service,
+    probe_remote_audio_size,
+    validate_audio_payload_size,
 )
 from src.services.ai.slm_extractor import (
     LiveSlmExtractor,
@@ -24,4 +26,6 @@ __all__ = [
     "VernacularEntityParser",
     "create_bhashini_service",
     "create_slm_extractor",
+    "probe_remote_audio_size",
+    "validate_audio_payload_size",
 ]

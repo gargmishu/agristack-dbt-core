@@ -10,6 +10,7 @@ from http import HTTPStatus
 from typing import Any, Final
 
 __all__ = [
+    "AudioPayloadTooLargeError",
     "ServiceAuthenticationError",
     "ServiceConfigurationError",
     "ServiceIntegrationError",
@@ -146,6 +147,39 @@ class ServiceRequestPayloadError(ServiceIntegrationError, ValueError):
             status_code=status_code,
             is_retryable=False,
         )
+
+
+class AudioPayloadTooLargeError(ServiceRequestPayloadError):
+    """Audio Payload Too Large.
+
+    Raised when an inbound or outbound voice audio payload exceeds the configured
+    MAX_AUDIO_PAYLOAD_BYTES ceiling prior to live speech-to-text inference (HTTP 413).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        actual_bytes: int | None = None,
+        max_bytes: int | None = None,
+        service_name: str | None = "bhashini",
+    ) -> None:
+        super().__init__(
+            message,
+            service_name=service_name,
+            status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        )
+        self.actual_bytes = actual_bytes
+        self.max_bytes = max_bytes
+
+    def to_problem_details(self) -> dict[str, Any]:
+        """Serializes oversized audio payload error to RFC 7807 Problem Details (HTTP 413)."""
+        payload = super().to_problem_details()
+        if self.actual_bytes is not None:
+            payload["actual_bytes"] = self.actual_bytes
+        if self.max_bytes is not None:
+            payload["max_bytes"] = self.max_bytes
+        return payload
 
 
 class ServiceResponsePayloadError(ServiceIntegrationError):

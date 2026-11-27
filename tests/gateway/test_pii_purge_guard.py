@@ -189,3 +189,64 @@ def test_pii_purge_guard_rejects_raw_pii_in_unprocessed_input_content() -> None:
         match="Cleartext Aadhaar number detected in unprocessed_input_content",
     ):
         PiiPurgeGuard.assert_zero_pii(aadhaar_leaked_payload)
+
+
+def test_pii_purge_guard_redacts_bank_identifiers_and_preserves_last4() -> None:
+    text = (
+        "Mera bank account 00123456789, IFSC SBIN0001234, khata sankhya 12345678901234 "
+        "aur खाता संख्या 00987654321 hai; account ending 4321."
+    )
+    sanitized = PiiPurgeGuard.redact_all(text, session_id="sess_bank_redact_1")
+
+    assert "00123456789" not in sanitized
+    assert "SBIN0001234" not in sanitized
+    assert "12345678901234" not in sanitized
+    assert "00987654321" not in sanitized
+    assert "account ending 4321" in sanitized
+    assert "[REDACTED]" in sanitized
+
+
+def test_pii_purge_guard_rejects_bank_identifiers_in_intake_and_outbound_payloads() -> None:
+    valid_token = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"  # noqa: S105
+    bank_leaked_payload = PublicAgentStandardizedIntakePayload(
+        session_id="session-bank-001",
+        tokenized_citizen_id=valid_token,
+        channel_type=ChannelType.WHATSAPP,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.FREE_TEXT,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="IFSC HDFC0004521 par paise bhejo",
+        received_at=datetime.now(UTC),
+    )
+    with pytest.raises(
+        ValueError,
+        match="Cleartext bank identifier detected in unprocessed_input_content",
+    ):
+        PiiPurgeGuard.assert_zero_pii(bank_leaked_payload)
+
+    clean_outbound = {
+        "model": "sovereign-indic-slm-7b",
+        "messages": [
+            {"role": "system", "content": "Extract district and crop."},
+            {"role": "user", "content": "District Karnal, Wheat crop, account ending 4321"},
+        ],
+    }
+    PiiPurgeGuard.assert_zero_pii_outbound_payload(clean_outbound, context_label="sess-clean")
+
+    leaked_outbound = {
+        "messages": [
+            {"role": "user", "content": "Aadhaar 1234-5678-9012 in nested list"},
+        ]
+    }
+    with pytest.raises(ValueError, match="Cleartext Aadhaar number detected"):
+        PiiPurgeGuard.assert_zero_pii_outbound_payload(leaked_outbound, context_label="sess-leak")
+
+    leaked_bank_outbound = {
+        "messages": [
+            {"role": "user", "content": "Transfer to 3012345678901234"},
+        ]
+    }
+    with pytest.raises(ValueError, match="Cleartext bank identifier detected"):
+        PiiPurgeGuard.assert_zero_pii_outbound_payload(
+            leaked_bank_outbound, context_label="sess-bank-leak"
+        )

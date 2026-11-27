@@ -26,6 +26,7 @@ from typing import Any, Final
 from httpx import AsyncClient, Limits
 
 from src.errors.service_errors import (
+    AudioPayloadTooLargeError,
     ServiceAuthenticationError,
     ServiceConfigurationError,
     ServiceRequestPayloadError,
@@ -289,6 +290,13 @@ class ServiceHttpTransport:
                     f"with status={response.status_code}",
                     service_name=self._config.service_name,
                     status_code=response.status_code,
+                )
+
+            if response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+                raise AudioPayloadTooLargeError(
+                    f"{self._config.service_title} rejected oversized payload with "
+                    f"status={response.status_code}: {response.text}",
+                    service_name=self._config.service_name,
                 )
 
             if response.status_code in _CLIENT_ERROR_STATUSES:

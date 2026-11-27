@@ -30,8 +30,25 @@ _E164_PHONE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\+[1-9]\d{1,14}")
 # 10-digit Indian mobile numbers with optional +91/91 prefix
 _INDIAN_PHONE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?:\+91|91)?[6-9]\d{9}")
 
-# 12-digit Aadhaar UID with optional spaces (e.g., "1234 5678 9012" or "123456789012")
-_AADHAAR_PATTERN: Final[re.Pattern[str]] = re.compile(r"\d{4}\s?\d{4}\s?\d{4}")
+# 12-digit Aadhaar UID with optional spaces or hyphens (e.g., "1234 5678 9012" or "1234-5678-9012")
+_AADHAAR_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\d)\d{4}[\s\-]?\d{4}[\s\-]?\d{4}(?!\d)")
+
+# Indian Financial System Code (IFSC): 4 letters + '0' + 6 alphanumerics (e.g., SBIN0001234)
+_IFSC_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b")
+
+# Context-labeled bank account numbers (9-18 digits, preserving 4-digit suffixes like "ending 4321")
+_BANK_ACCOUNT_CONTEXT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?i)("
+    r"(?:\b(?:bank\s+account|account(?:\s+no\.?|\s+number)?|"
+    r"a/c(?:\s+no\.?)?|acct(?:\s+no\.?)?|"
+    r"khata(?:\s+no\.?|\s+sankhya|\s+number)?)|"
+    r"खाता(?:\s+(?:संख्या|नंबर))?)"
+    r"\s*[:#\-]?\s*)\d{9,18}(?!\d)",
+    re.UNICODE,
+)
+
+# Standalone 13-18 digit financial/bank account numbers not preceded by '+' or word characters
+_STANDALONE_BANK_ACCOUNT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<![\w+])\d{13,18}(?!\w)")
 
 
 class PiiPurgeGuard:
@@ -61,6 +78,9 @@ class PiiPurgeGuard:
     def redact_all(cls, text: str, session_id: str) -> str:
         """Applies all PII redaction rules in sequence and returns sanitized text.
 
+        Redacts E.164 phone numbers, Indian bank identifiers (IFSC codes and 9-18 digit
+        bank account numbers), 10-digit Indian mobile numbers, and 12-digit Aadhaar UIDs.
+
         Args:
             text: Raw free-text input string to sanitize.
             session_id: Session identifier for audit logging.
@@ -71,7 +91,9 @@ class PiiPurgeGuard:
         if not text or not text.strip():
             return text
 
-        redacted = cls._redact_phone_numbers(text)
+        redacted = _E164_PHONE_PATTERN.sub(_REDACTION_MARKER, text)
+        redacted = cls._redact_bank_identifiers(redacted)
+        redacted = cls._redact_phone_numbers(redacted)
         redacted = cls._redact_aadhaar_numbers(redacted)
 
         if redacted != text:
@@ -81,6 +103,51 @@ class PiiPurgeGuard:
             )
 
         return redacted
+
+    @classmethod
+    def assert_zero_pii_text(
+        cls,
+        text: str,
+        *,
+        field_name: str = "outbound_content",
+    ) -> None:
+        """Asserts that a text string contains zero cleartext phone, Aadhaar, or bank PII.
+
+        Args:
+            text: Text string to inspect before inter-layer or outbound network transmission.
+            field_name: Logical field path included in error diagnostics (never raw PII).
+
+        Raises:
+            ValueError: If cleartext phone, Aadhaar, or bank identifier patterns are found.
+        """
+        if cls._contains_cleartext_phone(text):
+            raise ValueError(f"Cleartext phone number detected in {field_name}")
+        if cls._contains_cleartext_aadhaar(text):
+            raise ValueError(f"Cleartext Aadhaar number detected in {field_name}")
+        if cls._contains_cleartext_bank_identifier(text):
+            raise ValueError(f"Cleartext bank identifier detected in {field_name}")
+
+    @classmethod
+    def assert_zero_pii_outbound_payload(
+        cls,
+        payload: object,
+        *,
+        context_label: str = "",
+    ) -> None:
+        """Recursively asserts an outbound JSON payload contains zero cleartext PII.
+
+        Walks every string field inside dictionaries, lists, and tuples right before an
+        outbound HTTP request leaves the sovereign runtime boundary.
+
+        Args:
+            payload: Outbound JSON-serializable object (dict, list, tuple, or scalar).
+            context_label: Safe diagnostic label such as session identifier.
+
+        Raises:
+            ValueError: If any string value contains cleartext phone, Aadhaar, or bank PII.
+        """
+        cls._scan_outbound_node(payload, field_path="outbound_payload")
+        logger.debug("Pre-egress Zero-PII payload audit passed (%s)", context_label)
 
     @classmethod
     def assert_zero_pii(cls, payload: PublicAgentStandardizedIntakePayload) -> None:
@@ -110,12 +177,12 @@ class PiiPurgeGuard:
             if cls._contains_cleartext_aadhaar(payload.tokenized_citizen_id):
                 raise ValueError("Cleartext Aadhaar number detected in tokenized_citizen_id field")
 
-        # Scan unprocessed_input_content for cleartext phone or Aadhaar leak (for text payloads)
+        # Scan unprocessed_input_content for cleartext phone, Aadhaar, or bank PII leak
         if payload.payload_type.is_text:
-            if cls._contains_cleartext_phone(payload.unprocessed_input_content):
-                raise ValueError("Cleartext phone number detected in unprocessed_input_content")
-            if cls._contains_cleartext_aadhaar(payload.unprocessed_input_content):
-                raise ValueError("Cleartext Aadhaar number detected in unprocessed_input_content")
+            cls.assert_zero_pii_text(
+                payload.unprocessed_input_content,
+                field_name="unprocessed_input_content",
+            )
 
         logger.debug(
             "Zero-PII compliance verified for session=%s token=%s",
@@ -177,6 +244,39 @@ class PiiPurgeGuard:
         """
         sanitized_text = _E164_PHONE_PATTERN.sub(_REDACTION_MARKER, text)
         return _INDIAN_PHONE_PATTERN.sub(_REDACTION_MARKER, sanitized_text)
+
+    @classmethod
+    def _scan_outbound_node(cls, node: object, *, field_path: str) -> None:
+        """Recursively scans an outbound payload tree for cleartext PII strings."""
+        if isinstance(node, str):
+            cls.assert_zero_pii_text(node, field_name=field_path)
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                cls._scan_outbound_node(value, field_path=f"{field_path}.{key}")
+            return
+        if isinstance(node, (list, tuple)):
+            for index, item in enumerate(node):
+                cls._scan_outbound_node(item, field_path=f"{field_path}[{index}]")
+
+    @classmethod
+    def _contains_cleartext_bank_identifier(cls, text: str) -> bool:
+        """Checks if a string contains an IFSC code or raw 9-18 digit bank account number."""
+        if not text or not text.strip():
+            return False
+        clean = text.strip()
+        return bool(
+            _IFSC_CODE_PATTERN.search(clean)
+            or _BANK_ACCOUNT_CONTEXT_PATTERN.search(clean)
+            or _STANDALONE_BANK_ACCOUNT_PATTERN.search(clean)
+        )
+
+    @classmethod
+    def _redact_bank_identifiers(cls, text: str) -> str:
+        """Replaces IFSC codes and raw 9-18 digit bank account numbers with [REDACTED]."""
+        sanitized_text = _BANK_ACCOUNT_CONTEXT_PATTERN.sub(rf"\1{_REDACTION_MARKER}", text)
+        sanitized_text = _STANDALONE_BANK_ACCOUNT_PATTERN.sub(_REDACTION_MARKER, sanitized_text)
+        return _IFSC_CODE_PATTERN.sub(_REDACTION_MARKER, sanitized_text)
 
     @classmethod
     def _redact_aadhaar_numbers(cls, text: str) -> str:

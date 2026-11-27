@@ -45,6 +45,11 @@ class WhatsAppIngressPayload(StrictBaseModel):
     audio_duration_seconds: AudioDurationSeconds | None = Field(
         None, description="Voice note audio duration in seconds (1 to 600s; populated for AUDIO)"
     )
+    audio_payload_bytes: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional voice note payload size in bytes reported by WhatsApp media API",
+    )
     # min_length=1 allows single-digit menu selections or quick affirmative replies
     # (e.g., "1", "2", "Y", "हाँ") while empty strings are stripped and rejected.
     text_body: str | None = Field(
@@ -93,4 +98,6 @@ class WhatsAppIngressPayload(StrictBaseModel):
                 raise ValueError("audio_recording_url must be None when payload_type is TEXT")
             if self.audio_duration_seconds is not None:
                 raise ValueError("audio_duration_seconds must be None when payload_type is TEXT")
+            if self.audio_payload_bytes is not None:
+                raise ValueError("audio_payload_bytes must be None when payload_type is TEXT")
         return self

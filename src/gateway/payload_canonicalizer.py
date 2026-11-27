@@ -130,6 +130,9 @@ class PayloadCanonicalizer:
             structure_level=structure_level,
             language_locale=language_locale,
             unprocessed_input_content=unprocessed_content,
+            audio_payload_bytes=(
+                payload.audio_payload_bytes if payload.payload_type.is_audio else None
+            ),
             received_at=payload.received_at,
         )
 
@@ -157,6 +160,7 @@ class PayloadCanonicalizer:
             structure_level=StructureLevel.FREE_TEXT,
             language_locale=language_locale,
             unprocessed_input_content=str(payload.audio_recording_url),
+            audio_payload_bytes=payload.audio_payload_bytes,
             received_at=payload.received_at,
         )
 

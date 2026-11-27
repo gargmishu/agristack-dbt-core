@@ -33,9 +33,11 @@ from httpx import AsyncClient
 from src.config.service_settings import (
     get_bhashini_api_key,
     get_bhashini_endpoint,
+    get_max_audio_payload_bytes,
     is_production,
 )
 from src.errors.service_errors import (
+    AudioPayloadTooLargeError,
     ServiceRequestPayloadError,
     ServiceResponsePayloadError,
 )
@@ -60,9 +62,15 @@ __all__ = [
     "LiveBhashiniService",
     "MockBhashiniService",
     "create_bhashini_service",
+    "probe_remote_audio_size",
+    "validate_audio_payload_size",
 ]
 
 _DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = 10.0
+_DEFAULT_AUDIO_PROBE_TIMEOUT_SECONDS: Final[float] = 2.0
+_BASE64_BYTES_PER_QUANTUM: Final[int] = 3
+_BASE64_CHARS_PER_QUANTUM: Final[int] = 4
+_BASE64_DOUBLE_PADDING_BYTES: Final[int] = 2
 _ULCA_PIPELINE_PATH: Final[str] = "/services/inference/pipeline"
 _DEFAULT_ASR_SERVICE_ID: Final[str] = "bhashini/bharatgen/asr"
 _DEFAULT_NMT_SERVICE_ID: Final[str] = "bhashini/cdac-noida/nmt"
@@ -72,6 +80,116 @@ _DEFAULT_SAMPLING_RATE_HZ: Final[int] = 8000
 _DEFAULT_TTS_GENDER: Final[str] = "female"
 _DATA_URI_PREFIX: Final[str] = "data:"
 _DATA_URI_WAV_PREFIX: Final[str] = "data:audio/wav;base64,"
+
+
+def validate_audio_payload_size(
+    audio_url: str,
+    *,
+    max_bytes: int | None = None,
+    audio_size_bytes: int | None = None,
+) -> int | None:
+    """Enforces MAX_AUDIO_PAYLOAD_BYTES on reported byte counts and inline base64 data URIs.
+
+    Args:
+        audio_url: HTTP/HTTPS recording URL or inline `data:audio/...;base64,...` URI.
+        max_bytes: Optional explicit byte ceiling (defaults to MAX_AUDIO_PAYLOAD_BYTES / 5 MiB).
+        audio_size_bytes: Optional reported audio payload size in bytes from carrier metadata.
+
+    Returns:
+        Validated audio payload byte size if known, or None when remote size is unknown.
+
+    Raises:
+        AudioPayloadTooLargeError: If reported or inline decoded audio exceeds max_bytes (413).
+    """
+    effective_max_bytes = max_bytes if max_bytes is not None else get_max_audio_payload_bytes()
+    if audio_size_bytes is not None and audio_size_bytes > effective_max_bytes:
+        raise AudioPayloadTooLargeError(
+            f"Audio payload size ({audio_size_bytes} bytes) exceeds maximum permitted limit "
+            f"of {effective_max_bytes} bytes.",
+            actual_bytes=audio_size_bytes,
+            max_bytes=effective_max_bytes,
+            service_name="bhashini",
+        )
+
+    stripped_url = audio_url.strip()
+    if stripped_url.startswith(_DATA_URI_PREFIX) and "," in stripped_url:
+        decoded_bytes = _estimate_data_uri_decoded_bytes(stripped_url)
+        if decoded_bytes > effective_max_bytes:
+            raise AudioPayloadTooLargeError(
+                f"Inline audio payload size ({decoded_bytes} bytes) exceeds maximum permitted "
+                f"limit of {effective_max_bytes} bytes.",
+                actual_bytes=decoded_bytes,
+                max_bytes=effective_max_bytes,
+                service_name="bhashini",
+            )
+        return decoded_bytes
+
+    return audio_size_bytes
+
+
+async def probe_remote_audio_size(
+    audio_url: str,
+    *,
+    http_client: AsyncClient,
+    max_bytes: int | None = None,
+    timeout_seconds: float = _DEFAULT_AUDIO_PROBE_TIMEOUT_SECONDS,
+) -> int | None:
+    """Probes remote HTTP/HTTPS audio Content-Length via HEAD and enforces max_bytes.
+
+    Sends an unauthenticated HEAD request so Bhashini API credentials are never forwarded to
+    third-party carrier or telephony media hosts. Fails closed with AudioPayloadTooLargeError
+    (HTTP 413) whenever Content-Length exceeds the configured limit.
+    """
+    stripped_url = audio_url.strip()
+    if not stripped_url.startswith(("http://", "https://")):
+        return None
+
+    effective_max_bytes = max_bytes if max_bytes is not None else get_max_audio_payload_bytes()
+    try:
+        head_response = await http_client.head(
+            stripped_url,
+            follow_redirects=True,
+            timeout=timeout_seconds,
+        )
+    except Exception as error:
+        logger.debug("Skipping remote audio HEAD probe after transport error: %s", error)
+        return None
+
+    raw_content_length = head_response.headers.get("content-length")
+    if raw_content_length is None or not raw_content_length.strip():
+        return None
+
+    try:
+        content_length = int(raw_content_length.strip())
+    except ValueError:
+        return None
+
+    if content_length > effective_max_bytes:
+        raise AudioPayloadTooLargeError(
+            f"Remote audio payload size ({content_length} bytes) exceeds maximum permitted "
+            f"limit of {effective_max_bytes} bytes.",
+            actual_bytes=content_length,
+            max_bytes=effective_max_bytes,
+            service_name="bhashini",
+        )
+    return content_length
+
+
+def _estimate_data_uri_decoded_bytes(data_uri: str) -> int:
+    """Estimates exact decoded byte length of a base64 data URI without allocating raw bytes."""
+    encoded_segment = "".join(data_uri.split(",", maxsplit=1)[1].split())
+    if not encoded_segment:
+        return 0
+    if encoded_segment.endswith("=="):
+        padding = _BASE64_DOUBLE_PADDING_BYTES
+    elif encoded_segment.endswith("="):
+        padding = 1
+    else:
+        padding = 0
+    return max(
+        0,
+        (len(encoded_segment) * _BASE64_BYTES_PER_QUANTUM) // _BASE64_CHARS_PER_QUANTUM - padding,
+    )
 
 
 class BhashiniService(Protocol):
@@ -106,15 +224,19 @@ class LiveBhashiniService:
     on schema contract violations (502).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        max_audio_payload_bytes: int | None = None,
+        audio_probe_client: AsyncClient | None = None,
     ) -> None:
         """Initializes live Bhashini client with mandatory credentials and transport."""
         normalized_base_url = self._normalize_base_endpoint(endpoint_url)
+        self._max_audio_payload_bytes = max_audio_payload_bytes
+        self._audio_probe_client = audio_probe_client
         self._transport = ServiceHttpTransport(
             http_client=http_client,
             api_key=api_key,
@@ -128,12 +250,14 @@ class LiveBhashiniService:
         )
 
     @classmethod
-    def from_env(
+    def from_env(  # noqa: PLR0913
         cls,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        max_audio_payload_bytes: int | None = None,
+        audio_probe_client: AsyncClient | None = None,
     ) -> Self:
         """Factory constructor building live instance from environment settings or overrides."""
         return cls(
@@ -141,28 +265,59 @@ class LiveBhashiniService:
             api_key=api_key or get_bhashini_api_key() or "",
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            max_audio_payload_bytes=max_audio_payload_bytes,
+            audio_probe_client=audio_probe_client,
         )
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
     # -------------------------------------------------------------------------
 
-    async def transcribe_audio(self, audio_url: str, language_locale: str) -> str:
+    async def transcribe_audio(
+        self,
+        audio_url: str,
+        language_locale: str,
+        *,
+        audio_size_bytes: int | None = None,
+    ) -> str:
         """Transcribes raw voice stream into text via live Bhashini ASR pipeline endpoint.
 
         Args:
             audio_url: Valid HTTP/HTTPS audio recording URL or base64 data URI from edge.
             language_locale: BCP 47 language locale identifier (e.g., 'hi-IN', 'ta-IN').
+            audio_size_bytes: Optional reported audio size in bytes enforced prior to ASR.
 
         Returns:
             Transcribed text string in original spoken language.
 
         Raises:
+            AudioPayloadTooLargeError: If audio exceeds MAX_AUDIO_PAYLOAD_BYTES (HTTP 413).
             ServiceRequestPayloadError: If audio file is malformed or rejected (400/415/422).
             ServiceResponsePayloadError: If response from Bhashini violates schema contract.
             ServiceUnavailableError: If live Bhashini service fails, times out, or returns 5xx.
             ServiceAuthenticationError: If live Bhashini service returns 401/403.
         """
+        effective_max_bytes = (
+            self._max_audio_payload_bytes
+            if self._max_audio_payload_bytes is not None
+            else get_max_audio_payload_bytes()
+        )
+        validate_audio_payload_size(
+            audio_url,
+            max_bytes=effective_max_bytes,
+            audio_size_bytes=audio_size_bytes,
+        )
+        if (
+            self._audio_probe_client is not None
+            and audio_size_bytes is None
+            and not audio_url.strip().startswith(_DATA_URI_PREFIX)
+        ):
+            await probe_remote_audio_size(
+                audio_url,
+                http_client=self._audio_probe_client,
+                max_bytes=effective_max_bytes,
+            )
+
         url_hash = hashlib.sha256(audio_url.encode("utf-8")).hexdigest()[:16]
         source_language = self._extract_language_code(language_locale)
         logger.info("Live transcribing audio for url_hash=%s locale=%s", url_hash, language_locale)
@@ -181,9 +336,8 @@ class LiveBhashiniService:
             ],
             "inputData": {"audio": [self._build_audio_input(audio_url)]},
         }
-        # TODO(docs/live_llm_production_hardening.md#LLM-06): Enforce audio payload size caps
-        # and benchmark live ASR latency prior to forwarding transcripts into downstream
-        # external LLM extraction calls.
+        # TODO(docs/live_llm_production_hardening.md#LLM-06): Benchmark live ASR latency
+        # against telephony SIP timeout budgets.
         response_data = await self._transport.post_json(
             _ULCA_PIPELINE_PATH,
             payload=payload,

@@ -6,12 +6,14 @@ from typing import Final
 import pytest
 
 from src.config.service_settings import (
+    DEFAULT_MAX_AUDIO_PAYLOAD_BYTES,
     DEV_DEFAULT_PEPPER_SECRET,
     get_active_crop_season,
     get_agristack_api_key,
     get_agristack_dcs_api_key,
     get_agristack_dcs_endpoint,
     get_agristack_endpoint,
+    get_allow_external_llm_egress,
     get_audit_api_token,
     get_bhashini_api_key,
     get_bhashini_endpoint,
@@ -20,10 +22,12 @@ from src.config.service_settings import (
     get_enable_sandbox_ui,
     get_environment,
     get_identity_endpoint,
+    get_max_audio_payload_bytes,
     get_openspp_endpoint,
     get_payment_endpoint,
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
+    get_slm_allowed_hosts,
     get_slm_endpoint,
     get_slm_model_name,
     get_whatsapp_app_secret,
@@ -37,6 +41,7 @@ PRODUCTION_WHATSAPP_SECRET: Final[str] = "prod_whatsapp_hmac_secret_2026"  # noq
 PRODUCTION_CARRIER_TOKEN: Final[str] = "prod_carrier_bearer_token_2026"  # noqa: S105
 PRODUCTION_CASEWORKER_TOKEN: Final[str] = "prod_caseworker_bearer_token_2026"  # noqa: S105
 PRODUCTION_AUDIT_TOKEN: Final[str] = "prod_audit_bearer_token_2026"  # noqa: S105
+CUSTOM_AUDIO_LIMIT_BYTES: Final[int] = 1024 * 1024
 
 
 def test_environment_default_and_is_production(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -297,3 +302,71 @@ def test_validate_production_security_settings_fails_closed(
 
     with pytest.raises(ServiceConfigurationError, match=expected_match):
         validate_production_security_settings()
+
+
+def test_get_allow_external_llm_egress_defaults_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ALLOW_EXTERNAL_LLM_EGRESS", raising=False)
+    assert get_allow_external_llm_egress() is False
+
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "true")
+    assert get_allow_external_llm_egress() is True
+
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "false")
+    assert get_allow_external_llm_egress() is False
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("ALLOW_EXTERNAL_LLM_EGRESS", raising=False)
+    assert get_allow_external_llm_egress() is True
+
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "invalid_bool")
+    with pytest.raises(ServiceConfigurationError, match="ALLOW_EXTERNAL_LLM_EGRESS"):
+        get_allow_external_llm_egress()
+
+
+def test_get_slm_allowed_hosts_parsing_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    assert get_slm_allowed_hosts() == ()
+
+    monkeypatch.setenv(
+        "SLM_ALLOWED_HOSTS",
+        " SLM.Sovereign.Gov.In , *.nic.in, ,api.approved-llm.example ",
+    )
+    assert get_slm_allowed_hosts() == (
+        "slm.sovereign.gov.in",
+        "*.nic.in",
+        "api.approved-llm.example",
+    )
+
+    for invalid_entry in (
+        "*",
+        "*.",
+        "*.com",
+        "https://slm.sovereign.gov.in",
+        "slm.sovereign.gov.in/v1",
+        "slm.sovereign.gov.in:443",
+        "bad host.gov.in",
+        "slm.*.gov.in",
+    ):
+        monkeypatch.setenv("SLM_ALLOWED_HOSTS", invalid_entry)
+        with pytest.raises(ServiceConfigurationError, match="SLM_ALLOWED_HOSTS"):
+            get_slm_allowed_hosts()
+
+
+def test_get_max_audio_payload_bytes_default_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MAX_AUDIO_PAYLOAD_BYTES", raising=False)
+    assert get_max_audio_payload_bytes() == DEFAULT_MAX_AUDIO_PAYLOAD_BYTES
+
+    monkeypatch.setenv("MAX_AUDIO_PAYLOAD_BYTES", f"  {CUSTOM_AUDIO_LIMIT_BYTES}  ")
+    assert get_max_audio_payload_bytes() == CUSTOM_AUDIO_LIMIT_BYTES
+
+    for invalid_limit in ("0", "-100", "5mb", "not_an_int"):
+        monkeypatch.setenv("MAX_AUDIO_PAYLOAD_BYTES", invalid_limit)
+        with pytest.raises(ServiceConfigurationError, match="MAX_AUDIO_PAYLOAD_BYTES"):
+            get_max_audio_payload_bytes()

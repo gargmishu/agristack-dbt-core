@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -1316,3 +1317,66 @@ async def test_factory_starts_hardened_in_production_with_complete_env_configura
                 headers={"Authorization": f"Bearer {TEST_AUDIT_TOKEN}"},
             )
         ).status_code == HTTPStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_audio_webhooks_and_sandbox_upload_return_rfc7807_413_on_oversized_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies IVR, WhatsApp audio webhooks, and /sandbox/media return RFC 7807 413."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("MAX_AUDIO_PAYLOAD_BYTES", raising=False)
+    oversized_bytes = 6 * 1024 * 1024
+    expected_default_limit = 5 * 1024 * 1024
+
+    fastapi_app = create_public_agent_http_app(database_url="sqlite:///:memory:")
+    async with AsyncClient(
+        transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
+    ) as client:
+        ivr_response = await client.post(
+            "/v1/webhooks/ivr",
+            json={
+                "session_id": "sess-ivr-too-large-001",
+                "originating_phone_number": "+919812099901",
+                "audio_recording_url": "https://sip.telecom.in/recordings/oversized.wav",
+                "audio_duration_seconds": 120,
+                "sample_rate_hz": 16000,
+                "audio_payload_bytes": oversized_bytes,
+                "received_at": datetime.now(UTC).isoformat(),
+            },
+        )
+        assert ivr_response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        ivr_problem = ivr_response.json()
+        assert ivr_problem["status"] == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert ivr_problem["title"] == "Audio Payload Too Large"
+        assert ivr_problem["actual_bytes"] == oversized_bytes
+        assert ivr_problem["max_bytes"] == expected_default_limit
+
+        whatsapp_response = await client.post(
+            "/v1/webhooks/whatsapp",
+            json={
+                "session_id": "sess-wa-too-large-001",
+                "originating_phone_number": "+919812099902",
+                "channel_message_id": "wamid.oversized.audio.001",
+                "payload_type": "audio",
+                "audio_recording_url": "https://media.whatsapp.net/voice/oversized.ogg",
+                "audio_duration_seconds": 90,
+                "audio_payload_bytes": oversized_bytes,
+                "received_at": datetime.now(UTC).isoformat(),
+            },
+        )
+        assert whatsapp_response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert whatsapp_response.json()["status"] == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+        oversized_sandbox_b64 = base64.b64encode(b"\x00" * (2 * 1024 * 1024 + 64)).decode()
+        sandbox_upload_response = await client.post(
+            "/sandbox/media",
+            json={
+                "transcript_text": "Karnal gehu",
+                "audio_base64": oversized_sandbox_b64,
+                "media_type": "audio/wav",
+                "duration_seconds": 60,
+            },
+        )
+        assert sandbox_upload_response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert sandbox_upload_response.json()["status"] == HTTPStatus.REQUEST_ENTITY_TOO_LARGE

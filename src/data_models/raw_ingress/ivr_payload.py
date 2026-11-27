@@ -57,6 +57,11 @@ class IvrIngressPayload(StrictBaseModel):
             "or 16000 (16kHz wideband PCM)"
         ),
     )
+    audio_payload_bytes: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional voice recording size in bytes reported by the SIP telephony edge",
+    )
     received_at: UtcTimestamp = Field(
         ..., description="UTC timestamp when SIP gateway received voice stream"
     )

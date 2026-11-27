@@ -26,6 +26,8 @@ from urllib.parse import urlsplit
 from httpx import AsyncClient
 
 from src.config.service_settings import (
+    get_allow_external_llm_egress,
+    get_slm_allowed_hosts,
     get_slm_api_key,
     get_slm_endpoint,
     get_slm_model_name,
@@ -33,8 +35,13 @@ from src.config.service_settings import (
 )
 from src.data_models.common import ApplicationIntent
 from src.data_models.governance import ExtractedEntityPayload
-from src.errors.service_errors import ServiceResponsePayloadError
+from src.errors.service_errors import (
+    ServiceConfigurationError,
+    ServiceRequestPayloadError,
+    ServiceResponsePayloadError,
+)
 from src.gateway.adversarial_prompt_firewall import AdversarialPromptFirewall
+from src.gateway.pii_purge_guard import PiiPurgeGuard
 from src.services.ai.ai_mock_fixtures import (
     MISSING_ENTITY_KEYWORDS,
     MOCK_SLM_RULES,
@@ -66,6 +73,8 @@ _PM_KISAN_FIXTURE_KEYWORD: Final[str] = "pm kisan"
 _UNTRUSTED_CONTENT_TRUST_LEVEL: Final[str] = "untrusted_citizen_data"
 _BARE_REPLY_CONFIDENCE_SCORE: Final[float] = 0.91
 _MIN_FENCED_BLOCK_LINES: Final[int] = 2
+_SOVEREIGN_EXACT_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+_SOVEREIGN_HOST_SUFFIXES: Final[tuple[str, ...]] = (".gov.in", ".nic.in", ".internal", ".local")
 
 # TODO(docs/live_llm_production_hardening.md#LLM-02): Enrich the structured extraction prompt
 # envelope with active pending-slot hints and multilingual calibration cues before cutting over
@@ -139,17 +148,25 @@ class LiveSlmExtractor:
     and raises ServiceResponsePayloadError on schema contract violations (502).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
         model_name: str | None = None,
+        allow_external_egress: bool | None = None,
+        allowed_hosts: tuple[str, ...] | None = None,
     ) -> None:
         """Initializes live SLM extractor with mandatory credentials and transport."""
         cleaned_model = model_name.strip() if model_name else ""
         self._model_name: str | None = cleaned_model or None
+        self._allow_external_egress = allow_external_egress
+        self._allowed_hosts = (
+            tuple(host.strip().lower() for host in allowed_hosts if host.strip())
+            if allowed_hosts is not None
+            else None
+        )
         self._transport = ServiceHttpTransport(
             http_client=http_client,
             api_key=api_key,
@@ -162,13 +179,15 @@ class LiveSlmExtractor:
         )
 
     @classmethod
-    def from_env(
+    def from_env(  # noqa: PLR0913
         cls,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
         model_name: str | None = None,
+        allow_external_egress: bool | None = None,
+        allowed_hosts: tuple[str, ...] | None = None,
     ) -> Self:
         """Factory constructor building live instance from environment settings or overrides."""
         return cls(
@@ -177,6 +196,8 @@ class LiveSlmExtractor:
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
             model_name=model_name if model_name is not None else get_slm_model_name(),
+            allow_external_egress=allow_external_egress,
+            allowed_hosts=allowed_hosts,
         )
 
     # -------------------------------------------------------------------------
@@ -209,20 +230,23 @@ class LiveSlmExtractor:
             )
             return AdversarialPromptFirewall.build_security_zeroed_payload()
 
-        # TODO(docs/live_llm_production_hardening.md#LLM-04): Enforce pre-egress Zero-PII
-        # payload audit and provider zero-data-retention header verification before dispatching
-        # external LLM requests.
+        # Enforce in-memory Zero-PII redaction before building any outbound inference envelope
+        # (LLM-04). Pre-egress payload validation runs again right before HTTP dispatch.
+        sanitized_content = PiiPurgeGuard.redact_all(unprocessed_content, session_id=session_id)
+
+        # TODO(docs/live_llm_production_hardening.md#LLM-04): Enforce provider zero-data-retention
+        # / no-training headers or enterprise tenant attestations on external hosted LLM calls.
         if self._model_name is not None:
             validated_payload = await self._extract_via_chat_completions(
                 session_id=session_id,
-                unprocessed_content=unprocessed_content,
+                unprocessed_content=sanitized_content,
                 language_locale=language_locale,
                 model_name=self._model_name,
             )
         else:
             validated_payload = await self._extract_via_rpc_endpoint(
                 session_id=session_id,
-                unprocessed_content=unprocessed_content,
+                unprocessed_content=sanitized_content,
                 language_locale=language_locale,
             )
 
@@ -261,10 +285,10 @@ class LiveSlmExtractor:
                 unprocessed_content
             ),
         }
-        response_data = await self._transport.post_json(
-            _ENTITY_EXTRACT_PATH,
+        response_data = await self._dispatch_verified_egress_post(
+            target_path=_ENTITY_EXTRACT_PATH,
             payload=payload,
-            context_label=f"session_id={session_id}",
+            session_id=session_id,
         )
         try:
             return ExtractedEntityPayload.model_validate(response_data)
@@ -285,8 +309,7 @@ class LiveSlmExtractor:
     ) -> ExtractedEntityPayload:
         """Dispatches JSON-schema structured extraction to a chat completions endpoint."""
         # TODO(docs/live_llm_production_hardening.md#LLM-01): Wire secret-vault credentials,
-        # egress domain allowlisting, token-usage telemetry, and latency/circuit-breaker guards
-        # for live external LLM calls.
+        # token-usage telemetry, and latency/circuit-breaker guards for live external LLM calls.
         target_path = self._resolve_chat_completions_path()
         untrusted_envelope = AdversarialPromptFirewall.wrap_untrusted_citizen_content(
             unprocessed_content
@@ -311,12 +334,110 @@ class LiveSlmExtractor:
                 "json_schema": _EXTRACTION_RESPONSE_JSON_SCHEMA,
             },
         }
-        response_data = await self._transport.post_json(
+        response_data = await self._dispatch_verified_egress_post(
+            target_path=target_path,
+            payload=payload,
+            session_id=session_id,
+        )
+        return self._parse_chat_completion_response(response_data, target_path=target_path)
+
+    async def _dispatch_verified_egress_post(
+        self,
+        *,
+        target_path: str,
+        payload: dict[str, Any],
+        session_id: str,
+    ) -> dict[str, Any]:
+        """Enforces residency, host allowlist, and Zero-PII assertions before HTTP dispatch."""
+        target_url = self._transport.resolve_url(target_path)
+        self._enforce_egress_residency_and_allowlist(target_url)
+        try:
+            PiiPurgeGuard.assert_zero_pii_outbound_payload(
+                payload,
+                context_label=f"session_id={session_id}",
+            )
+        except ValueError as pii_error:
+            logger.error(
+                "Pre-egress Zero-PII audit blocked outbound SLM request for session=%s: %s",
+                session_id,
+                pii_error,
+            )
+            raise ServiceRequestPayloadError(
+                f"Pre-egress Zero-PII audit blocked outbound SLM payload: {pii_error}",
+                service_name="sovereign_slm",
+            ) from pii_error
+
+        return await self._transport.post_json(
             target_path,
             payload=payload,
             context_label=f"session_id={session_id}",
         )
-        return self._parse_chat_completion_response(response_data, target_path=target_path)
+
+    def _enforce_egress_residency_and_allowlist(self, target_url: str) -> None:
+        """Enforces ALLOW_EXTERNAL_LLM_EGRESS residency gate and SLM_ALLOWED_HOSTS allowlist."""
+        parsed_url = urlsplit(target_url)
+        target_host = (parsed_url.hostname or "").strip().lower()
+        if not target_host:
+            raise ServiceConfigurationError(
+                f"Live SLM target URL '{target_url}' is missing a valid hostname.",
+                service_name="sovereign_slm",
+            )
+
+        allow_external_egress = (
+            self._allow_external_egress
+            if self._allow_external_egress is not None
+            else get_allow_external_llm_egress()
+        )
+        allowed_hosts = (
+            self._allowed_hosts if self._allowed_hosts is not None else get_slm_allowed_hosts()
+        )
+        is_sovereign = self._is_sovereign_host(target_host)
+
+        if not is_sovereign:
+            if not allow_external_egress:
+                raise ServiceConfigurationError(
+                    f"Outbound external LLM egress to host '{target_host}' is blocked by "
+                    "sovereign data-residency policy (ALLOW_EXTERNAL_LLM_EGRESS=false).",
+                    service_name="sovereign_slm",
+                )
+            if is_production() and parsed_url.scheme.lower() != "https":
+                raise ServiceConfigurationError(
+                    f"Outbound external LLM egress to host '{target_host}' requires HTTPS "
+                    "when ENVIRONMENT=production.",
+                    service_name="sovereign_slm",
+                )
+            if is_production() and not allowed_hosts:
+                raise ServiceConfigurationError(
+                    "Outbound external LLM egress in production requires 'SLM_ALLOWED_HOSTS' "
+                    "to explicitly allowlist the target host.",
+                    service_name="sovereign_slm",
+                )
+
+        if allowed_hosts and not self._host_matches_allowlist(target_host, allowed_hosts):
+            raise ServiceConfigurationError(
+                f"Outbound SLM/LLM target host '{target_host}' is not permitted by "
+                "SLM_ALLOWED_HOSTS allowlist.",
+                service_name="sovereign_slm",
+            )
+
+    @staticmethod
+    def _is_sovereign_host(hostname: str) -> bool:
+        """Returns True if hostname belongs to sovereign government or local cluster domains."""
+        if hostname in _SOVEREIGN_EXACT_HOSTS:
+            return True
+        return any(hostname.endswith(suffix) for suffix in _SOVEREIGN_HOST_SUFFIXES)
+
+    @staticmethod
+    def _host_matches_allowlist(hostname: str, allowed_hosts: tuple[str, ...]) -> bool:
+        """Checks exact hostname or bounded subdomain wildcard (*.domain.tld) allowlist match."""
+        for rule in allowed_hosts:
+            if rule.startswith("*."):
+                suffix = rule[1:]
+                if hostname.endswith(suffix) and len(hostname) > len(suffix):
+                    return True
+            elif hostname == rule:
+                return True
+        return False
 
     def _resolve_chat_completions_path(self) -> str:
         """Selects the relative chat completions path matching the configured base URL."""
@@ -508,9 +629,8 @@ def create_slm_extractor(
         )
 
     if require_live is None:
-        # TODO(docs/live_llm_production_hardening.md#LLM-05): Gate external hosted LLM endpoint
-        # activation behind an explicit sovereign data-residency compliance policy flag in
-        # non-sandbox deployments.
+        # TODO(docs/live_llm_production_hardening.md#LLM-05): Add a live-LLM preflight
+        # connectivity and residency banner to the interactive multichannel sandbox launcher.
         configured_model = get_slm_model_name()
         configured_endpoint = get_slm_endpoint()
         configured_key = get_slm_api_key()

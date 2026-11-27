@@ -1,9 +1,12 @@
+import base64
 from http import HTTPStatus
+from typing import Final
 
 import httpx
 import pytest
 
 from src.errors.service_errors import (
+    AudioPayloadTooLargeError,
     ServiceAuthenticationError,
     ServiceConfigurationError,
     ServiceRequestPayloadError,
@@ -15,6 +18,9 @@ from src.services.ai import (
     MockBhashiniService,
     create_bhashini_service,
 )
+
+_TEST_SMALL_AUDIO_LIMIT_BYTES: Final[int] = 1024
+_OVERSIZED_DEFAULT_AUDIO_BYTES: Final[int] = 6 * 1024 * 1024
 
 
 @pytest.mark.asyncio
@@ -366,3 +372,93 @@ async def test_live_bhashini_service_from_env(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("BHASHINI_API_KEY", "prod_key")
     env_service = LiveBhashiniService.from_env()
     assert isinstance(env_service, LiveBhashiniService)
+
+
+@pytest.mark.asyncio
+async def test_live_bhashini_service_blocks_oversized_data_uri_and_reported_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies LLM-06 enforces MAX_AUDIO_PAYLOAD_BYTES before live BHASHINI ASR dispatch."""
+    monkeypatch.setenv("MAX_AUDIO_PAYLOAD_BYTES", str(_TEST_SMALL_AUDIO_LIMIT_BYTES))
+    bhashini_calls = 0
+
+    def asr_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal bhashini_calls
+        bhashini_calls += 1
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={
+                "pipelineResponse": [
+                    {"taskType": "asr", "output": [{"source": "Valid short audio"}]}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(asr_handler))
+    service = LiveBhashiniService(
+        endpoint_url="https://dhruva-api.bhashini.gov.in",
+        api_key="live_key",
+        http_client=client,
+    )
+
+    oversized_bytes = b"\x00" * (_TEST_SMALL_AUDIO_LIMIT_BYTES + 256)
+    oversized_uri = f"data:audio/wav;base64,{base64.b64encode(oversized_bytes).decode()}"
+    with pytest.raises(AudioPayloadTooLargeError) as oversized_info:
+        await service.transcribe_audio(oversized_uri, "hi-IN")
+    assert oversized_info.value.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert oversized_info.value.max_bytes == _TEST_SMALL_AUDIO_LIMIT_BYTES
+    assert bhashini_calls == 0
+
+    with pytest.raises(AudioPayloadTooLargeError) as reported_info:
+        await service.transcribe_audio(
+            "https://carrier.in/oversized.wav",
+            "hi-IN",
+            audio_size_bytes=_TEST_SMALL_AUDIO_LIMIT_BYTES + 1,
+        )
+    assert reported_info.value.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert bhashini_calls == 0
+
+    valid_bytes = b"\x00" * 512
+    valid_uri = f"data:audio/wav;base64,{base64.b64encode(valid_bytes).decode()}"
+    transcript = await service.transcribe_audio(valid_uri, "hi-IN")
+    assert transcript == "Valid short audio"
+    assert bhashini_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_live_bhashini_service_probes_remote_head_content_length_without_auth_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies remote audio HEAD probe rejects >5 MiB recordings without leaking API key."""
+    monkeypatch.delenv("MAX_AUDIO_PAYLOAD_BYTES", raising=False)
+    bhashini_calls = 0
+    probe_headers: list[httpx.Headers] = []
+
+    def asr_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal bhashini_calls
+        bhashini_calls += 1
+        return httpx.Response(HTTPStatus.OK, json={})
+
+    def head_probe_handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "HEAD"
+        probe_headers.append(request.headers)
+        return httpx.Response(
+            HTTPStatus.OK,
+            headers={"Content-Length": str(_OVERSIZED_DEFAULT_AUDIO_BYTES)},
+        )
+
+    service = LiveBhashiniService(
+        endpoint_url="https://dhruva-api.bhashini.gov.in",
+        api_key="super_secret_bhashini_key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(asr_handler)),
+        audio_probe_client=httpx.AsyncClient(transport=httpx.MockTransport(head_probe_handler)),
+    )
+
+    with pytest.raises(AudioPayloadTooLargeError) as probe_error_info:
+        await service.transcribe_audio("https://carrier.in/six_mb_recording.wav", "hi-IN")
+
+    assert probe_error_info.value.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert probe_error_info.value.actual_bytes == _OVERSIZED_DEFAULT_AUDIO_BYTES
+    assert bhashini_calls == 0
+    assert len(probe_headers) == 1
+    assert "authorization" not in probe_headers[0]

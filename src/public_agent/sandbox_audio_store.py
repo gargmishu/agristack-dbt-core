@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Final
 
+from src.errors.service_errors import AudioPayloadTooLargeError
 from src.gateway.pii_purge_guard import PiiPurgeGuard
 
 __all__ = [
@@ -195,7 +196,13 @@ class SandboxAudioStore:
         if not decoded_bytes:
             return _MINIMAL_SILENT_WAV_BYTES, "audio/wav"
         if len(decoded_bytes) > _MAX_AUDIO_CLIP_BYTES:
-            raise ValueError(f"Audio clip exceeds maximum size of {_MAX_AUDIO_CLIP_BYTES} bytes.")
+            raise AudioPayloadTooLargeError(
+                f"Audio clip ({len(decoded_bytes)} bytes) exceeds maximum size of "
+                f"{_MAX_AUDIO_CLIP_BYTES} bytes.",
+                actual_bytes=len(decoded_bytes),
+                max_bytes=_MAX_AUDIO_CLIP_BYTES,
+                service_name="sandbox_media",
+            )
         return decoded_bytes, normalized_media_type
 
     @staticmethod

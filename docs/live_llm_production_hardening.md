@@ -8,12 +8,12 @@ Tracks open engineering, security, and operational items required before cutting
 
 | ID | Architectural Boundary | Priority | Status | Objective |
 | :--- | :--- | :--- | :--- | :--- |
-| `LLM-01` | Layer 3 SLM Entity Extraction & Environment Configuration Boundary | P0 | Open | Managed secret vaulting, endpoint allowlisting, token-budget telemetry, and latency/circuit-breaker guardrails for live external LLM chat-completions calls. |
+| `LLM-01` | Layer 3 SLM Entity Extraction & Environment Configuration Boundary | P0 | Partial | Managed secret vaulting, endpoint allowlisting, token-budget telemetry, and latency/circuit-breaker guardrails for live external LLM chat-completions calls. |
 | `LLM-02` | Layer 3 Gate 1 Intake Gateway & Layer 4 Multi-Turn Orchestration | P1 | Open | Inject active session pending-slot context and multilingual few-shot calibration into live structured JSON-schema prompts for single-word citizen replies. |
 | `LLM-03` | Layer 3 SLM Entity Extraction Pipeline | P1 | Open | Benchmark confidence-score calibration and schema parity between dedicated sovereign SLM extraction endpoints and external chat-completions JSON-schema gateways. |
-| `LLM-04` | Layer 2/3 Zero-Trust Perimeter & Outbound LLM Envelope | P0 | Open | Enforce outbound Zero-PII payload verification and provider zero-data-retention guarantees prior to transmitting citizen transcripts to external LLM endpoints. |
-| `LLM-05` | Layer 3 Service Resolution & Interactive Sandbox Runtime | P1 | Open | Gate external hosted LLM activation behind an explicit sovereign data-residency compliance flag and sandbox preflight check. |
-| `LLM-06` | Layer 3 Speech-to-Text (ASR), Translation (NMT) & Speech Synthesis (TTS) Adapter | P1 | Open | Validate live audio streaming timeouts, payload size caps, and pre-LLM transcript PII redaction buffers against live speech inference gateways. |
+| `LLM-04` | Layer 2/3 Zero-Trust Perimeter & Outbound LLM Envelope | P0 | Partial | Enforce outbound Zero-PII payload verification and provider zero-data-retention guarantees prior to transmitting citizen transcripts to external LLM endpoints. |
+| `LLM-05` | Layer 3 Service Resolution & Interactive Sandbox Runtime | P1 | Partial | Gate external hosted LLM activation behind an explicit sovereign data-residency compliance flag and sandbox preflight check. |
+| `LLM-06` | Layer 3 Speech-to-Text (ASR), Translation (NMT) & Speech Synthesis (TTS) Adapter | P1 | Partial | Validate live audio streaming timeouts, payload size caps, and pre-LLM transcript PII redaction buffers against live speech inference gateways. |
 
 ---
 
@@ -24,7 +24,7 @@ Tracks open engineering, security, and operational items required before cutting
 * **Why Required:** Live structured JSON-schema chat-completions calls cross an external network boundary with variable tail latency, rate-limit quotas, and credential rotation requirements.
 * **Checklist:**
   - [ ] Load external LLM API credentials from a managed hardware/cloud secret vault rather than static environment files in staging and production deployments.
-  - [ ] Enforce outbound egress domain allowlisting for configured chat-completions endpoints.
+  - [x] Enforce outbound egress domain allowlisting for configured chat-completions endpoints.
   - [ ] Instrument per-request token usage, p50/p95/p99 inference latency, and HTTP 429/5xx circuit-breaker metrics.
   - [ ] Tune per-call timeout budgets and bounded retry backoff so carrier webhook SLAs (WhatsApp, IVR, SMS) are never breached during upstream LLM brownouts.
 
@@ -46,20 +46,20 @@ Tracks open engineering, security, and operational items required before cutting
 * **Architectural Boundary:** Layer 2 Zero-Trust Perimeter & Layer 3 Outbound LLM Envelope.
 * **Why Required:** Zero-Trust DPI invariants prohibit raw citizen phone numbers, Aadhaar identifiers, or bank account numbers from ever leaving sovereign memory boundaries or being retained for third-party model training.
 * **Checklist:**
-  - [ ] Run a pre-egress PII sentinel assertion on every outbound chat-completions prompt envelope to guarantee complete redaction before external transmission.
+  - [x] Run a pre-egress PII sentinel assertion on every outbound chat-completions prompt envelope to guarantee complete redaction before external transmission.
   - [ ] Enforce provider zero-data-retention / no-training headers or enterprise tenant attestations on all external hosted LLM connections.
 
 ### `LLM-05` — Sovereign Data-Residency Gate & Sandbox Opt-In Preflight
 * **Architectural Boundary:** Layer 3 Service Resolution Boundary & Interactive Sandbox Launcher.
 * **Why Required:** State Data Centre deployments require explicit sovereign data-residency approval before routing citizen text outside in-country sovereign GPU clusters, while local developers need an explicit opt-in preflight when testing live external LLM keys in the sandbox.
 * **Checklist:**
-  - [ ] Add an explicit sovereign residency policy setting governing whether external hosted LLM endpoints are permitted in a given deployment tier.
+  - [x] Add an explicit sovereign residency policy setting governing whether external hosted LLM endpoints are permitted in a given deployment tier.
   - [ ] Add a live-LLM preflight connectivity and residency banner to the interactive multichannel sandbox launcher when non-placeholder LLM credentials are detected.
 
 ### `LLM-06` — Live Speech-to-Text (ASR), Translation (NMT) & Speech Synthesis (TTS) Guardrails
 * **Architectural Boundary:** Layer 3 Speech & Translation Adapter & Layer 4 Voice Notification Synthesis.
 * **Why Required:** Live IVR and WhatsApp voice notes invoke external speech-to-text and text-to-speech model pipelines prior to and following LLM entity extraction.
 * **Checklist:**
-  - [ ] Enforce maximum audio byte-size and duration bounds before dispatching live speech-to-text inference payloads.
-  - [ ] Verify in-memory Zero-PII redaction on live speech transcripts before forwarding text into external LLM chat-completions endpoints.
+  - [x] Enforce maximum audio byte-size and duration bounds before dispatching live speech-to-text inference payloads.
+  - [x] Verify in-memory Zero-PII redaction on live speech transcripts before forwarding text into external LLM chat-completions endpoints.
   - [ ] Benchmark end-to-end voice turn latency (ASR + LLM extraction + Gate 3 DPI checks + TTS synthesis) against telephony SIP timeout limits.

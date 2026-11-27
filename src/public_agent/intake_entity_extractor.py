@@ -13,6 +13,9 @@ See: decisions/step3.3_layer4_orchestrator_brain.md
 import logging
 from typing import Final
 
+from httpx import AsyncClient
+
+from src.config.service_settings import get_max_audio_payload_bytes
 from src.data_models.common import (
     ApplicationIntent,
     DomainEntities,
@@ -20,6 +23,7 @@ from src.data_models.common import (
 )
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
+from src.errors.service_errors import AudioPayloadTooLargeError
 from src.gateway.adversarial_prompt_firewall import AdversarialPromptFirewall
 from src.gateway.pii_purge_guard import PiiPurgeGuard
 from src.services.ai import (
@@ -27,6 +31,8 @@ from src.services.ai import (
     SlmExtractor,
     create_bhashini_service,
     create_slm_extractor,
+    probe_remote_audio_size,
+    validate_audio_payload_size,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,15 +74,23 @@ class IntakeEntityExtractor:
         self,
         bhashini_service: BhashiniService | None = None,
         slm_extractor: SlmExtractor | None = None,
+        max_audio_payload_bytes: int | None = None,
+        audio_probe_client: AsyncClient | None = None,
     ) -> None:
         """Initializes the entity extractor with AI service dependencies.
 
         Args:
             bhashini_service: Optional Bhashini ASR/NMT client (defaults to standard client).
             slm_extractor: Optional sovereign SLM extraction client (defaults to SlmExtractor).
+            max_audio_payload_bytes: Optional voice payload size ceiling override (defaults to
+                MAX_AUDIO_PAYLOAD_BYTES / 5 MiB).
+            audio_probe_client: Optional AsyncClient used to HEAD-probe remote audio URLs for
+                Content-Length prior to live ASR transcription.
         """
         self._bhashini = bhashini_service or create_bhashini_service()
         self._slm_extractor = slm_extractor or create_slm_extractor()
+        self._max_audio_payload_bytes = max_audio_payload_bytes
+        self._audio_probe_client = audio_probe_client
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoint
@@ -111,13 +125,11 @@ class IntakeEntityExtractor:
             )
             return AdversarialPromptFirewall.build_security_zeroed_payload()
 
-        # 3. Audio Modality: Transcribe via Bhashini ASR and enforce Zero-PII redaction in RAM
+        # 3. Audio Modality: Enforce size cap, transcribe via Bhashini ASR, redact PII in RAM
         text_to_extract = intake.unprocessed_input_content
         if intake.payload_type.is_audio:
+            await self._enforce_audio_payload_size_cap(intake)
             try:
-                # TODO(docs/live_llm_production_hardening.md#LLM-06): Enforce audio byte-size
-                # bounds and streaming timeouts before invoking live speech-to-text inference
-                # gateways.
                 raw_transcript = await self._bhashini.transcribe_audio(
                     audio_url=intake.unprocessed_input_content,
                     language_locale=intake.language_locale,
@@ -125,6 +137,8 @@ class IntakeEntityExtractor:
                 text_to_extract = PiiPurgeGuard.redact_all(
                     raw_transcript, session_id=intake.session_id
                 )
+            except AudioPayloadTooLargeError:
+                raise
             except Exception as error:
                 logger.warning(
                     "Audio transcription failed for session=%s: %s; using fallback",
@@ -141,6 +155,28 @@ class IntakeEntityExtractor:
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    async def _enforce_audio_payload_size_cap(
+        self,
+        intake: PublicAgentStandardizedIntakePayload,
+    ) -> None:
+        """Enforces MAX_AUDIO_PAYLOAD_BYTES prior to live speech-to-text inference (HTTP 413)."""
+        effective_max_bytes = (
+            self._max_audio_payload_bytes
+            if self._max_audio_payload_bytes is not None
+            else get_max_audio_payload_bytes()
+        )
+        validate_audio_payload_size(
+            intake.unprocessed_input_content,
+            max_bytes=effective_max_bytes,
+            audio_size_bytes=intake.audio_payload_bytes,
+        )
+        if self._audio_probe_client is not None and intake.audio_payload_bytes is None:
+            await probe_remote_audio_size(
+                intake.unprocessed_input_content,
+                http_client=self._audio_probe_client,
+                max_bytes=effective_max_bytes,
+            )
 
     async def _extract_from_sanitized_text(
         self,

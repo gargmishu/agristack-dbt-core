@@ -86,10 +86,17 @@ class PublicAgentStandardizedIntakePayload(StrictBaseModel):
         default=None,
         description="Adversarial threat category detected at Layer 2 perimeter pre-inspection",
     )
+    audio_payload_bytes: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional audio recording byte size enforced prior to live ASR transcription",
+    )
 
     @model_validator(mode="after")
     def validate_threat_category_modality(self) -> "PublicAgentStandardizedIntakePayload":
-        """Ensures Layer 2 threat flags are only attached to inspectable text payloads."""
+        """Ensures Layer 2 threat flags and audio byte metadata match payload modality."""
+        if self.audio_payload_bytes is not None and not self.payload_type.is_audio:
+            raise ValueError("audio_payload_bytes can only be set on AUDIO payloads")
         if self.detected_threat_category is not None:
             if self.payload_type.is_audio:
                 raise ValueError(

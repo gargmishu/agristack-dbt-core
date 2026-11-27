@@ -450,3 +450,235 @@ async def test_live_slm_extractor_from_env(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("SLM_API_KEY", "prod_key")
     env_extractor = LiveSlmExtractor.from_env()
     assert isinstance(env_extractor, LiveSlmExtractor)
+
+
+@pytest.mark.asyncio
+async def test_live_slm_extractor_pre_egress_redacts_pii_before_http_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies LLM-04 redacts Aadhaar, phone, IFSC, and bank account before network egress."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    captured_bodies: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raw_body = request.content.decode("utf-8")
+        captured_bodies.append(raw_body)
+        if str(request.url).endswith("/chat/completions"):
+            structured = json.dumps(
+                {
+                    "application_intent": "apply_subsidy",
+                    "ai_confidence_score": _LIVE_CONFIDENCE_SCORE,
+                    "domain_entities": {"district": "Karnal", "crop_name": "Wheat"},
+                    "is_adversarial_attempt": False,
+                    "is_structured_menu_bypass": False,
+                }
+            )
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={"choices": [{"message": {"content": structured}}]},
+            )
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={
+                "application_intent": "apply_subsidy",
+                "ai_confidence_score": _LIVE_CONFIDENCE_SCORE,
+                "domain_entities": {"district": "Karnal", "crop_name": "Wheat"},
+                "is_adversarial_attempt": False,
+                "is_structured_menu_bypass": False,
+            },
+        )
+
+    raw_citizen_text = (
+        "Mera phone +919876543210, Aadhaar 4123 5678 9012, bank account 00123456789 "
+        "IFSC SBIN0001234; Karnal mein Wheat crop kharab hui"
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    rpc_extractor = LiveSlmExtractor(
+        endpoint_url="https://slm.sovereign.gov.in",
+        api_key="slm_token",
+        http_client=client,
+    )
+    chat_extractor = LiveSlmExtractor(
+        endpoint_url="https://slm.sovereign.gov.in/v1",
+        api_key="slm_token",
+        http_client=client,
+        model_name="sovereign-indic-slm-7b",
+    )
+
+    await rpc_extractor.extract_entities("sess_pii_rpc_1", raw_citizen_text, "hi-IN")
+    await chat_extractor.extract_entities("sess_pii_chat_1", raw_citizen_text, "hi-IN")
+
+    expected_dispatches = 2
+    assert len(captured_bodies) == expected_dispatches
+    for outbound_body in captured_bodies:
+        assert "+919876543210" not in outbound_body
+        assert "4123 5678 9012" not in outbound_body
+        assert "00123456789" not in outbound_body
+        assert "SBIN0001234" not in outbound_body
+        assert "[REDACTED]" in outbound_body
+        assert "Karnal" in outbound_body
+
+
+@pytest.mark.asyncio
+async def test_live_slm_extractor_pre_egress_assertion_blocks_unredacted_metadata_pii() -> None:
+    """Verifies pre-egress Zero-PII audit blocks outbound HTTP if any field leaks PII."""
+    dispatched_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal dispatched_requests
+        dispatched_requests += 1
+        return httpx.Response(HTTPStatus.OK, json={})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    extractor = LiveSlmExtractor(
+        endpoint_url="https://slm.sovereign.gov.in/v1",
+        api_key="slm_token",
+        http_client=client,
+        model_name="sovereign-indic-slm-7b",
+    )
+
+    with pytest.raises(ServiceRequestPayloadError, match="Pre-egress Zero-PII audit blocked"):
+        await extractor.extract_entities(
+            "sess-+919876543210",
+            "Karnal mein Wheat crop damaged",
+            "hi-IN",
+        )
+    assert dispatched_requests == 0
+
+
+def _build_ok_chat_completion_response() -> httpx.Response:
+    """Returns a valid structured JSON-schema chat completions HTTP 200 response."""
+    structured = json.dumps(
+        {
+            "application_intent": "apply_subsidy",
+            "ai_confidence_score": _LIVE_CONFIDENCE_SCORE,
+            "domain_entities": {"district": "Karnal", "crop_name": "Wheat"},
+            "is_adversarial_attempt": False,
+            "is_structured_menu_bypass": False,
+        }
+    )
+    return httpx.Response(
+        HTTPStatus.OK,
+        json={"choices": [{"message": {"content": structured}}]},
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_slm_extractor_blocks_unauthorized_external_egress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies LLM-01 & LLM-05 block unapproved external hosts before any HTTP dispatch."""
+    dispatched_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal dispatched_requests
+        dispatched_requests += 1
+        return _build_ok_chat_completion_response()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    external_extractor = LiveSlmExtractor(
+        endpoint_url="https://api.external-llm.example/v1",
+        api_key="live_token",
+        http_client=client,
+        model_name="external-structured-slm",
+    )
+
+    # 1. Production defaults ALLOW_EXTERNAL_LLM_EGRESS=false -> external host blocked
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ALLOW_EXTERNAL_LLM_EGRESS", raising=False)
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    with pytest.raises(ServiceConfigurationError, match="ALLOW_EXTERNAL_LLM_EGRESS=false"):
+        await external_extractor.extract_entities("sess_res_1", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == 0
+
+    # 2. Production with ALLOW_EXTERNAL_LLM_EGRESS=true but empty SLM_ALLOWED_HOSTS -> blocked
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "true")
+    with pytest.raises(ServiceConfigurationError, match="SLM_ALLOWED_HOSTS"):
+        await external_extractor.extract_entities("sess_res_2", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == 0
+
+    # 3. Production with ALLOW_EXTERNAL_LLM_EGRESS=true and non-matching allowlist -> blocked
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "other-approved.example")
+    with pytest.raises(ServiceConfigurationError, match="not permitted by SLM_ALLOWED_HOSTS"):
+        await external_extractor.extract_entities("sess_res_3", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == 0
+
+    # 4. Production non-HTTPS external host -> blocked even when allowlisted
+    http_external_extractor = LiveSlmExtractor(
+        endpoint_url="http://api.external-llm.example/v1",
+        api_key="live_token",
+        http_client=client,
+        model_name="external-structured-slm",
+    )
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "api.external-llm.example")
+    with pytest.raises(ServiceConfigurationError, match="requires HTTPS"):
+        await http_external_extractor.extract_entities("sess_res_4", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == 0
+
+    # 5. Development with ALLOW_EXTERNAL_LLM_EGRESS=false -> external host blocked
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "false")
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    with pytest.raises(ServiceConfigurationError, match="ALLOW_EXTERNAL_LLM_EGRESS=false"):
+        await external_extractor.extract_entities("sess_res_5", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_live_slm_extractor_allows_allowlisted_external_and_sovereign_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies exact/wildcard SLM_ALLOWED_HOSTS matches and sovereign .gov.in defaults."""
+    dispatched_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal dispatched_requests
+        dispatched_requests += 1
+        return _build_ok_chat_completion_response()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    external_extractor = LiveSlmExtractor(
+        endpoint_url="https://api.external-llm.example/v1",
+        api_key="live_token",
+        http_client=client,
+        model_name="external-structured-slm",
+    )
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "true")
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "api.external-llm.example")
+    result_exact = await external_extractor.extract_entities(
+        "sess_allow_1", "Karnal wheat", "hi-IN"
+    )
+    assert result_exact is not None
+    assert dispatched_requests == 1
+
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "*.external-llm.example")
+    result_wildcard = await external_extractor.extract_entities(
+        "sess_allow_2", "Karnal wheat", "hi-IN"
+    )
+    assert result_wildcard is not None
+    expected_two_dispatches = 2
+    assert dispatched_requests == expected_two_dispatches
+
+    # Sovereign .gov.in host allowed in production by default, yet still bound by allowlist
+    monkeypatch.delenv("ALLOW_EXTERNAL_LLM_EGRESS", raising=False)
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    sovereign_extractor = LiveSlmExtractor(
+        endpoint_url="https://slm.sovereign.gov.in/v1",
+        api_key="prod_token",
+        http_client=client,
+        model_name="sovereign-indic-slm-7b",
+    )
+    sovereign_result = await sovereign_extractor.extract_entities(
+        "sess_allow_3", "Karnal wheat", "hi-IN"
+    )
+    assert sovereign_result is not None
+    expected_three_dispatches = 3
+    assert dispatched_requests == expected_three_dispatches
+
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "slm.karnal.gov.in")
+    with pytest.raises(ServiceConfigurationError, match="not permitted by SLM_ALLOWED_HOSTS"):
+        await sovereign_extractor.extract_entities("sess_allow_4", "Karnal wheat", "hi-IN")
+    assert dispatched_requests == expected_three_dispatches

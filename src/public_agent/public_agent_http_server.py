@@ -58,7 +58,7 @@ from src.data_models.raw_ingress import (
     UssdIngressPayload,
     WhatsAppIngressPayload,
 )
-from src.errors import validation_exception_handler
+from src.errors import AudioPayloadTooLargeError, validation_exception_handler
 from src.gateway import CarrierAuthValidator
 from src.orchestrator import CaseManagementService, ClaimOrchestrator
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
@@ -334,6 +334,11 @@ class PublicAgentHttpServer:
                 audio_base64=audio_base64,
                 media_type=media_type,
                 duration_seconds=duration_seconds,
+            )
+        except AudioPayloadTooLargeError as oversized_audio_error:
+            return JSONResponse(
+                status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                content=oversized_audio_error.to_problem_details(),
             )
         except ValueError as upload_error:
             return self._build_problem_response(
@@ -850,6 +855,11 @@ class PublicAgentHttpServer:
                 error_type="https://api.agristack.gov.in/errors/rate-limit-exceeded",
                 title="Rate Limit Exceeded",
                 detail=str(rate_limit_error),
+            )
+        except AudioPayloadTooLargeError as oversized_audio_error:
+            return JSONResponse(
+                status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                content=oversized_audio_error.to_problem_details(),
             )
         except ValueError as security_error:
             return self._build_problem_response(

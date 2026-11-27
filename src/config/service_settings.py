@@ -18,6 +18,7 @@ from src.errors.service_errors import ServiceConfigurationError
 # Denylisted development-only pepper secret used by local sandbox scripts and Docker dev
 # defaults; strictly rejected when ENVIRONMENT=production (never used as a runtime fallback).
 DEV_DEFAULT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
+DEFAULT_MAX_AUDIO_PAYLOAD_BYTES: Final[int] = 5 * 1024 * 1024
 
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
@@ -30,12 +31,14 @@ _TRUTHY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"1", "true", "yes", "
 _FALSY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"})
 
 __all__ = [
+    "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
     "DEV_DEFAULT_PEPPER_SECRET",
     "get_active_crop_season",
     "get_agristack_api_key",
     "get_agristack_dcs_api_key",
     "get_agristack_dcs_endpoint",
     "get_agristack_endpoint",
+    "get_allow_external_llm_egress",
     "get_audit_api_token",
     "get_bhashini_api_key",
     "get_bhashini_endpoint",
@@ -46,12 +49,14 @@ __all__ = [
     "get_environment",
     "get_identity_api_key",
     "get_identity_endpoint",
+    "get_max_audio_payload_bytes",
     "get_openspp_api_key",
     "get_openspp_endpoint",
     "get_payment_api_key",
     "get_payment_endpoint",
     "get_scheme_policy_api_key",
     "get_scheme_policy_endpoint",
+    "get_slm_allowed_hosts",
     "get_slm_api_key",
     "get_slm_endpoint",
     "get_slm_model_name",
@@ -103,8 +108,6 @@ def get_slm_endpoint() -> str | None:
     Raises:
         ServiceConfigurationError: In production if 'SLM_API_ENDPOINT' is missing or empty.
     """
-    # TODO(docs/live_llm_production_hardening.md#LLM-01): Enforce egress domain allowlisting
-    # for live external LLM endpoints.
     return _get_service_setting("SLM_API_ENDPOINT", "Sovereign SLM Endpoint")
 
 
@@ -255,6 +258,88 @@ def get_slm_model_name() -> str | None:
     # in production deployments.
     raw_model = os.getenv("SLM_MODEL_NAME")
     return raw_model.strip() if raw_model and raw_model.strip() else None
+
+
+def get_allow_external_llm_egress() -> bool:
+    """Returns whether outbound live calls to non-sovereign external LLM hosts are permitted.
+
+    Reads the optional 'ALLOW_EXTERNAL_LLM_EGRESS' boolean environment variable. Defaults to
+    False in ENVIRONMENT=production to enforce sovereign data residency by default, and True
+    in non-production environments when unset.
+
+    Raises:
+        ServiceConfigurationError: If 'ALLOW_EXTERNAL_LLM_EGRESS' is not a valid boolean string.
+    """
+    raw_flag = os.getenv("ALLOW_EXTERNAL_LLM_EGRESS")
+    if raw_flag is None or not raw_flag.strip():
+        return not is_production()
+
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        return True
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+
+    raise ServiceConfigurationError(
+        "Environment variable 'ALLOW_EXTERNAL_LLM_EGRESS' has invalid boolean value "
+        f"'{raw_flag.strip()}'.",
+        service_name="sovereign_slm",
+    )
+
+
+def get_slm_allowed_hosts() -> tuple[str, ...]:
+    """Returns normalized comma-separated outbound host allowlist from 'SLM_ALLOWED_HOSTS'.
+
+    Each entry must be an exact hostname (e.g. 'slm.sovereign.gov.in') or a bounded
+    subdomain wildcard (e.g. '*.gov.in'). Unbounded wildcards ('*') or URLs with schemes,
+    paths, ports, or whitespace are rejected fail-closed.
+
+    Raises:
+        ServiceConfigurationError: If any entry in 'SLM_ALLOWED_HOSTS' is malformed.
+    """
+    raw_hosts = os.getenv("SLM_ALLOWED_HOSTS")
+    if raw_hosts is None or not raw_hosts.strip():
+        return ()
+
+    normalized_hosts: list[str] = []
+    for raw_entry in raw_hosts.split(","):
+        cleaned_entry = raw_entry.strip().lower()
+        if not cleaned_entry:
+            continue
+        _validate_allowed_host_entry(cleaned_entry)
+        normalized_hosts.append(cleaned_entry)
+    return tuple(normalized_hosts)
+
+
+def get_max_audio_payload_bytes() -> int:
+    """Returns maximum permitted voice audio payload size in bytes before live ASR inference.
+
+    Reads the optional 'MAX_AUDIO_PAYLOAD_BYTES' integer environment variable and defaults to
+    5 MiB (5,242,880 bytes).
+
+    Raises:
+        ServiceConfigurationError: If 'MAX_AUDIO_PAYLOAD_BYTES' is not a positive integer.
+    """
+    raw_limit = os.getenv("MAX_AUDIO_PAYLOAD_BYTES")
+    if raw_limit is None or not raw_limit.strip():
+        return DEFAULT_MAX_AUDIO_PAYLOAD_BYTES
+
+    try:
+        parsed_limit = int(raw_limit.strip())
+    except ValueError as error:
+        raise ServiceConfigurationError(
+            "Environment variable 'MAX_AUDIO_PAYLOAD_BYTES' must be a positive integer, "
+            f"got '{raw_limit.strip()}'.",
+            service_name="bhashini",
+        ) from error
+
+    if parsed_limit <= 0:
+        raise ServiceConfigurationError(
+            "Environment variable 'MAX_AUDIO_PAYLOAD_BYTES' must be a positive integer, "
+            f"got {parsed_limit}.",
+            service_name="bhashini",
+        )
+    return parsed_limit
 
 
 def get_active_crop_season(reference_timestamp: datetime | None = None) -> str:
@@ -423,10 +508,44 @@ def validate_production_security_settings(
             service_name="sandbox_ui",
         )
 
+    # Validate syntax of sovereign AI egress residency, host allowlist, and audio cap settings.
+    get_allow_external_llm_egress()
+    get_slm_allowed_hosts()
+    get_max_audio_payload_bytes()
+
 
 # -----------------------------------------------------------------------------
 # Private Helpers
 # -----------------------------------------------------------------------------
+
+
+def _validate_allowed_host_entry(host_entry: str) -> None:
+    """Validates a single normalized hostname or bounded subdomain wildcard allowlist entry."""
+    if (
+        host_entry in ("*", "*.")
+        or "://" in host_entry
+        or "/" in host_entry
+        or ":" in host_entry
+        or any(character.isspace() for character in host_entry)
+    ):
+        raise ServiceConfigurationError(
+            f"Environment variable 'SLM_ALLOWED_HOSTS' contains invalid host entry '{host_entry}'.",
+            service_name="sovereign_slm",
+        )
+    if host_entry.startswith("*."):
+        wildcard_suffix = host_entry[2:]
+        if not wildcard_suffix or "*" in wildcard_suffix or "." not in wildcard_suffix:
+            raise ServiceConfigurationError(
+                "Environment variable 'SLM_ALLOWED_HOSTS' contains invalid wildcard entry "
+                f"'{host_entry}'.",
+                service_name="sovereign_slm",
+            )
+        return
+    if "*" in host_entry:
+        raise ServiceConfigurationError(
+            f"Environment variable 'SLM_ALLOWED_HOSTS' contains invalid wildcard '{host_entry}'.",
+            service_name="sovereign_slm",
+        )
 
 
 def _validate_required_production_secret(

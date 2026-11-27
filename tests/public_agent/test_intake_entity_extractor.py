@@ -1,7 +1,9 @@
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Final
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from src.data_models.common import (
@@ -15,10 +17,12 @@ from src.data_models.common import (
 )
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
+from src.errors.service_errors import AudioPayloadTooLargeError
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.services.ai import MockBhashiniService, MockSlmExtractor
 
 MOCK_CITIZEN_TOKEN: Final[str] = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"  # noqa: S105
+OVERSIZED_AUDIO_BYTES: Final[int] = 6 * 1024 * 1024
 
 
 @pytest.mark.asyncio
@@ -220,3 +224,64 @@ async def test_intake_entity_extractor_zeroes_post_extraction_smuggled_entities(
     assert extracted.is_adversarial_attempt is True
     assert extracted.ai_confidence_score == 0.0
     assert extracted.domain_entities == {}
+
+
+@pytest.mark.asyncio
+async def test_intake_entity_extractor_blocks_oversized_audio_before_asr_without_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies LLM-06 rejects >MAX_AUDIO_PAYLOAD_BYTES with HTTP 413 without fallback."""
+    monkeypatch.delenv("MAX_AUDIO_PAYLOAD_BYTES", raising=False)
+    mock_bhashini = MockBhashiniService()
+    mock_bhashini.transcribe_audio = AsyncMock(return_value="Karnal wheat")  # type: ignore[method-assign]
+
+    extractor = IntakeEntityExtractor(bhashini_service=mock_bhashini)
+    oversized_intake = PublicAgentStandardizedIntakePayload(
+        session_id="sess_ivr_oversized_001",
+        tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+        channel_type=ChannelType.IVR_VOICE,
+        payload_type=PayloadType.AUDIO,
+        structure_level=StructureLevel.FREE_TEXT,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="https://sip-gateway.telecom.in/audio/huge_call.wav",
+        audio_payload_bytes=OVERSIZED_AUDIO_BYTES,
+        received_at=datetime.now(UTC),
+    )
+
+    with pytest.raises(AudioPayloadTooLargeError) as error_info:
+        await extractor.extract_entities(oversized_intake)
+    assert error_info.value.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    mock_bhashini.transcribe_audio.assert_not_awaited()
+
+    # Remote HEAD Content-Length probe also fails closed before ASR
+    def head_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            HTTPStatus.OK,
+            headers={"Content-Length": str(OVERSIZED_AUDIO_BYTES)},
+        )
+
+    probing_extractor = IntakeEntityExtractor(
+        bhashini_service=mock_bhashini,
+        audio_probe_client=httpx.AsyncClient(transport=httpx.MockTransport(head_handler)),
+    )
+    remote_intake = PublicAgentStandardizedIntakePayload(
+        session_id="sess_ivr_oversized_002",
+        tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+        channel_type=ChannelType.IVR_VOICE,
+        payload_type=PayloadType.AUDIO,
+        structure_level=StructureLevel.FREE_TEXT,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="https://sip-gateway.telecom.in/audio/remote_huge.wav",
+        received_at=datetime.now(UTC),
+    )
+    with pytest.raises(AudioPayloadTooLargeError) as remote_error_info:
+        await probing_extractor.extract_entities(remote_intake)
+    assert remote_error_info.value.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    mock_bhashini.transcribe_audio.assert_not_awaited()
+
+    # AudioPayloadTooLargeError raised by ASR itself propagates (not swallowed into 0.40 fallback)
+    mock_bhashini.transcribe_audio = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AudioPayloadTooLargeError("Upstream rejected 413")
+    )
+    with pytest.raises(AudioPayloadTooLargeError, match="Upstream rejected 413"):
+        await extractor.extract_entities(remote_intake)
