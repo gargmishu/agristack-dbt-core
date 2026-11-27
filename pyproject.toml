@@ -39,6 +39,7 @@ dev = [
 
 [tool.setuptools.package-data]
 "src.public_agent" = ["static/*.html"]
+"src.services.persistence" = ["schema/*.sql"]
 
 [tool.ruff]
 target-version = "py311"

@@ -5,6 +5,16 @@ and SQLite for local/offline field demonstrations) enforcing Zero-Trust PII inva
 immutable governance audit triggers, and window-function analytical deduplication.
 """
 
-from src.services.persistence.ledger_persistence_service import LedgerPersistenceService
+from src.services.persistence.ledger_persistence_service import (
+    DatabaseDialect,
+    LedgerPersistenceService,
+    detect_database_dialect,
+    load_schema_ddl_statements,
+)
 
-__all__ = ["LedgerPersistenceService"]
+__all__ = [
+    "DatabaseDialect",
+    "LedgerPersistenceService",
+    "detect_database_dialect",
+    "load_schema_ddl_statements",
+]

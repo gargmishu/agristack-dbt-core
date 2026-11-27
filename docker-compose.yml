@@ -54,5 +54,28 @@ services:
       - no-new-privileges:true
     command: ["python", "scripts/run_pilot_simulation.py"]
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: agristack-dbt-core-postgres
+    profiles:
+      - postgres
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-agristack_dbt}"
+      POSTGRES_USER: "${POSTGRES_USER:-agristack}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-agristack_staging_change_me}"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - agristack-postgres-data:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
 volumes:
   agristack-pilot-data:
+  agristack-postgres-data:

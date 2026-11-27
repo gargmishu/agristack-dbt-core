@@ -12,8 +12,11 @@ Verifies that LedgerPersistenceService and ClaimOrchestrator automatically persi
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Final
+from decimal import Decimal
+from typing import Any, Final
 
 import pytest
 
@@ -32,7 +35,15 @@ from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
-from src.services.persistence import LedgerPersistenceService
+from src.services.persistence import (
+    DatabaseDialect,
+    LedgerPersistenceService,
+    detect_database_dialect,
+    load_schema_ddl_statements,
+)
+from src.services.persistence import (
+    ledger_persistence_service as persistence_module,
+)
 
 VALID_PILOT_CITIZEN_HMAC: Final[str] = (
     "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"  # noqa: S105
@@ -394,3 +405,332 @@ def test_fetch_prior_session_entities_blocks_tainted_security_zeroed_session() -
         assert persistence_service.fetch_prior_session_entities("sess-tainted-multiturn-002") == {}
     finally:
         persistence_service.dispose()
+
+
+_EXPECTED_POSTGRES_TABLE_COUNT: Final[int] = 4
+_EXPECTED_POSTGRES_FUNCTION_COUNT: Final[int] = 2
+_EXPECTED_POSTGRES_TRIGGER_COUNT: Final[int] = 3
+_EXPECTED_POSTGRES_VIEW_COUNT: Final[int] = 3
+_EXPECTED_SQLITE_TABLE_COUNT: Final[int] = 4
+_EXPECTED_SQLITE_TRIGGER_COUNT: Final[int] = 4
+_EXPECTED_SQLITE_VIEW_COUNT: Final[int] = 2
+_EXPECTED_DOLLAR_DELIMITERS_PER_FUNCTION: Final[int] = 2
+_EXPECTED_CONFIDENCE_FLOAT: Final[float] = 0.945
+
+
+class _RecordingQueryResult:
+    """Lightweight fake SQLAlchemy result object for dialect query compatibility tests."""
+
+    def __init__(self, rows: list[dict[str, object]] | None = None) -> None:
+        self._rows: list[dict[str, object]] = rows or []
+
+    def mappings(self) -> _RecordingQueryResult:
+        return self
+
+    def __iter__(self) -> Iterator[dict[str, object]]:
+        return iter(self._rows)
+
+    def first(self) -> dict[str, object] | None:
+        return self._rows[0] if self._rows else None
+
+    def scalar(self) -> object:
+        if not self._rows:
+            return None
+        first_row = self._rows[0]
+        return next(iter(first_row.values()))
+
+
+class _RecordingConnection:
+    """Fake SQLAlchemy connection recording executed SQL strings and bound parameters."""
+
+    def __init__(
+        self,
+        executed_statements: list[tuple[str, Mapping[str, object] | None]],
+        canned_rows_by_substring: dict[str, list[dict[str, object]]] | None = None,
+    ) -> None:
+        self._executed_statements = executed_statements
+        self._canned_rows = canned_rows_by_substring or {}
+
+    def execute(
+        self,
+        statement: Any,
+        parameters: Mapping[str, object] | None = None,
+    ) -> _RecordingQueryResult:
+        sql_string = str(statement)
+        self._executed_statements.append((sql_string, parameters))
+        for substring, rows in self._canned_rows.items():
+            if substring in sql_string:
+                return _RecordingQueryResult(rows)
+        return _RecordingQueryResult()
+
+
+class _RecordingEngine:
+    """Fake SQLAlchemy engine capturing DDL and DML executed in PostgreSQL dialect mode."""
+
+    def __init__(
+        self,
+        canned_rows_by_substring: dict[str, list[dict[str, object]]] | None = None,
+    ) -> None:
+        self.executed_statements: list[tuple[str, Mapping[str, object] | None]] = []
+        self.disposed: bool = False
+        self._canned_rows = canned_rows_by_substring or {}
+
+    @contextmanager
+    def begin(self) -> Iterator[_RecordingConnection]:
+        yield _RecordingConnection(self.executed_statements, self._canned_rows)
+
+    @contextmanager
+    def connect(self) -> Iterator[_RecordingConnection]:
+        yield _RecordingConnection(self.executed_statements, self._canned_rows)
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
+@pytest.mark.parametrize(
+    ("database_url", "expected_dialect"),
+    [
+        ("sqlite:///:memory:", DatabaseDialect.SQLITE),
+        ("sqlite:///./agristack_pilot.db", DatabaseDialect.SQLITE),
+        ("sqlite+pysqlite:////data/agristack_pilot.db", DatabaseDialect.SQLITE),
+        ("postgresql://agristack:secret@localhost:5432/agristack_dbt", DatabaseDialect.POSTGRESQL),
+        (
+            "postgresql+psycopg://agristack:secret@postgres:5432/agristack_dbt",
+            DatabaseDialect.POSTGRESQL,
+        ),
+        ("POSTGRES://agristack:secret@localhost:5432/agristack_dbt", DatabaseDialect.POSTGRESQL),
+    ],
+)
+def test_detect_database_dialect_identifies_sqlite_and_postgresql(
+    database_url: str,
+    expected_dialect: DatabaseDialect,
+) -> None:
+    """Verifies dialect detection across supported SQLite and PostgreSQL URL schemes."""
+    assert detect_database_dialect(database_url) == expected_dialect
+
+
+@pytest.mark.parametrize("invalid_url", ["", "   ", "mysql+pymysql://localhost/db", "oracle://x"])
+def test_detect_database_dialect_rejects_unsupported_urls(invalid_url: str) -> None:
+    """Verifies unsupported database URL schemes fail fast with ValueError."""
+    with pytest.raises(ValueError, match="Unsupported relational database URL dialect"):
+        detect_database_dialect(invalid_url)
+
+
+def test_load_postgresql_schema_ddl_preserves_dollar_quoted_functions_and_idempotency() -> None:
+    """Verifies PostgreSQL DDL splits cleanly without breaking $$ PL/pgSQL trigger functions."""
+    postgres_statements = load_schema_ddl_statements(DatabaseDialect.POSTGRESQL)
+    assert postgres_statements
+
+    table_statements = [s for s in postgres_statements if s.startswith("CREATE TABLE")]
+    function_statements = [
+        s for s in postgres_statements if s.startswith("CREATE OR REPLACE FUNCTION")
+    ]
+    trigger_statements = [
+        s for s in postgres_statements if s.startswith("CREATE OR REPLACE TRIGGER")
+    ]
+    view_statements = [s for s in postgres_statements if s.startswith("CREATE OR REPLACE VIEW")]
+
+    assert len(table_statements) == _EXPECTED_POSTGRES_TABLE_COUNT
+    assert len(function_statements) == _EXPECTED_POSTGRES_FUNCTION_COUNT
+    assert len(trigger_statements) == _EXPECTED_POSTGRES_TRIGGER_COUNT
+    assert len(view_statements) == _EXPECTED_POSTGRES_VIEW_COUNT
+
+    for statement in postgres_statements:
+        assert statement.endswith(";")
+        assert "AUTOINCREMENT" not in statement
+        assert "json_extract(" not in statement
+        assert "RAISE(ABORT" not in statement
+        assert "PRAGMA" not in statement
+
+    for table_statement in table_statements:
+        assert "IF NOT EXISTS" in table_statement
+
+    for function_statement in function_statements:
+        assert function_statement.count("$$") == _EXPECTED_DOLLAR_DELIMITERS_PER_FUNCTION
+        assert "LANGUAGE plpgsql;" in function_statement
+
+    history_function = next(s for s in function_statements if "log_governance_ledger_history" in s)
+    assert "IF TG_OP = 'UPDATE'" in history_function
+    assert "previous_status := NULL;" in history_function
+
+    immutability_trigger = next(
+        s for s in trigger_statements if "trg_prevent_governance_ledger_history_mutation" in s
+    )
+    assert (
+        "BEFORE UPDATE OR DELETE ON application_governance_ledger_history" in immutability_trigger
+    )
+
+    combined_views = "\n".join(view_statements)
+    assert "staging_committed_extractions" in combined_views
+    assert "staging_flattened_governance_ledger" in combined_views
+    assert "citizen_journey_funnel" in combined_views
+
+
+def test_load_sqlite_schema_ddl_preserves_begin_end_triggers() -> None:
+    """Verifies SQLite DDL splitting preserves BEGIN..END trigger bodies intact."""
+    sqlite_statements = load_schema_ddl_statements(DatabaseDialect.SQLITE)
+    table_statements = [s for s in sqlite_statements if s.startswith("CREATE TABLE")]
+    trigger_statements = [s for s in sqlite_statements if s.startswith("CREATE TRIGGER")]
+    view_statements = [s for s in sqlite_statements if s.startswith("CREATE VIEW")]
+
+    assert len(table_statements) == _EXPECTED_SQLITE_TABLE_COUNT
+    assert len(trigger_statements) == _EXPECTED_SQLITE_TRIGGER_COUNT
+    assert len(view_statements) == _EXPECTED_SQLITE_VIEW_COUNT
+    for trigger_statement in trigger_statements:
+        assert "BEGIN" in trigger_statement
+        assert trigger_statement.rstrip().endswith("END;")
+
+
+def test_postgresql_dialect_initializes_postgres_ddl_and_executes_compatible_queries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies PostgreSQL dialect runs PG DDL, casts JSONB/TIMESTAMPTZ, and normalizes rows."""
+    sample_timestamp = datetime(2026, 11, 27, 14, 30, 0, tzinfo=UTC)
+    canned_rows: dict[str, list[dict[str, object]]] = {
+        "WHERE application_status = 'APPROVED'": [
+            {
+                "claim_id": "claim-pg-001",
+                "tokenized_identity_hash": VALID_PILOT_CITIZEN_HMAC,
+                "disbursement_status": "PENDING",
+                "governance_metadata": {
+                    "disbursement_txn_id": "PFMS-2026-PG001",
+                    "active_season": "KHARIF-2026",
+                },
+            }
+        ],
+        "FROM application_governance_ledger_history": [
+            {
+                "history_id": 1,
+                "claim_id": "claim-pg-001",
+                "previous_application_status": None,
+                "new_application_status": "APPROVED",
+                "governance_action": "AUTO_APPROVE",
+                "actor_id": "SYSTEM:GATE3_ADJUDICATOR",
+                "changed_at": sample_timestamp,
+            }
+        ],
+        "WITH ranked_extractions AS": [
+            {
+                "session_id": "sess-pg-001",
+                "tokenized_phone_hash": VALID_PILOT_CITIZEN_HMAC,
+                "ingress_channel": "WHATSAPP",
+                "session_status": "COMPLETED",
+                "session_started_at": sample_timestamp,
+                "session_completed_at": sample_timestamp,
+                "total_conversational_turns": 1,
+                "final_extraction_confidence": Decimal("0.945"),
+                "extracted_district": "Karnal",
+                "extracted_crop_type": "Wheat",
+                "extracted_survey_number": "101/2",
+                "claim_id": "claim-pg-001",
+                "application_status": "APPROVED",
+                "claimant_eligibility_status": "ELIGIBLE",
+                "governance_action": "AUTO_APPROVE",
+                "disbursement_status": "PENDING",
+                "governance_metadata": {
+                    "crop_verification_source": "AGRISTACK_DCS",
+                    "crop_verification_status": "VERIFIED",
+                },
+            }
+        ],
+        "ORDER BY evaluated_at DESC, claim_id DESC": [
+            {
+                "claim_id": "claim-pg-001",
+                "session_id": "sess-pg-001",
+                "application_status": "APPROVED",
+                "claimant_eligibility_status": "ELIGIBLE",
+                "governance_action": "AUTO_APPROVE",
+                "disbursement_status": "PENDING",
+                "evaluated_at": sample_timestamp,
+                "governance_metadata": {"approval_amount": 6000.0},
+            }
+        ],
+    }
+    recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
+    engine_factory_calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_create_engine(url: str, **kwargs: object) -> _RecordingEngine:
+        engine_factory_calls.append((url, dict(kwargs)))
+        return recording_engine
+
+    monkeypatch.setattr(persistence_module, "create_engine", fake_create_engine)
+
+    postgres_url = "postgresql+psycopg://agristack:secret@postgres:5432/agristack_dbt"
+    service = LedgerPersistenceService(database_url=postgres_url)
+    try:
+        assert service.dialect == DatabaseDialect.POSTGRESQL
+        assert engine_factory_calls == [(postgres_url, {"pool_pre_ping": True})]
+
+        expected_pg_ddl = load_schema_ddl_statements(DatabaseDialect.POSTGRESQL)
+        executed_ddl = [sql for sql, _ in recording_engine.executed_statements]
+        assert tuple(executed_ddl) == expected_pg_ddl
+        assert all("PRAGMA" not in sql for sql in executed_ddl)
+
+        recording_engine.executed_statements.clear()
+
+        service.record_session_telemetry(
+            session_id="sess-pg-001",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="COMPLETED",
+        )
+        service.record_extraction_attempt(
+            payload_id="ext-pg-001",
+            session_id="sess-pg-001",
+            attempt_id=1,
+            raw_unstructured_text="Karnal Wheat 101/2",
+            extraction_confidence=0.95,
+            processing_state="COMMITTED",
+        )
+        service.record_governance_decision(
+            claim_id="claim-pg-001",
+            session_id="sess-pg-001",
+            payload_id="ext-pg-001",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status="APPROVED",
+            claimant_eligibility_status="ELIGIBLE",
+            governance_action="AUTO_APPROVE",
+            disbursement_status="PENDING",
+            governance_metadata={"approval_amount": 6000.0},
+        )
+        reconciled = service.reconcile_disbursement_callback(
+            DisbursementCallbackPayload(
+                disbursement_txn_id="PFMS-2026-PG001",
+                bank_reference_id="NPCI-UTR-PG001",
+                disbursement_status=DisbursementStatus.SUCCESS,
+                cleared_at=sample_timestamp,
+            )
+        )
+        assert reconciled is True
+
+        dml_sql_strings = [sql for sql, _ in recording_engine.executed_statements]
+        assert any("CAST(:created_at AS TIMESTAMPTZ)" in sql for sql in dml_sql_strings)
+        assert any("CAST(:evaluated_at AS TIMESTAMPTZ)" in sql for sql in dml_sql_strings)
+        assert any("CAST(:governance_metadata AS JSONB)" in sql for sql in dml_sql_strings)
+        assert all("rowid" not in sql.lower() for sql in dml_sql_strings)
+
+        history_rows = service.fetch_governance_audit_history("claim-pg-001")
+        assert history_rows[0]["changed_at"] == sample_timestamp.isoformat()
+
+        funnel_rows = service.fetch_deduplicated_citizen_journey_funnel()
+        assert funnel_rows[0]["session_started_at"] == sample_timestamp.isoformat()
+        assert funnel_rows[0]["final_extraction_confidence"] == _EXPECTED_CONFIDENCE_FLOAT
+        assert funnel_rows[0]["crop_verification_source"] == "AGRISTACK_DCS"
+
+        latest_claim = service.fetch_latest_citizen_claim(VALID_PILOT_CITIZEN_HMAC)
+        assert latest_claim is not None
+        assert latest_claim["evaluated_at"] == sample_timestamp.isoformat()
+        assert latest_claim["governance_metadata"] == {"approval_amount": 6000.0}
+
+        all_executed_sql = [sql for sql, _ in recording_engine.executed_statements]
+        assert all("rowid" not in sql.lower() for sql in all_executed_sql)
+        assert all("json_extract" not in sql.lower() for sql in all_executed_sql)
+    finally:
+        service.dispose()
+        assert recording_engine.disposed is True
+
+
+def test_cross_dialect_sql_templates_avoid_sqlite_only_rowid() -> None:
+    """Verifies shared query templates avoid SQLite-specific rowid references."""
+    assert "rowid" not in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL.lower()
+    assert "claim_id DESC" in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL

@@ -12,39 +12,207 @@ See: decisions/step4.5_database_persistence_and_analytical_deduplication.md
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.pool import StaticPool
 
 from src.config.service_settings import get_active_crop_season, get_database_url
 from src.data_models.disbursement import DisbursementCallbackPayload
 
-__all__ = ["LedgerPersistenceService"]
+__all__ = [
+    "DatabaseDialect",
+    "LedgerPersistenceService",
+    "detect_database_dialect",
+    "load_schema_ddl_statements",
+]
 
 EXPECTED_TOKEN_HEX_LENGTH: Final[int] = 64
 _TERMINAL_DISBURSEMENT_STATUSES: Final[frozenset[str]] = frozenset(
     {"SUCCESS", "FAILED", "RETURNED"}
 )
+_DOLLAR_QUOTE_TAG_PATTERN: Final[re.Pattern[str]] = re.compile(r"\$[A-Za-z_0-9]*\$")
+_SQL_IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_SQLITE_URL_PREFIXES: Final[tuple[str, ...]] = ("sqlite:", "sqlite+")
+_POSTGRESQL_URL_PREFIXES: Final[tuple[str, ...]] = (
+    "postgresql:",
+    "postgresql+",
+    "postgres:",
+    "postgres+",
+)
 
 
-def _load_sqlite_schema() -> tuple[str, ...]:
-    """Load SQLite DDL statements from the external .sql file."""
-    schema_path = Path(__file__).with_name("schema") / "sqlite_schema.sql"
-    raw_schema_text = schema_path.read_text(encoding="utf-8").strip()
-    # Split on blank lines between statements; ensure each ends with a semicolon.
-    statements = [
-        statement.strip() for statement in raw_schema_text.split(";\n\n") if statement.strip()
-    ]
-    return tuple(
-        statement if statement.endswith(";") else f"{statement};" for statement in statements
+class DatabaseDialect(StrEnum):
+    """Supported relational ledger persistence backends."""
+
+    SQLITE = "sqlite"
+    POSTGRESQL = "postgresql"
+
+
+_SCHEMA_FILENAME_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: "sqlite_schema.sql",
+    DatabaseDialect.POSTGRESQL: "postgres_schema.sql",
+}
+
+
+def detect_database_dialect(database_url: str) -> DatabaseDialect:
+    """Determines the relational database dialect from a SQLAlchemy connection URL.
+
+    Args:
+        database_url: SQLAlchemy database URL (e.g., 'sqlite:///...' or
+            'postgresql+psycopg://...').
+
+    Returns:
+        Matching DatabaseDialect enum member.
+
+    Raises:
+        ValueError: If the URL scheme is empty or not a supported SQLite/PostgreSQL dialect.
+    """
+    normalized_url = database_url.strip().lower()
+    if normalized_url.startswith(_SQLITE_URL_PREFIXES):
+        return DatabaseDialect.SQLITE
+    if normalized_url.startswith(_POSTGRESQL_URL_PREFIXES):
+        return DatabaseDialect.POSTGRESQL
+    raise ValueError(
+        f"Unsupported relational database URL dialect: '{database_url}'. "
+        "Expected a 'sqlite://' or 'postgresql://' connection URI."
     )
 
 
-_SQLITE_SCHEMA_DDL_STATEMENTS: Final[tuple[str, ...]] = _load_sqlite_schema()
+def load_schema_ddl_statements(dialect: DatabaseDialect) -> tuple[str, ...]:
+    """Loads and splits idempotent DDL statements for the requested database dialect.
+
+    Preserves PostgreSQL dollar-quoted (`$$ ... $$`) PL/pgSQL trigger functions and SQLite
+    `CREATE TRIGGER ... BEGIN ... END;` blocks without splitting internal semicolons.
+
+    Args:
+        dialect: Target relational database dialect (SQLite or PostgreSQL).
+
+    Returns:
+        Ordered tuple of executable SQL DDL statements terminating with ';'.
+    """
+    schema_filename = _SCHEMA_FILENAME_BY_DIALECT[dialect]
+    schema_path = Path(__file__).with_name("schema") / schema_filename
+    raw_schema_text = schema_path.read_text(encoding="utf-8")
+    return _split_sql_statements(raw_schema_text)
+
+
+def _consume_non_code_span(sql_text: str, start_index: int) -> int | None:
+    """Consumes a SQL comment, single-quoted string, or dollar-quoted block from start_index."""
+    if sql_text.startswith("--", start_index):
+        newline_index = sql_text.find("\n", start_index + 2)
+        return len(sql_text) if newline_index == -1 else newline_index + 1
+
+    if sql_text.startswith("/*", start_index):
+        close_index = sql_text.find("*/", start_index + 2)
+        return len(sql_text) if close_index == -1 else close_index + 2
+
+    if sql_text[start_index] == "'":
+        cursor = start_index + 1
+        while cursor < len(sql_text):
+            if sql_text[cursor] == "'":
+                if cursor + 1 < len(sql_text) and sql_text[cursor + 1] == "'":
+                    cursor += 2
+                    continue
+                return cursor + 1
+            cursor += 1
+        return len(sql_text)
+
+    if sql_text[start_index] == "$":
+        tag_match = _DOLLAR_QUOTE_TAG_PATTERN.match(sql_text, start_index)
+        if tag_match is not None:
+            dollar_tag = tag_match.group(0)
+            close_index = sql_text.find(dollar_tag, tag_match.end())
+            return len(sql_text) if close_index == -1 else close_index + len(dollar_tag)
+
+    return None
+
+
+def _strip_leading_sql_comments(raw_statement: str) -> str:
+    """Removes leading whitespace and SQL comment blocks from a candidate statement."""
+    cursor = 0
+    statement_length = len(raw_statement)
+    while cursor < statement_length:
+        while cursor < statement_length and raw_statement[cursor].isspace():
+            cursor += 1
+        if raw_statement.startswith("--", cursor):
+            newline_index = raw_statement.find("\n", cursor + 2)
+            cursor = statement_length if newline_index == -1 else newline_index + 1
+            continue
+        if raw_statement.startswith("/*", cursor):
+            close_index = raw_statement.find("*/", cursor + 2)
+            cursor = statement_length if close_index == -1 else close_index + 2
+            continue
+        break
+    return raw_statement[cursor:].strip()
+
+
+def _is_create_trigger_header(chunks: list[str]) -> bool:
+    """Returns True when buffered SQL begins with a SQLite CREATE [TEMP] TRIGGER statement."""
+    cleaned_prefix = _strip_leading_sql_comments("".join(chunks)).upper()
+    return cleaned_prefix.startswith(
+        ("CREATE TRIGGER", "CREATE TEMP TRIGGER", "CREATE TEMPORARY TRIGGER")
+    )
+
+
+def _split_sql_statements(raw_sql: str) -> tuple[str, ...]:
+    """Splits a SQL DDL file into executable statements preserving $$ and BEGIN..END blocks."""
+    statements: list[str] = []
+    current_chunks: list[str] = []
+    trigger_begin_depth = 0
+    index = 0
+    sql_length = len(raw_sql)
+
+    while index < sql_length:
+        span_end = _consume_non_code_span(raw_sql, index)
+        if span_end is not None:
+            current_chunks.append(raw_sql[index:span_end])
+            index = span_end
+            continue
+
+        character = raw_sql[index]
+        if character.isalpha() or character == "_":
+            keyword_match = _SQL_IDENTIFIER_PATTERN.match(raw_sql, index)
+            if keyword_match is not None:
+                word = keyword_match.group(0)
+                upper_word = word.upper()
+                if upper_word == "BEGIN" and _is_create_trigger_header(current_chunks):
+                    trigger_begin_depth += 1
+                elif upper_word == "END" and trigger_begin_depth > 0:
+                    trigger_begin_depth -= 1
+                current_chunks.append(word)
+                index = keyword_match.end()
+                continue
+
+        current_chunks.append(character)
+        if character == ";" and trigger_begin_depth == 0:
+            cleaned_statement = _strip_leading_sql_comments("".join(current_chunks))
+            if cleaned_statement:
+                statements.append(cleaned_statement)
+            current_chunks = []
+        index += 1
+
+    trailing_statement = _strip_leading_sql_comments("".join(current_chunks))
+    if trailing_statement:
+        statements.append(
+            trailing_statement if trailing_statement.endswith(";") else f"{trailing_statement};"
+        )
+    return tuple(statements)
+
+
+_SQLITE_SCHEMA_DDL_STATEMENTS: Final[tuple[str, ...]] = load_schema_ddl_statements(
+    DatabaseDialect.SQLITE
+)
+_POSTGRES_SCHEMA_DDL_STATEMENTS: Final[tuple[str, ...]] = load_schema_ddl_statements(
+    DatabaseDialect.POSTGRESQL
+)
 
 # Upsert query for session telemetry log
 SESSION_TELEMETRY_LOG_UPSERT: Final[str] = """
@@ -67,6 +235,28 @@ ON CONFLICT(session_id) DO UPDATE SET
     session_status = excluded.session_status,
     completed_at = COALESCE(excluded.completed_at, session_telemetry_log.completed_at)
 """
+
+POSTGRES_SESSION_TELEMETRY_LOG_UPSERT: Final[str] = """
+INSERT INTO session_telemetry_log (
+    session_id,
+    tokenized_phone_hash,
+    ingress_channel,
+    session_status,
+    created_at,
+    completed_at
+) VALUES (
+    :session_id,
+    :tokenized_phone_hash,
+    :ingress_channel,
+    :session_status,
+    CAST(:created_at AS TIMESTAMPTZ),
+    CAST(:completed_at AS TIMESTAMPTZ)
+)
+ON CONFLICT(session_id) DO UPDATE SET
+    session_status = excluded.session_status,
+    completed_at = COALESCE(excluded.completed_at, session_telemetry_log.completed_at)
+"""
+
 # SQL templates for extraction details
 SUPERSEDE_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
     UPDATE session_extraction_details
@@ -102,6 +292,40 @@ INSERT_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
         :created_at
     ) ON CONFLICT(session_id, attempt_id) DO UPDATE SET
         -- Use UNIQUE (session_id, attempt_id) conflict to upsert attempt data safely
+        payload_id = excluded.payload_id,
+        raw_unstructured_text = excluded.raw_unstructured_text,
+        extraction_confidence = excluded.extraction_confidence,
+        extracted_district = excluded.extracted_district,
+        extracted_crop_type = excluded.extracted_crop_type,
+        extracted_survey_number = excluded.extracted_survey_number,
+        processing_state = excluded.processing_state,
+        created_at = excluded.created_at
+"""
+
+POSTGRES_INSERT_SESSION_EXTRACTION_DETAILS_SQL: Final[str] = """
+    INSERT INTO session_extraction_details (
+        payload_id,
+        session_id,
+        attempt_id,
+        raw_unstructured_text,
+        extraction_confidence,
+        extracted_district,
+        extracted_crop_type,
+        extracted_survey_number,
+        processing_state,
+        created_at
+    ) VALUES (
+        :payload_id,
+        :session_id,
+        :attempt_id,
+        :raw_unstructured_text,
+        :extraction_confidence,
+        :extracted_district,
+        :extracted_crop_type,
+        :extracted_survey_number,
+        :processing_state,
+        CAST(:created_at AS TIMESTAMPTZ)
+    ) ON CONFLICT(session_id, attempt_id) DO UPDATE SET
         payload_id = excluded.payload_id,
         raw_unstructured_text = excluded.raw_unstructured_text,
         extraction_confidence = excluded.extraction_confidence,
@@ -179,7 +403,7 @@ LEFT JOIN deduplicated_extractions AS extractions
     ON session_log.session_id = extractions.session_id
 LEFT JOIN deduplicated_ledger AS ledger
     ON session_log.session_id = ledger.session_id
-ORDER BY session_log.created_at ASC;
+ORDER BY session_log.created_at ASC
 """
 
 # SQL template for governance ledger upsert
@@ -206,6 +430,40 @@ GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
         :evaluated_at,
         :disbursement_status,
         :governance_metadata
+    ) ON CONFLICT(claim_id) DO UPDATE SET
+        application_status = excluded.application_status,
+        governance_action = excluded.governance_action,
+        evaluated_at = excluded.evaluated_at,
+        disbursement_status = COALESCE(
+            excluded.disbursement_status,
+            application_governance_ledger.disbursement_status
+        ),
+        governance_metadata = excluded.governance_metadata
+"""
+
+POSTGRES_GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
+    INSERT INTO application_governance_ledger (
+        claim_id,
+        session_id,
+        payload_id,
+        tokenized_identity_hash,
+        application_status,
+        claimant_eligibility_status,
+        governance_action,
+        evaluated_at,
+        disbursement_status,
+        governance_metadata
+    ) VALUES (
+        :claim_id,
+        :session_id,
+        :payload_id,
+        :tokenized_identity_hash,
+        :application_status,
+        :claimant_eligibility_status,
+        :governance_action,
+        CAST(:evaluated_at AS TIMESTAMPTZ),
+        :disbursement_status,
+        CAST(:governance_metadata AS JSONB)
     ) ON CONFLICT(claim_id) DO UPDATE SET
         application_status = excluded.application_status,
         governance_action = excluded.governance_action,
@@ -271,7 +529,7 @@ FETCH_LATEST_CITIZEN_CLAIM_SQL: Final[str] = """\
         governance_metadata
     FROM application_governance_ledger
     WHERE tokenized_identity_hash = :tokenized_identity_hash
-    ORDER BY evaluated_at DESC, rowid DESC
+    ORDER BY evaluated_at DESC, claim_id DESC
     LIMIT 1\
 """
 
@@ -281,6 +539,34 @@ UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
         governance_metadata = :governance_metadata
     WHERE claim_id = :claim_id\
 """
+
+POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
+    UPDATE application_governance_ledger
+    SET disbursement_status = :disbursement_status,
+        governance_metadata = CAST(:governance_metadata AS JSONB)
+    WHERE claim_id = :claim_id\
+"""
+
+_DDL_STATEMENTS_BY_DIALECT: Final[dict[DatabaseDialect, tuple[str, ...]]] = {
+    DatabaseDialect.SQLITE: _SQLITE_SCHEMA_DDL_STATEMENTS,
+    DatabaseDialect.POSTGRESQL: _POSTGRES_SCHEMA_DDL_STATEMENTS,
+}
+_SESSION_TELEMETRY_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: SESSION_TELEMETRY_LOG_UPSERT,
+    DatabaseDialect.POSTGRESQL: POSTGRES_SESSION_TELEMETRY_LOG_UPSERT,
+}
+_EXTRACTION_INSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: INSERT_SESSION_EXTRACTION_DETAILS_SQL,
+    DatabaseDialect.POSTGRESQL: POSTGRES_INSERT_SESSION_EXTRACTION_DETAILS_SQL,
+}
+_GOVERNANCE_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: GOVERNANCE_LEDGER_UPSERT_SQL,
+    DatabaseDialect.POSTGRESQL: POSTGRES_GOVERNANCE_LEDGER_UPSERT_SQL,
+}
+_DISBURSEMENT_UPDATE_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: UPDATE_DISBURSEMENT_SETTLEMENT_SQL,
+    DatabaseDialect.POSTGRESQL: POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL,
+}
 
 
 class LedgerPersistenceService:
@@ -295,14 +581,15 @@ class LedgerPersistenceService:
         """
         resolved_database_url = database_url or get_database_url()
         self.database_url: Final[str] = resolved_database_url
+        self.dialect: Final[DatabaseDialect] = detect_database_dialect(resolved_database_url)
 
-        if resolved_database_url.startswith("sqlite") and ":memory:" in resolved_database_url:
+        if self.dialect == DatabaseDialect.SQLITE and ":memory:" in resolved_database_url:
             self.database_engine: Engine = create_engine(
                 resolved_database_url,
                 connect_args={"check_same_thread": False},
                 poolclass=StaticPool,
             )
-        elif resolved_database_url.startswith("sqlite"):
+        elif self.dialect == DatabaseDialect.SQLITE:
             self.database_engine = create_engine(
                 resolved_database_url,
                 connect_args={"check_same_thread": False},
@@ -346,7 +633,7 @@ class LedgerPersistenceService:
             )
 
         effective_created_at = created_at or datetime.now(UTC).isoformat()
-        upsert_query = text(SESSION_TELEMETRY_LOG_UPSERT)
+        upsert_query = text(_SESSION_TELEMETRY_UPSERT_BY_DIALECT[self.dialect])
         with self.database_engine.begin() as database_connection:
             database_connection.execute(
                 upsert_query,
@@ -394,7 +681,7 @@ class LedgerPersistenceService:
         effective_created_at = created_at or datetime.now(UTC).isoformat()
 
         supersede_sql = text(SUPERSEDE_SESSION_EXTRACTION_DETAILS_SQL)
-        insertion_sql = text(INSERT_SESSION_EXTRACTION_DETAILS_SQL)
+        insertion_sql = text(_EXTRACTION_INSERT_BY_DIALECT[self.dialect])
         with self.database_engine.begin() as database_connection:
             database_connection.execute(
                 supersede_sql,
@@ -456,7 +743,7 @@ class LedgerPersistenceService:
         effective_evaluated_at = evaluated_at or datetime.now(UTC).isoformat()
         metadata_json_string = json.dumps(governance_metadata or {})
 
-        upsert_sql = text(GOVERNANCE_LEDGER_UPSERT_SQL)
+        upsert_sql = text(_GOVERNANCE_UPSERT_BY_DIALECT[self.dialect])
         with self.database_engine.begin() as database_connection:
             database_connection.execute(
                 upsert_sql,
@@ -516,7 +803,7 @@ class LedgerPersistenceService:
         target_txn_id = str(callback_payload.disbursement_txn_id)
         target_status = callback_payload.disbursement_status.value.upper()
         select_query = text(FETCH_APPROVED_CLAIMS_SQL)
-        update_query = text(UPDATE_DISBURSEMENT_SETTLEMENT_SQL)
+        update_query = text(_DISBURSEMENT_UPDATE_BY_DIALECT[self.dialect])
 
         with self.database_engine.begin() as database_connection:
             query_result = database_connection.execute(select_query)
@@ -561,7 +848,7 @@ class LedgerPersistenceService:
             query_result = database_connection.execute(funnel_query)
             funnel_rows: list[dict[str, object]] = []
             for row_mapping in query_result.mappings():
-                row_dict = dict(row_mapping)
+                row_dict = self._normalize_row_values(row_mapping)
                 metadata_dict = self._parse_metadata_dictionary(row_dict.get("governance_metadata"))
                 row_dict["crop_verification_source"] = metadata_dict.get("crop_verification_source")
                 row_dict["crop_verification_status"] = metadata_dict.get("crop_verification_status")
@@ -583,7 +870,7 @@ class LedgerPersistenceService:
         # Use a transaction for a consistent snapshot across databases.
         with self.database_engine.begin() as database_connection:
             query_result = database_connection.execute(audit_query, {"claim_id": claim_id})
-            return [dict(row) for row in query_result.mappings()]
+            return [self._normalize_row_values(row) for row in query_result.mappings()]
 
     def fetch_prior_session_entities(self, session_id: str) -> dict[str, str]:
         """Returns accumulated non-empty district, crop_name, and survey_number from prior turns.
@@ -649,7 +936,7 @@ class LedgerPersistenceService:
             )
             if first_row is None:
                 return None
-            claim_record = dict(first_row)
+            claim_record = self._normalize_row_values(first_row)
             claim_record["governance_metadata"] = self._parse_metadata_dictionary(
                 first_row["governance_metadata"]
             )
@@ -671,22 +958,41 @@ class LedgerPersistenceService:
     # -------------------------------------------------------------------------
 
     def _initialize_relational_schema(self) -> None:
-        """Executes idempotent DDL to initialize tables and audit triggers."""
+        """Executes dialect-appropriate idempotent DDL to initialize tables, triggers, and views."""
+        ddl_statements = _DDL_STATEMENTS_BY_DIALECT[self.dialect]
         with self.database_engine.begin() as database_connection:
-            for statement in _SQLITE_SCHEMA_DDL_STATEMENTS:
+            for statement in ddl_statements:
                 database_connection.execute(text(statement))
-            if self.database_url.startswith("sqlite"):
-                column_rows = database_connection.execute(
-                    text("PRAGMA table_info(session_extraction_details)")
-                ).mappings()
-                existing_columns = {str(row["name"]) for row in column_rows}
-                if "extracted_survey_number" not in existing_columns:
-                    database_connection.execute(
-                        text(
-                            "ALTER TABLE session_extraction_details "
-                            "ADD COLUMN extracted_survey_number TEXT"
-                        )
-                    )
+            if self.dialect == DatabaseDialect.SQLITE:
+                self._ensure_sqlite_survey_number_column(database_connection)
+
+    @staticmethod
+    def _ensure_sqlite_survey_number_column(database_connection: Connection) -> None:
+        """Adds extracted_survey_number column to legacy SQLite pilot databases if absent."""
+        column_rows = database_connection.execute(
+            text("PRAGMA table_info(session_extraction_details)")
+        ).mappings()
+        existing_columns = {str(row["name"]) for row in column_rows}
+        if "extracted_survey_number" not in existing_columns:
+            database_connection.execute(
+                text(
+                    "ALTER TABLE session_extraction_details ADD COLUMN extracted_survey_number TEXT"
+                )
+            )
+
+    @staticmethod
+    def _normalize_row_values(row_mapping: Mapping[Any, object]) -> dict[str, object]:
+        """Normalizes dialect-native row values (datetime, Decimal) into JSON-safe primitives."""
+        normalized: dict[str, object] = {}
+        for column_name, column_value in row_mapping.items():
+            column_key = str(column_name)
+            if isinstance(column_value, datetime):
+                normalized[column_key] = column_value.isoformat()
+            elif isinstance(column_value, Decimal):
+                normalized[column_key] = float(column_value)
+            else:
+                normalized[column_key] = column_value
+        return normalized
 
     @staticmethod
     def _parse_metadata_dictionary(raw_metadata: object) -> dict[str, object]:
