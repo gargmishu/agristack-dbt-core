@@ -8,6 +8,7 @@ immutable governance audit triggers, and window-function analytical deduplicatio
 from src.services.persistence.ledger_persistence_service import (
     DatabaseDialect,
     LedgerPersistenceService,
+    LedgerReadinessReport,
     detect_database_dialect,
     load_schema_ddl_statements,
 )
@@ -15,6 +16,7 @@ from src.services.persistence.ledger_persistence_service import (
 __all__ = [
     "DatabaseDialect",
     "LedgerPersistenceService",
+    "LedgerReadinessReport",
     "detect_database_dialect",
     "load_schema_ddl_statements",
 ]

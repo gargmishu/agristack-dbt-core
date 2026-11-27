@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -30,6 +31,7 @@ from src.data_models.disbursement import DisbursementCallbackPayload
 __all__ = [
     "DatabaseDialect",
     "LedgerPersistenceService",
+    "LedgerReadinessReport",
     "detect_database_dialect",
     "load_schema_ddl_statements",
 ]
@@ -60,6 +62,50 @@ _SCHEMA_FILENAME_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
     DatabaseDialect.SQLITE: "sqlite_schema.sql",
     DatabaseDialect.POSTGRESQL: "postgres_schema.sql",
 }
+
+_REQUIRED_LEDGER_TABLES: Final[tuple[str, ...]] = (
+    "session_telemetry_log",
+    "session_extraction_details",
+    "application_governance_ledger",
+    "application_governance_ledger_history",
+)
+
+_REQUIRED_AUDIT_TRIGGERS_BY_DIALECT: Final[dict[DatabaseDialect, tuple[str, ...]]] = {
+    DatabaseDialect.SQLITE: (
+        "trg_audit_governance_ledger_insert",
+        "trg_audit_governance_ledger_update",
+        "trg_prevent_governance_history_update",
+        "trg_prevent_governance_history_delete",
+    ),
+    DatabaseDialect.POSTGRESQL: (
+        "trg_audit_governance_ledger_insert",
+        "trg_audit_governance_ledger_update",
+        "trg_prevent_governance_ledger_history_mutation",
+    ),
+}
+
+_READINESS_PING_SQL: Final[str] = "SELECT 1"
+_SQLITE_LIST_TABLES_SQL: Final[str] = "SELECT name FROM sqlite_master WHERE type = 'table'"
+_SQLITE_LIST_TRIGGERS_SQL: Final[str] = "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+_POSTGRES_LIST_TABLES_SQL: Final[str] = (
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"
+)
+_POSTGRES_LIST_TRIGGERS_SQL: Final[str] = (
+    "SELECT DISTINCT trigger_name FROM information_schema.triggers "
+    "WHERE trigger_schema = current_schema()"
+)
+
+
+@dataclass(frozen=True)
+class LedgerReadinessReport:
+    """Result of a lightweight DB ping plus immutable governance table/trigger audit."""
+
+    is_ready: bool
+    dialect: str
+    db_reachable: bool
+    missing_tables: tuple[str, ...] = ()
+    missing_triggers: tuple[str, ...] = ()
+    error_detail: str | None = None
 
 
 def detect_database_dialect(database_url: str) -> DatabaseDialect:
@@ -953,9 +999,92 @@ class LedgerPersistenceService:
                     return True
         return False
 
+    def check_readiness(self) -> LedgerReadinessReport:
+        """Runs SELECT 1 and verifies required governance tables and immutability triggers exist.
+
+        Returns:
+            LedgerReadinessReport indicating database reachability and audit schema integrity.
+        """
+        required_triggers = _REQUIRED_AUDIT_TRIGGERS_BY_DIALECT[self.dialect]
+        try:
+            with self.database_engine.connect() as database_connection:
+                ping_value = database_connection.execute(text(_READINESS_PING_SQL)).scalar()
+                if ping_value != 1:
+                    return LedgerReadinessReport(
+                        is_ready=False,
+                        dialect=str(self.dialect),
+                        db_reachable=False,
+                        missing_tables=_REQUIRED_LEDGER_TABLES,
+                        missing_triggers=required_triggers,
+                        error_detail="Database connectivity probe returned unexpected value.",
+                    )
+
+                existing_tables, existing_triggers = self._fetch_schema_objects(database_connection)
+        except Exception as database_error:
+            return LedgerReadinessReport(
+                is_ready=False,
+                dialect=str(self.dialect),
+                db_reachable=False,
+                missing_tables=_REQUIRED_LEDGER_TABLES,
+                missing_triggers=required_triggers,
+                error_detail=f"Database connectivity check failed: {type(database_error).__name__}",
+            )
+
+        missing_tables = tuple(
+            table_name
+            for table_name in _REQUIRED_LEDGER_TABLES
+            if table_name not in existing_tables
+        )
+        missing_triggers = tuple(
+            trigger_name
+            for trigger_name in required_triggers
+            if trigger_name not in existing_triggers
+        )
+        is_ready = not missing_tables and not missing_triggers
+        error_detail = None
+        if not is_ready:
+            error_detail = (
+                "Required immutable governance tables or triggers are missing from the ledger."
+            )
+        return LedgerReadinessReport(
+            is_ready=is_ready,
+            dialect=str(self.dialect),
+            db_reachable=True,
+            missing_tables=missing_tables,
+            missing_triggers=missing_triggers,
+            error_detail=error_detail,
+        )
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    def _fetch_schema_objects(
+        self,
+        database_connection: Connection,
+    ) -> tuple[set[str], set[str]]:
+        """Returns sets of lowercase table names and trigger names in the active database schema."""
+        tables_sql = (
+            _POSTGRES_LIST_TABLES_SQL
+            if self.dialect == DatabaseDialect.POSTGRESQL
+            else _SQLITE_LIST_TABLES_SQL
+        )
+        triggers_sql = (
+            _POSTGRES_LIST_TRIGGERS_SQL
+            if self.dialect == DatabaseDialect.POSTGRESQL
+            else _SQLITE_LIST_TRIGGERS_SQL
+        )
+        existing_tables = {
+            str(row[0]).lower()
+            for row in database_connection.execute(text(tables_sql)).fetchall()
+            if row and row[0] is not None
+        }
+        existing_triggers = {
+            str(row[0]).lower()
+            for row in database_connection.execute(text(triggers_sql)).fetchall()
+            if row and row[0] is not None
+        }
+        return existing_tables, existing_triggers
 
     def _initialize_relational_schema(self) -> None:
         """Executes dialect-appropriate idempotent DDL to initialize tables, triggers, and views."""

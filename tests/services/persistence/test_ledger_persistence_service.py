@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 import pytest
+from sqlalchemy import text
 
 from src.data_models.common import (
     ApplicationIntent,
@@ -439,6 +440,9 @@ class _RecordingQueryResult:
         first_row = self._rows[0]
         return next(iter(first_row.values()))
 
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return [tuple(row.values()) for row in self._rows]
+
 
 class _RecordingConnection:
     """Fake SQLAlchemy connection recording executed SQL strings and bound parameters."""
@@ -734,3 +738,70 @@ def test_cross_dialect_sql_templates_avoid_sqlite_only_rowid() -> None:
     """Verifies shared query templates avoid SQLite-specific rowid references."""
     assert "rowid" not in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL.lower()
     assert "claim_id DESC" in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL
+
+
+def test_check_readiness_verifies_sqlite_tables_and_immutable_triggers() -> None:
+    """Verifies SQLite check_readiness passes on intact schema and fails if a trigger drops."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        healthy_report = persistence_service.check_readiness()
+        assert healthy_report.is_ready is True
+        assert healthy_report.db_reachable is True
+        assert healthy_report.dialect == DatabaseDialect.SQLITE
+        assert healthy_report.missing_tables == ()
+        assert healthy_report.missing_triggers == ()
+
+        with persistence_service.database_engine.begin() as connection:
+            connection.execute(text("DROP TRIGGER trg_prevent_governance_history_delete"))
+
+        degraded_report = persistence_service.check_readiness()
+        assert degraded_report.is_ready is False
+        assert degraded_report.db_reachable is True
+        assert "trg_prevent_governance_history_delete" in degraded_report.missing_triggers
+    finally:
+        persistence_service.dispose()
+
+
+def test_check_readiness_uses_postgres_information_schema_queries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies PostgreSQL readiness runs SELECT 1 plus information_schema table/trigger checks."""
+    canned_rows: dict[str, list[dict[str, object]]] = {
+        "SELECT 1": [{"ping": 1}],
+        "information_schema.tables": [
+            {"table_name": "session_telemetry_log"},
+            {"table_name": "session_extraction_details"},
+            {"table_name": "application_governance_ledger"},
+            {"table_name": "application_governance_ledger_history"},
+        ],
+        "information_schema.triggers": [
+            {"trigger_name": "trg_audit_governance_ledger_insert"},
+            {"trigger_name": "trg_audit_governance_ledger_update"},
+            {"trigger_name": "trg_prevent_governance_ledger_history_mutation"},
+        ],
+    }
+    recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
+    monkeypatch.setattr(
+        persistence_module,
+        "create_engine",
+        lambda *_args, **_kwargs: recording_engine,
+    )
+
+    service = LedgerPersistenceService(
+        database_url="postgresql+psycopg://agristack:secret@db.internal:5432/agristack_dbt"
+    )
+    try:
+        recording_engine.executed_statements.clear()
+        report = service.check_readiness()
+        assert report.is_ready is True
+        assert report.db_reachable is True
+        assert report.dialect == DatabaseDialect.POSTGRESQL
+        assert report.missing_tables == ()
+        assert report.missing_triggers == ()
+
+        executed_sql = [sql for sql, _ in recording_engine.executed_statements]
+        assert "SELECT 1" in executed_sql
+        assert any("information_schema.tables" in sql for sql in executed_sql)
+        assert any("information_schema.triggers" in sql for sql in executed_sql)
+    finally:
+        service.dispose()

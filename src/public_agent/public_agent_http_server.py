@@ -12,14 +12,21 @@ See: decisions/step4.5_database_persistence_and_analytical_deduplication.md
 
 from __future__ import annotations
 
+import json
+import logging
 import secrets
-from collections.abc import Mapping
+import threading
+import time
+import uuid
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Any, Final
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import ValidationError
 
 from src.config import (
@@ -59,7 +66,7 @@ from src.data_models.raw_ingress import (
     WhatsAppIngressPayload,
 )
 from src.errors import AudioPayloadTooLargeError, validation_exception_handler
-from src.gateway import CarrierAuthValidator
+from src.gateway import CarrierAuthValidator, PiiPurgeGuard
 from src.orchestrator import CaseManagementService, ClaimOrchestrator
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.public_agent.public_agent_api import PublicAgentApi, PublicAgentIntakeResult
@@ -76,6 +83,8 @@ from src.services.notification.multichannel_notification_service import (
 )
 from src.services.persistence import LedgerPersistenceService
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "PublicAgentHttpServer",
     "create_public_agent_http_app",
@@ -83,6 +92,8 @@ __all__ = [
 
 _ROOT_UI_PATH: Final[str] = "/"
 _HEALTH_PATH: Final[str] = "/healthz"
+_READY_PATH: Final[str] = "/readyz"
+_METRICS_PATH: Final[str] = "/metrics"
 _SANDBOX_UI_PATH: Final[str] = "/sandbox"
 _SANDBOX_MEDIA_UPLOAD_PATH: Final[str] = "/sandbox/media"
 _SANDBOX_MEDIA_DOWNLOAD_PATH: Final[str] = "/sandbox/media/{media_id}.wav"
@@ -102,6 +113,35 @@ _SIGNATURE_HEADER_NAME: Final[str] = "X-Hub-Signature-256"
 _AUTHORIZATION_HEADER_NAME: Final[str] = "Authorization"
 _LANGUAGE_HEADER_NAME: Final[str] = "X-Language-Locale"
 _ATTEMPT_HEADER_NAME: Final[str] = "X-Attempt-Count"
+_REQUEST_ID_HEADER_NAME: Final[str] = "X-Request-ID"
+_MAX_REQUEST_ID_LENGTH: Final[int] = 128
+_PROMETHEUS_CONTENT_TYPE: Final[str] = "text/plain; version=0.0.4; charset=utf-8"
+_WEBHOOK_PATH_PREFIX: Final[str] = "/v1/webhooks/"
+_UNMATCHED_ROUTE_LABEL: Final[str] = "unmatched"
+_WEBHOOK_LATENCY_BUCKETS_SECONDS: Final[tuple[float, ...]] = (
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+)
+_PREINITIALIZED_GATE3_ACTIONS: Final[tuple[str, ...]] = (
+    str(GovernanceAction.AUTO_APPROVE),
+    str(GovernanceAction.ROUTE_FOR_MANUAL_REVIEW),
+    str(GovernanceAction.AUTO_REJECT),
+)
+_PREINITIALIZED_CHANNELS: Final[tuple[str, ...]] = ("whatsapp", "ivr_voice", "ussd", "sms")
+_PREINITIALIZED_WEBHOOK_ENDPOINTS: Final[tuple[str, ...]] = (
+    _WHATSAPP_WEBHOOK_PATH,
+    _IVR_WEBHOOK_PATH,
+    _USSD_WEBHOOK_PATH,
+    _SMS_WEBHOOK_PATH,
+)
 
 _TAG_SYSTEM_READINESS: Final[str] = "System Readiness"
 _TAG_MULTICHANNEL_WEBHOOKS: Final[str] = "Layer 1: Multichannel Citizen Webhooks"
@@ -290,6 +330,7 @@ class PublicAgentHttpServer:
         self._caseworker_api_token = security_settings.caseworker_api_token
         self._audit_api_token = security_settings.audit_api_token
         self._enable_sandbox_ui = security_settings.enable_sandbox_ui
+        self._metrics_registry = _PrometheusMetricsRegistry()
         self._app = self._build_fastapi_app()
 
     # -------------------------------------------------------------------------
@@ -306,6 +347,55 @@ class PublicAgentHttpServer:
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content={"status": "healthy", "service": "agristack-dbt-core"},
+        )
+
+    async def handle_readiness_check(self) -> JSONResponse:
+        """Verifies DB connectivity (SELECT 1) and immutable governance audit tables/triggers."""
+        readiness_report = self._ledger_persistence_service.check_readiness()
+        database_status: dict[str, object] = {
+            "dialect": readiness_report.dialect,
+            "reachable": readiness_report.db_reachable,
+            "immutable_audit_triggers_verified": readiness_report.is_ready,
+        }
+        if readiness_report.is_ready:
+            return JSONResponse(
+                status_code=HTTPStatus.OK,
+                content={
+                    "status": "ready",
+                    "service": "agristack-dbt-core",
+                    "database": database_status,
+                },
+            )
+
+        database_status["missing_tables"] = list(readiness_report.missing_tables)
+        database_status["missing_triggers"] = list(readiness_report.missing_triggers)
+        return JSONResponse(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            content={
+                "type": "https://api.agristack.gov.in/errors/service-not-ready",
+                "title": "Service Not Ready",
+                "status": int(HTTPStatus.SERVICE_UNAVAILABLE),
+                "detail": (
+                    readiness_report.error_detail or "Database readiness verification failed."
+                ),
+                "database": database_status,
+            },
+        )
+
+    async def handle_metrics(self, incoming_request: Request) -> Response:
+        """Returns dependency-free Prometheus text metrics (protected by AUDIT_API_TOKEN)."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._audit_api_token,
+            endpoint_role="Observability Metrics API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
+        return PlainTextResponse(
+            content=self._metrics_registry.render_prometheus_text(),
+            status_code=HTTPStatus.OK,
+            media_type=_PROMETHEUS_CONTENT_TYPE,
         )
 
     async def handle_sandbox_dashboard(self) -> HTMLResponse:
@@ -607,12 +697,28 @@ class PublicAgentHttpServer:
             validation_exception_handler,  # type: ignore[arg-type]
         )
 
+        fastapi_app.middleware("http")(self._request_observability_middleware)
+
         fastapi_app.add_api_route(
             _HEALTH_PATH,
             self.handle_health_check,
             methods=["GET"],
             tags=[_TAG_SYSTEM_READINESS],
             summary="Verify State Data Centre & container liveness",
+        )
+        fastapi_app.add_api_route(
+            _READY_PATH,
+            self.handle_readiness_check,
+            methods=["GET"],
+            tags=[_TAG_SYSTEM_READINESS],
+            summary="Verify DB connectivity (SELECT 1) and immutable CAG audit tables/triggers",
+        )
+        fastapi_app.add_api_route(
+            _METRICS_PATH,
+            self.handle_metrics,
+            methods=["GET"],
+            tags=[_TAG_SYSTEM_READINESS],
+            summary="Export Prometheus metrics for requests, Gate-3, firewall, and latency",
         )
         if self._enable_sandbox_ui:
             fastapi_app.add_api_route(
@@ -869,10 +975,106 @@ class PublicAgentHttpServer:
                 detail=str(security_error),
             )
 
+        self._metrics_registry.record_intake_outcome(intake_result)
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content=self._serialize_intake_result(intake_result),
         )
+
+    async def _request_observability_middleware(
+        self,
+        incoming_request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """Propagates/generates X-Request-ID, updates metrics, and emits Zero-PII JSON logs."""
+        request_id = self._resolve_sanitized_request_id(incoming_request)
+        incoming_request.state.request_id = request_id
+        started_at = time.perf_counter()
+
+        try:
+            outgoing_response = await call_next(incoming_request)
+        except Exception:
+            duration_seconds = time.perf_counter() - started_at
+            route_label = self._resolve_route_label(incoming_request)
+            self._metrics_registry.record_http_request(
+                method=incoming_request.method,
+                route_label=route_label,
+                status_code=int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                duration_seconds=duration_seconds,
+            )
+            self._emit_zero_pii_access_log(
+                request_id=request_id,
+                method=incoming_request.method,
+                raw_path=incoming_request.url.path,
+                route_label=route_label,
+                status_code=int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                duration_seconds=duration_seconds,
+            )
+            raise
+
+        duration_seconds = time.perf_counter() - started_at
+        route_label = self._resolve_route_label(incoming_request)
+        self._metrics_registry.record_http_request(
+            method=incoming_request.method,
+            route_label=route_label,
+            status_code=outgoing_response.status_code,
+            duration_seconds=duration_seconds,
+        )
+        outgoing_response.headers[_REQUEST_ID_HEADER_NAME] = request_id
+        self._emit_zero_pii_access_log(
+            request_id=request_id,
+            method=incoming_request.method,
+            raw_path=incoming_request.url.path,
+            route_label=route_label,
+            status_code=outgoing_response.status_code,
+            duration_seconds=duration_seconds,
+        )
+        return outgoing_response
+
+    @staticmethod
+    def _resolve_sanitized_request_id(incoming_request: Request) -> str:
+        """Propagates a sanitized caller X-Request-ID or generates a fresh UUID4 identifier."""
+        raw_header = incoming_request.headers.get(_REQUEST_ID_HEADER_NAME)
+        if raw_header is None or not raw_header.strip():
+            return str(uuid.uuid4())
+        single_line_id = raw_header.replace("\r", "").replace("\n", "").strip()
+        bounded_id = single_line_id[:_MAX_REQUEST_ID_LENGTH]
+        return PiiPurgeGuard.redact_all(bounded_id, session_id="request-id")
+
+    @staticmethod
+    def _resolve_route_label(incoming_request: Request) -> str:
+        """Returns normalized FastAPI route template path to avoid high-cardinality PII labels."""
+        matched_route = incoming_request.scope.get("route")
+        route_path = getattr(matched_route, "path", None)
+        if isinstance(route_path, str) and route_path:
+            return route_path
+        return _UNMATCHED_ROUTE_LABEL
+
+    @staticmethod
+    def _emit_zero_pii_access_log(  # noqa: PLR0913
+        *,
+        request_id: str,
+        method: str,
+        raw_path: str,
+        route_label: str,
+        status_code: int,
+        duration_seconds: float,
+    ) -> None:
+        """Emits a structured JSON access/audit log strictly scrubbed via PiiPurgeGuard."""
+        safe_path = PiiPurgeGuard.redact_all(raw_path, session_id=request_id)
+        log_record = {
+            "duration_ms": round(duration_seconds * 1000.0, 3),
+            "event": "http_request",
+            "method": method.upper(),
+            "path": safe_path,
+            "request_id": request_id,
+            "route": route_label,
+            "status_code": status_code,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        serialized_record = json.dumps(log_record, separators=(",", ":"), sort_keys=True)
+        scrubbed_record = PiiPurgeGuard.redact_all(serialized_record, session_id=request_id)
+        logger.info("%s", scrubbed_record)
 
     def _persist_caseworker_review_decision(
         self,
@@ -1048,6 +1250,152 @@ def create_public_agent_http_app(  # noqa: PLR0913
         enable_sandbox_ui=security_settings.enable_sandbox_ui,
     )
     return server.app
+
+
+class _PrometheusMetricsRegistry:
+    """Thread-safe, dependency-free Prometheus 0.0.4 in-memory metrics collector."""
+
+    def __init__(self) -> None:
+        """Initializes HTTP, Gate-3 decision, firewall, and webhook latency counters."""
+        self._lock = threading.Lock()
+        self._http_requests: Counter[tuple[str, str, str]] = Counter()
+        self._gate3_decisions: dict[str, int] = dict.fromkeys(_PREINITIALIZED_GATE3_ACTIONS, 0)
+        self._adversarial_blocks: dict[str, int] = dict.fromkeys(_PREINITIALIZED_CHANNELS, 0)
+        self._webhook_bucket_counts: dict[str, list[int]] = {
+            endpoint: [0] * len(_WEBHOOK_LATENCY_BUCKETS_SECONDS)
+            for endpoint in _PREINITIALIZED_WEBHOOK_ENDPOINTS
+        }
+        self._webhook_sums: dict[str, float] = dict.fromkeys(_PREINITIALIZED_WEBHOOK_ENDPOINTS, 0.0)
+        self._webhook_totals: dict[str, int] = dict.fromkeys(_PREINITIALIZED_WEBHOOK_ENDPOINTS, 0)
+
+    def record_http_request(
+        self,
+        *,
+        method: str,
+        route_label: str,
+        status_code: int,
+        duration_seconds: float,
+    ) -> None:
+        """Records an HTTP request counter sample and webhook latency histogram observation."""
+        normalized_method = method.upper()
+        status_label = str(status_code)
+        with self._lock:
+            self._http_requests[(normalized_method, route_label, status_label)] += 1
+            if route_label.startswith(_WEBHOOK_PATH_PREFIX):
+                bucket_counts = self._webhook_bucket_counts.setdefault(
+                    route_label,
+                    [0] * len(_WEBHOOK_LATENCY_BUCKETS_SECONDS),
+                )
+                for bucket_index, upper_bound in enumerate(_WEBHOOK_LATENCY_BUCKETS_SECONDS):
+                    if duration_seconds <= upper_bound:
+                        bucket_counts[bucket_index] += 1
+                self._webhook_sums[route_label] = (
+                    self._webhook_sums.get(route_label, 0.0) + duration_seconds
+                )
+                self._webhook_totals[route_label] = self._webhook_totals.get(route_label, 0) + 1
+
+    def record_intake_outcome(self, intake_result: PublicAgentIntakeResult) -> None:
+        """Records Gate-3 governance decision totals and adversarial firewall block counts."""
+        action_label = str(intake_result.orchestration_result.governance_outcome.governance_action)
+        is_adversarial = (
+            intake_result.intake_payload.detected_threat_category is not None
+            or intake_result.orchestration_result.extracted_entities.is_adversarial_attempt
+        )
+        channel_label = str(intake_result.channel_type)
+        with self._lock:
+            self._gate3_decisions[action_label] = self._gate3_decisions.get(action_label, 0) + 1
+            if is_adversarial:
+                self._adversarial_blocks[channel_label] = (
+                    self._adversarial_blocks.get(channel_label, 0) + 1
+                )
+
+    def render_prometheus_text(self) -> str:
+        """Renders all metrics in Prometheus Text Exposition Format 0.0.4."""
+        with self._lock:
+            http_snapshot = sorted(self._http_requests.items())
+            gate3_snapshot = sorted(self._gate3_decisions.items())
+            adversarial_snapshot = sorted(self._adversarial_blocks.items())
+            webhook_endpoints = sorted(self._webhook_totals.keys())
+            webhook_buckets = {
+                endpoint: list(self._webhook_bucket_counts[endpoint])
+                for endpoint in webhook_endpoints
+            }
+            webhook_sums = {
+                endpoint: self._webhook_sums[endpoint] for endpoint in webhook_endpoints
+            }
+            webhook_totals = {
+                endpoint: self._webhook_totals[endpoint] for endpoint in webhook_endpoints
+            }
+
+        lines: list[str] = [
+            "# HELP agristack_http_requests_total Total HTTP requests by route and status.",
+            "# TYPE agristack_http_requests_total counter",
+        ]
+        for (method_label, path_label, status_label), count in http_snapshot:
+            escaped_path = self._escape_label_value(path_label)
+            lines.append(
+                f'agristack_http_requests_total{{method="{method_label}",'
+                f'path="{escaped_path}",status="{status_label}"}} {count}'
+            )
+
+        lines.extend(
+            [
+                "# HELP agristack_gate3_decisions_total Total Gate-3 governance decisions.",
+                "# TYPE agristack_gate3_decisions_total counter",
+            ]
+        )
+        for action_label, count in gate3_snapshot:
+            escaped_action = self._escape_label_value(action_label)
+            lines.append(f'agristack_gate3_decisions_total{{action="{escaped_action}"}} {count}')
+
+        lines.extend(
+            [
+                "# HELP agristack_adversarial_blocks_total Adversarial prompt blocks by channel.",
+                "# TYPE agristack_adversarial_blocks_total counter",
+            ]
+        )
+        for channel_label, count in adversarial_snapshot:
+            escaped_channel = self._escape_label_value(channel_label)
+            lines.append(
+                f'agristack_adversarial_blocks_total{{channel="{escaped_channel}"}} {count}'
+            )
+
+        lines.extend(
+            [
+                "# HELP agristack_webhook_latency_seconds Webhook request latency in seconds.",
+                "# TYPE agristack_webhook_latency_seconds histogram",
+            ]
+        )
+        for endpoint in webhook_endpoints:
+            escaped_endpoint = self._escape_label_value(endpoint)
+            for upper_bound, bucket_count in zip(
+                _WEBHOOK_LATENCY_BUCKETS_SECONDS,
+                webhook_buckets[endpoint],
+                strict=True,
+            ):
+                lines.append(
+                    f'agristack_webhook_latency_seconds_bucket{{endpoint="{escaped_endpoint}",'
+                    f'le="{upper_bound:g}"}} {bucket_count}'
+                )
+            lines.append(
+                f'agristack_webhook_latency_seconds_bucket{{endpoint="{escaped_endpoint}",'
+                f'le="+Inf"}} {webhook_totals[endpoint]}'
+            )
+            lines.append(
+                f'agristack_webhook_latency_seconds_sum{{endpoint="{escaped_endpoint}"}} '
+                f"{webhook_sums[endpoint]:.6f}"
+            )
+            lines.append(
+                f'agristack_webhook_latency_seconds_count{{endpoint="{escaped_endpoint}"}} '
+                f"{webhook_totals[endpoint]}"
+            )
+
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _escape_label_value(raw_value: str) -> str:
+        """Escapes backslashes, newlines, and quotes for Prometheus label syntax."""
+        return raw_value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
 @dataclass(frozen=True)
