@@ -111,9 +111,21 @@ flowchart LR
 
 ### Phase 1: Containerized Sandbox, Historical Replay & Baseline Calibration
 - Launch the self-contained containerized orchestrator sandbox on Day 1 with zero external network dependencies to replay anonymized historical district claims and validate deterministic scheme rules against sovereign policy catalogs (Data DHARA) and offline AgriStack `DCS` (`UFSI`) simulation fixtures.
+- Execute the one-command offline **1,000-claim multi-channel replay benchmark** (covering WhatsApp, IVR, USSD, and SMS mixes across eligible `DCS` claims, pending/low-confidence escalations, crop and `WINDS` weather mismatches, seasonal double-dipping attempts, adversarial prompt injections, and raw PII inputs) to emit a CAG-ready throughput, latency (`p50`/`p95`/`p99`), adjudication, and post-run Zero-PII on-disk database audit scorecard:
+
+```bash
+# Deterministic 1,000-claim synthetic multi-channel replay with CAG-ready JSON/Markdown scorecards
+PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py \
+  --claims 1000 --output-json /tmp/replay_scorecard.json --output-md /tmp/replay_scorecard.md
+
+# Or replay an anonymized state historical dataset (.jsonl or .csv) against an isolated SQLite ledger
+PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py \
+  --input /path/to/anonymized_district_claims.jsonl --output-md /tmp/state_replay_scorecard.md
+```
+
 - Initiate external telecom and cloud lead-time workflows in parallel: TRAI DLT principal entity and template registration, telecom shortcode/USSD (`*147#`) carrier routing, WhatsApp Business API verification, state IVR SIP trunk allocation, and State Data Centre (SDC) / MeghRaj firewall clearances.
 - Establish empirical pre-pilot district baseline: Sample existing portal and assisted workflows across representative blocks to measure local completion rates, application turnaround time, drop-off rates, and citizen facilitation costs.
-- **Readiness Exit Gate**: 100% deterministic adjudication parity and zero-PII tokenization verified on historical claim replays; district baseline metrics documented; carrier and state cloud onboarding requests submitted.
+- **Readiness Exit Gate**: 100% deterministic adjudication parity, 100% duplicate and adversarial catch rate, and verified zero cleartext PII strings (Aadhaar or `+91` phone numbers) on disk across the 1,000-claim replay scorecard; district baseline metrics documented; carrier and state cloud onboarding requests submitted.
 
 ### Phase 2: State Cloud Deployment, Cadastral Registry Peering & Channel Binding
 - **Sovereign Infrastructure & Secret Binding**: Deploy the orchestrator in state-approved infrastructure—the State Data Centre (SDC), MeghRaj (NIC's Government of India Cloud), or a dedicated MeitY-empanelled cloud tenancy—and connect the perimeter security gateway to state secret managers for tokenization key management.

@@ -265,10 +265,19 @@ AGRISTACK_DCS_API_ENDPOINT=https://ufsi-dcs.agristack.gov.in/api/v1
 AGRISTACK_DCS_API_KEY=<state_ufsi_api_key>
 ```
 
-### Running the End-to-End Pilot Simulation & HTTP Server
+### Running the End-to-End Pilot Simulation, Offline Replay Benchmark & HTTP Server
 ```bash
 # Run the self-contained 4-scenario pilot simulation (Happy Path, Prompt Injection, Multi-Turn, HITL Escalation)
 PYTHONPATH=. .venv/bin/python scripts/run_pilot_simulation.py
+
+# Run the 1-command offline 1,000-claim historical replay benchmark & Zero-PII SQLite audit
+PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py --claims 1000
+
+# Export CAG-ready JSON and Markdown scorecards, or replay an anonymized state dataset (.jsonl / .csv)
+PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py \
+  --claims 1000 --output-json /tmp/replay_scorecard.json --output-md /tmp/replay_scorecard.md
+PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py \
+  --input /path/to/anonymized_historical_claims.jsonl --output-md /tmp/state_replay_scorecard.md
 
 # Launch the interactive 3-pane End-to-End Sandbox Webapp on http://127.0.0.1:8000/sandbox
 PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
