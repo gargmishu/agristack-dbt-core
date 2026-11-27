@@ -20,6 +20,7 @@ from src.config.service_settings import (
     get_carrier_bearer_token,
     get_caseworker_api_token,
     get_enable_sandbox_ui,
+    get_enable_vc_proof_verification,
     get_environment,
     get_identity_endpoint,
     get_max_audio_payload_bytes,
@@ -30,6 +31,8 @@ from src.config.service_settings import (
     get_slm_allowed_hosts,
     get_slm_endpoint,
     get_slm_model_name,
+    get_vc_verifier_api_key,
+    get_vc_verifier_endpoint,
     get_whatsapp_app_secret,
     is_production,
     validate_production_security_settings,
@@ -370,3 +373,29 @@ def test_get_max_audio_payload_bytes_default_override_and_validation(
         monkeypatch.setenv("MAX_AUDIO_PAYLOAD_BYTES", invalid_limit)
         with pytest.raises(ServiceConfigurationError, match="MAX_AUDIO_PAYLOAD_BYTES"):
             get_max_audio_payload_bytes()
+
+
+def test_vc_proof_verification_settings_default_opt_out_and_production_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ENABLE_VC_PROOF_VERIFICATION", raising=False)
+    monkeypatch.delenv("VC_VERIFIER_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("VC_VERIFIER_API_KEY", raising=False)
+
+    assert get_enable_vc_proof_verification() is False
+    assert get_vc_verifier_endpoint() is None
+    assert get_vc_verifier_api_key() is None
+
+    monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "invalid_bool")
+    with pytest.raises(ServiceConfigurationError, match="ENABLE_VC_PROOF_VERIFICATION"):
+        get_enable_vc_proof_verification()
+
+    monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "true")
+    with pytest.raises(ServiceConfigurationError, match="VC_VERIFIER_API_ENDPOINT"):
+        get_vc_verifier_endpoint()
+
+    monkeypatch.setenv("VC_VERIFIER_API_ENDPOINT", "https://inji-verify.mosip.gov.in")
+    monkeypatch.setenv("VC_VERIFIER_API_KEY", "vc_prod_key")
+    assert get_vc_verifier_endpoint() == "https://inji-verify.mosip.gov.in"
+    assert get_vc_verifier_api_key() == "vc_prod_key"

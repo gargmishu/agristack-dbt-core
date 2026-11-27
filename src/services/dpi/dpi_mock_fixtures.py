@@ -29,6 +29,11 @@ __all__ = [
     "MOCK_FAIL_STAGE_NOTE",
     "MOCK_PAYMENT_FAILURE_REASON",
     "MOCK_PAYMENT_FAIL_TRIGGER",
+    "MOCK_VC_REVOKED_CREDENTIAL_IDS",
+    "MOCK_VC_REVOKED_STATUS_LIST_MARKER",
+    "MOCK_VC_SIGNING_SECRET",
+    "MOCK_VC_TAMPERED_PROOF_MARKER",
+    "MOCK_VC_TRUSTED_ISSUER_DIDS",
     "UNMET_WINDS_BLOCK_PREFIX",
     "UNVERIFIED_IDENTITY_PREFIX",
     "UNVERIFIED_IDENTITY_TOKEN_ZERO",
@@ -53,6 +58,24 @@ MOCK_PAYMENT_FAIL_TRIGGER: Final[str] = "FAIL"
 MOCK_PAYMENT_FAILURE_REASON: Final[DisbursementFailureCode] = (
     DisbursementFailureCode.ERR_INSUFFICIENT_BANK_ACCOUNT_MAPPING
 )
+
+MOCK_VC_TRUSTED_ISSUER_DIDS: Final[frozenset[str]] = frozenset(
+    {
+        "did:web:farmer-registry.agristack.gov.in",
+        "did:web:cadastral.agristack.gov.in",
+        "did:web:inji.mosip.gov.in",
+        "did:web:idif.gov.in",
+    }
+)
+MOCK_VC_SIGNING_SECRET: Final[str] = "offline_sovereign_vc_verifier_mock_hmac_key_2026"  # noqa: S105
+MOCK_VC_REVOKED_CREDENTIAL_IDS: Final[frozenset[str]] = frozenset(
+    {
+        "urn:uuid:vc-revoked-farmer-001",
+        "urn:uuid:vc-revoked-land-001",
+    }
+)
+MOCK_VC_REVOKED_STATUS_LIST_MARKER: Final[str] = "revoked"
+MOCK_VC_TAMPERED_PROOF_MARKER: Final[str] = "tampered"
 
 
 class MockCadastralParcel(NamedTuple):

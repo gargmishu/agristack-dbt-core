@@ -1,8 +1,10 @@
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
 import httpx
 import pytest
 
+from src.data_models.dpi import SelectiveDisclosurePredicate
 from src.errors.service_errors import (
     ServiceAuthenticationError,
     ServiceConfigurationError,
@@ -13,6 +15,8 @@ from src.errors.service_errors import (
 from src.services.dpi import (
     LiveIdentityVerificationService,
     MockIdentityVerificationService,
+    MockVerifiableCredentialVerifier,
+    build_mock_selective_disclosure_proof,
     create_identity_verification_service,
 )
 from src.services.dpi.dpi_mock_fixtures import (
@@ -201,3 +205,67 @@ async def test_create_identity_verification_service_factory(
     monkeypatch.setenv("MOSIP_API_KEY", "prod_token")
     live_service = create_identity_verification_service()
     assert isinstance(live_service, LiveIdentityVerificationService)
+
+
+@pytest.mark.asyncio
+async def test_identity_verification_opt_in_vc_proofs_and_default_registry_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies opt-in VC proof checks (valid/expired/revoked/tampered) and default opt-out."""
+    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
+    now = datetime.now(UTC)
+
+    valid_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+    )
+    expired_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        issued_at=now - timedelta(days=10),
+        expires_at=now - timedelta(seconds=10),
+    )
+    revoked_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        credential_id="urn:uuid:vc-revoked-farmer-001",
+    )
+    tampered_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        tampered=True,
+    )
+
+    # Default (ENABLE_VC_PROOF_VERIFICATION unset) ignores VC proof and keeps standard registry flow
+    monkeypatch.delenv("ENABLE_VC_PROOF_VERIFICATION", raising=False)
+    default_mock = MockIdentityVerificationService()
+    assert await default_mock.verify_identity_token(citizen_hash, vc_proof=tampered_proof) is True
+
+    # Opt-in via ENABLE_VC_PROOF_VERIFICATION=true evaluates proofs fail-closed
+    monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "true")
+    assert await default_mock.verify_identity_token(citizen_hash, vc_proof=valid_proof) is True
+    assert await default_mock.verify_identity_token(citizen_hash, vc_proof=expired_proof) is False
+    assert await default_mock.verify_identity_token(citizen_hash, vc_proof=revoked_proof) is False
+    assert await default_mock.verify_identity_token(citizen_hash, vc_proof=tampered_proof) is False
+
+    # Live service delegates to injected VC verifier without hitting MOSIP HTTP when proof supplied
+    mosip_calls = 0
+
+    def mosip_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal mosip_calls
+        mosip_calls += 1
+        return httpx.Response(HTTPStatus.OK, json={"is_verified": True})
+
+    live_service = LiveIdentityVerificationService(
+        endpoint_url="https://mosip.gov.in",
+        api_key="mosip_token",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(mosip_handler)),
+        vc_verifier=MockVerifiableCredentialVerifier(),
+    )
+    assert await live_service.verify_identity_token(citizen_hash, vc_proof=valid_proof) is True
+    assert await live_service.verify_identity_token(citizen_hash, vc_proof=tampered_proof) is False
+    assert mosip_calls == 0
+
+    # Without vc_proof, standard live MOSIP HTTP flow continues unchanged
+    assert await live_service.verify_identity_token(citizen_hash) is True
+    assert mosip_calls == 1

@@ -1,8 +1,10 @@
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
 import httpx
 import pytest
 
+from src.data_models.dpi import SelectiveDisclosurePredicate
 from src.errors.service_errors import (
     ServiceAuthenticationError,
     ServiceConfigurationError,
@@ -13,6 +15,8 @@ from src.errors.service_errors import (
 from src.services.dpi import (
     LiveLandRegistryService,
     MockLandRegistryService,
+    MockVerifiableCredentialVerifier,
+    build_mock_selective_disclosure_proof,
     create_land_registry_service,
 )
 from src.services.dpi.dpi_mock_fixtures import (
@@ -227,3 +231,112 @@ async def test_create_land_registry_service_factory(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("AGRISTACK_REGISTRY_API_KEY", "prod_token")
     live_service = create_land_registry_service()
     assert isinstance(live_service, LiveLandRegistryService)
+
+
+@pytest.mark.asyncio
+async def test_land_registry_opt_in_vc_proofs_and_default_ufsi_compatibility(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies opt-in land VC proofs (valid/expired/revoked/tampered/scope) and opt-out."""
+    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
+    now = datetime.now(UTC)
+
+    valid_land_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+        scoped_land_record_id="LAND-REC-1002",
+        issuer_did="did:web:cadastral.agristack.gov.in",
+    )
+    expired_land_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+        scoped_land_record_id="LAND-REC-1002",
+        issued_at=now - timedelta(days=10),
+        expires_at=now - timedelta(seconds=10),
+    )
+    revoked_land_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+        scoped_land_record_id="LAND-REC-1002",
+        credential_id="urn:uuid:vc-revoked-land-001",
+    )
+    tampered_land_proof = build_mock_selective_disclosure_proof(
+        subject_tokenized_id=citizen_hash,
+        predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+        scoped_land_record_id="LAND-REC-1002",
+        tampered=True,
+    )
+
+    # Opt-out by default preserves standard AgriStack cadastral flow
+    monkeypatch.delenv("ENABLE_VC_PROOF_VERIFICATION", raising=False)
+    default_mock = MockLandRegistryService()
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=tampered_land_proof
+        )
+        is True
+    )
+
+    # Opt-in via ENABLE_VC_PROOF_VERIFICATION=true validates parcel scope & cryptographic proofs
+    monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "true")
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=valid_land_proof
+        )
+        is True
+    )
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-2004", vc_proof=valid_land_proof
+        )
+        is False
+    )
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=expired_land_proof
+        )
+        is False
+    )
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=revoked_land_proof
+        )
+        is False
+    )
+    assert (
+        await default_mock.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=tampered_land_proof
+        )
+        is False
+    )
+
+    # Live land registry uses injected VC verifier when proof is passed, UFSI HTTP otherwise
+    ufsi_calls = 0
+
+    def ufsi_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal ufsi_calls
+        ufsi_calls += 1
+        return httpx.Response(HTTPStatus.OK, json={"is_entitled": True})
+
+    live_service = LiveLandRegistryService(
+        endpoint_url="https://agristack.gov.in",
+        api_key="agristack_key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(ufsi_handler)),
+        vc_verifier=MockVerifiableCredentialVerifier(),
+    )
+    assert (
+        await live_service.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=valid_land_proof
+        )
+        is True
+    )
+    assert (
+        await live_service.verify_land_record(
+            citizen_hash, "LAND-REC-1002", vc_proof=revoked_land_proof
+        )
+        is False
+    )
+    assert ufsi_calls == 0
+
+    assert await live_service.verify_land_record(citizen_hash, "LAND-REC-1002") is True
+    assert ufsi_calls == 1

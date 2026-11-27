@@ -20,14 +20,24 @@ from typing import Any, Final, Protocol, Self
 from httpx import AsyncClient
 
 from src.config.service_settings import (
+    get_enable_vc_proof_verification,
     get_identity_api_key,
     get_identity_endpoint,
     is_production,
+)
+from src.data_models.dpi.verifiable_credential_proof import (
+    SelectiveDisclosurePredicate,
+    SelectiveDisclosureProofPayload,
+    VerifiableCredentialVerifierProtocol,
 )
 from src.errors.service_errors import ServiceResponsePayloadError
 from src.services.dpi.dpi_mock_fixtures import (
     UNVERIFIED_IDENTITY_PREFIX,
     UNVERIFIED_IDENTITY_TOKEN_ZERO,
+)
+from src.services.dpi.verifiable_credential_verifier import (
+    MockVerifiableCredentialVerifier,
+    create_verifiable_credential_verifier,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -52,8 +62,13 @@ _IDENTITY_VERIFY_PATH: Final[str] = "/v1/identity/verify"
 class IdentityVerificationService(Protocol):
     """Protocol contract for sovereign identity registry verification operations."""
 
-    async def verify_identity_token(self, tokenized_citizen_id: str) -> bool:
-        """Verifies if citizen identity token exists in authoritative registry."""
+    async def verify_identity_token(
+        self,
+        tokenized_citizen_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Verifies if citizen identity token exists in authoritative registry or via VC proof."""
         ...
 
 
@@ -64,16 +79,24 @@ class LiveIdentityVerificationService:
     ServiceUnavailableError on network errors, timeouts, or remote outages, raises
     ServiceRequestPayloadError on malformed identity tokens or unprocessable payloads (400/422),
     and raises ServiceResponsePayloadError on schema contract violations (502).
+
+    Supports strictly opt-in W3C Verifiable Credential selective-disclosure boolean proofs
+    (`is_verified_adult_farmer`) when enabled via `ENABLE_VC_PROOF_VERIFICATION=true` or an
+    injected verifier, preserving pure boolean outputs with zero raw VC PII leakage.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
         timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
     ) -> None:
         """Initializes live identity client with mandatory credentials and transport."""
+        self._vc_verifier = vc_verifier
+        self._enable_vc_verification = enable_vc_verification
         self._transport = ServiceHttpTransport(
             http_client=http_client,
             api_key=api_key,
@@ -86,12 +109,14 @@ class LiveIdentityVerificationService:
         )
 
     @classmethod
-    def from_env(
+    def from_env(  # noqa: PLR0913
         cls,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
         timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
     ) -> Self:
         """Factory constructor building live instance from environment settings or overrides."""
         return cls(
@@ -99,27 +124,50 @@ class LiveIdentityVerificationService:
             api_key=api_key or get_identity_api_key() or "",
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
     # -------------------------------------------------------------------------
 
-    async def verify_identity_token(self, tokenized_citizen_id: str) -> bool:
-        """Verifies if citizen identity token exists in authoritative registry via live API.
+    async def verify_identity_token(
+        self,
+        tokenized_citizen_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Verifies citizen identity via opt-in W3C VC proof or live MOSIP registry API.
 
         Args:
             tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
+            vc_proof: Optional W3C selective-disclosure proof asserting
+                `is_verified_adult_farmer` (honored only when opt-in VC verification is enabled).
 
         Returns:
-            True if identity token is verified and active in registry, False otherwise.
+            True if identity is verified via authoritative registry or valid VC proof, else False.
 
         Raises:
             ServiceRequestPayloadError: If citizen token is rejected as malformed (400/422).
-            ServiceResponsePayloadError: If MOSIP returns invalid response schema.
-            ServiceUnavailableError: If live MOSIP service fails, times out, or returns 5xx.
-            ServiceAuthenticationError: If live MOSIP service returns 401/403.
+            ServiceResponsePayloadError: If MOSIP or VC verifier returns invalid schema.
+            ServiceUnavailableError: If live service fails, times out, or returns 5xx.
+            ServiceAuthenticationError: If live service returns 401/403.
         """
+        if vc_proof is not None and self._is_vc_verification_enabled():
+            verifier = self._vc_verifier or create_verifiable_credential_verifier(require_live=True)
+            verification_result = await verifier.verify_predicate_proof(
+                proof=vc_proof,
+                expected_predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+                expected_subject_token=tokenized_citizen_id,
+            )
+            logger.info(
+                "Opt-in identity VC verification completed token=%s... status=%s",
+                tokenized_citizen_id[:16],
+                verification_result.status,
+            )
+            return verification_result.is_valid
+
         logger.info("Live verifying identity token=%s...", tokenized_citizen_id[:16])
 
         payload: dict[str, Any] = {"tokenized_citizen_id": tokenized_citizen_id}
@@ -138,14 +186,46 @@ class LiveIdentityVerificationService:
             service_name="mosip",
         )
 
+    def _is_vc_verification_enabled(self) -> bool:
+        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
+        if self._enable_vc_verification is not None:
+            return self._enable_vc_verification
+        if self._vc_verifier is not None:
+            return True
+        return get_enable_vc_proof_verification()
+
 
 class MockIdentityVerificationService:
     """Deterministic local identity verification simulation for offline testing."""
 
-    async def verify_identity_token(self, tokenized_citizen_id: str) -> bool:
-        """Simulates identity verification with deterministic HMAC prefix rules."""
+    def __init__(
+        self,
+        *,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
+    ) -> None:
+        """Initializes offline identity simulator with optional VC selective-disclosure verifier."""
+        self._vc_verifier = vc_verifier
+        self._enable_vc_verification = enable_vc_verification
+
+    async def verify_identity_token(
+        self,
+        tokenized_citizen_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Simulates identity verification via opt-in VC proof or deterministic HMAC rules."""
         if not tokenized_citizen_id.strip():
             return False
+
+        if vc_proof is not None and self._is_vc_verification_enabled():
+            verifier = self._vc_verifier or MockVerifiableCredentialVerifier()
+            verification_result = await verifier.verify_predicate_proof(
+                proof=vc_proof,
+                expected_predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+                expected_subject_token=tokenized_citizen_id,
+            )
+            return verification_result.is_valid
 
         if (
             tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
@@ -155,13 +235,23 @@ class MockIdentityVerificationService:
 
         return len(tokenized_citizen_id) == _HMAC_TOKEN_HEX_LENGTH
 
+    def _is_vc_verification_enabled(self) -> bool:
+        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
+        if self._enable_vc_verification is not None:
+            return self._enable_vc_verification
+        if self._vc_verifier is not None:
+            return True
+        return get_enable_vc_proof_verification()
 
-def create_identity_verification_service(
+
+def create_identity_verification_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+    enable_vc_verification: bool | None = None,
 ) -> IdentityVerificationService:
     """Factory creating appropriate identity service implementation based on environment.
 
@@ -183,6 +273,8 @@ def create_identity_verification_service(
             api_key=api_key,
             http_client=http_client,
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
     if endpoint_url and api_key:
@@ -191,6 +283,11 @@ def create_identity_verification_service(
             api_key=api_key,
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
-    return MockIdentityVerificationService()
+    return MockIdentityVerificationService(
+        vc_verifier=vc_verifier,
+        enable_vc_verification=enable_vc_verification,
+    )

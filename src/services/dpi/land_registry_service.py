@@ -21,7 +21,13 @@ from httpx import AsyncClient
 from src.config.service_settings import (
     get_agristack_api_key,
     get_agristack_endpoint,
+    get_enable_vc_proof_verification,
     is_production,
+)
+from src.data_models.dpi.verifiable_credential_proof import (
+    SelectiveDisclosurePredicate,
+    SelectiveDisclosureProofPayload,
+    VerifiableCredentialVerifierProtocol,
 )
 from src.errors.service_errors import ServiceResponsePayloadError
 from src.services.dpi.dpi_mock_fixtures import (
@@ -30,6 +36,10 @@ from src.services.dpi.dpi_mock_fixtures import (
     MOCK_CADASTRAL_REGISTRY,
     UNVERIFIED_IDENTITY_PREFIX,
     UNVERIFIED_IDENTITY_TOKEN_ZERO,
+)
+from src.services.dpi.verifiable_credential_verifier import (
+    MockVerifiableCredentialVerifier,
+    create_verifiable_credential_verifier,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -53,8 +63,14 @@ _LAND_VERIFY_PATH: Final[str] = "/v1/land/cadastral/verify"
 class LandRegistryService(Protocol):
     """Protocol contract for cadastral land ownership registry operations."""
 
-    async def verify_land_record(self, tokenized_citizen_id: str, land_record_id: str) -> bool:
-        """Cross-matches citizen identity token against cadastral land record ID."""
+    async def verify_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Cross-matches citizen identity token against cadastral land record ID or VC proof."""
         ...
 
 
@@ -65,16 +81,24 @@ class LiveLandRegistryService:
     ServiceUnavailableError on network errors, timeouts, or remote outages, raises
     ServiceRequestPayloadError on malformed survey records or unprocessable payloads (400/422),
     and raises ServiceResponsePayloadError on schema contract violations (502).
+
+    Supports strictly opt-in W3C Verifiable Credential selective-disclosure boolean proofs
+    (`is_entitled_to_land_parcel`) when enabled via `ENABLE_VC_PROOF_VERIFICATION=true` or an
+    injected verifier, preserving pure boolean outputs without exposing full 7/12 land titles.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
         timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
     ) -> None:
         """Initializes live cadastral land registry client with mandatory credentials."""
+        self._vc_verifier = vc_verifier
+        self._enable_vc_verification = enable_vc_verification
         self._transport = ServiceHttpTransport(
             http_client=http_client,
             api_key=api_key,
@@ -87,12 +111,14 @@ class LiveLandRegistryService:
         )
 
     @classmethod
-    def from_env(
+    def from_env(  # noqa: PLR0913
         cls,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
         timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
     ) -> Self:
         """Factory constructor building live instance from environment settings or overrides."""
         return cls(
@@ -100,28 +126,56 @@ class LiveLandRegistryService:
             api_key=api_key or get_agristack_api_key() or "",
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
     # -------------------------------------------------------------------------
 
-    async def verify_land_record(self, tokenized_citizen_id: str, land_record_id: str) -> bool:
-        """Cross-matches citizen identity token against cadastral land record ID via live API.
+    async def verify_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Verifies cadastral land entitlement via opt-in W3C VC proof or live AgriStack UFSI API.
 
         Args:
             tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
             land_record_id: Land record survey/plot identifier.
+            vc_proof: Optional W3C selective-disclosure proof asserting
+                `is_entitled_to_land_parcel` (honored only when opt-in VC verification is enabled).
 
         Returns:
-            True if cadastral plot ownership matches, False otherwise.
+            True if cadastral plot ownership matches via registry or valid VC proof, else False.
 
         Raises:
             ServiceRequestPayloadError: If land record query payload is rejected (400/422).
-            ServiceResponsePayloadError: If land registry returns invalid response schema.
-            ServiceUnavailableError: If live land registry fails, times out, or returns 5xx.
-            ServiceAuthenticationError: If live land registry returns 401/403.
+            ServiceResponsePayloadError: If land registry or VC verifier returns invalid schema.
+            ServiceUnavailableError: If live service fails, times out, or returns 5xx.
+            ServiceAuthenticationError: If live service returns 401/403.
         """
+        if vc_proof is not None and self._is_vc_verification_enabled():
+            if not land_record_id.strip():
+                return False
+            verifier = self._vc_verifier or create_verifiable_credential_verifier(require_live=True)
+            verification_result = await verifier.verify_predicate_proof(
+                proof=vc_proof,
+                expected_predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+                expected_subject_token=tokenized_citizen_id,
+                expected_land_record_id=land_record_id,
+            )
+            logger.info(
+                "Opt-in land VC verification completed record=%s token=%s... status=%s",
+                land_record_id,
+                tokenized_citizen_id[:16],
+                verification_result.status,
+            )
+            return verification_result.is_valid
+
         logger.info(
             "Live verifying land record=%s for token=%s...",
             land_record_id,
@@ -147,15 +201,51 @@ class LiveLandRegistryService:
             service_name="agristack",
         )
 
+    def _is_vc_verification_enabled(self) -> bool:
+        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
+        if self._enable_vc_verification is not None:
+            return self._enable_vc_verification
+        if self._vc_verifier is not None:
+            return True
+        return get_enable_vc_proof_verification()
+
 
 class MockLandRegistryService:
     """Deterministic local simulation of cadastral land records for offline testing."""
 
-    async def verify_land_record(self, tokenized_citizen_id: str, land_record_id: str) -> bool:
-        """Simulates cadastral verification with deterministic token rules."""
+    def __init__(
+        self,
+        *,
+        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+        enable_vc_verification: bool | None = None,
+    ) -> None:
+        """Initializes offline land registry simulator with optional VC verifier."""
+        self._vc_verifier = vc_verifier
+        self._enable_vc_verification = enable_vc_verification
+
+    async def verify_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> bool:
+        """Simulates cadastral verification via opt-in VC proof or deterministic registry rules."""
+        if not land_record_id.strip():
+            return False
+
+        if vc_proof is not None and self._is_vc_verification_enabled():
+            verifier = self._vc_verifier or MockVerifiableCredentialVerifier()
+            verification_result = await verifier.verify_predicate_proof(
+                proof=vc_proof,
+                expected_predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
+                expected_subject_token=tokenized_citizen_id,
+                expected_land_record_id=land_record_id,
+            )
+            return verification_result.is_valid
+
         if (
-            not land_record_id.strip()
-            or land_record_id.startswith(INVALID_LAND_RECORD_PREFIX)
+            land_record_id.startswith(INVALID_LAND_RECORD_PREFIX)
             or INVALID_SURVEY_NUMBER in land_record_id
         ):
             return False
@@ -171,13 +261,23 @@ class MockLandRegistryService:
 
         return True
 
+    def _is_vc_verification_enabled(self) -> bool:
+        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
+        if self._enable_vc_verification is not None:
+            return self._enable_vc_verification
+        if self._vc_verifier is not None:
+            return True
+        return get_enable_vc_proof_verification()
 
-def create_land_registry_service(
+
+def create_land_registry_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
+    enable_vc_verification: bool | None = None,
 ) -> LandRegistryService:
     """Factory creating appropriate land registry service implementation based on environment.
 
@@ -199,6 +299,8 @@ def create_land_registry_service(
             api_key=api_key,
             http_client=http_client,
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
     if endpoint_url and api_key:
@@ -207,6 +309,11 @@ def create_land_registry_service(
             api_key=api_key,
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            vc_verifier=vc_verifier,
+            enable_vc_verification=enable_vc_verification,
         )
 
-    return MockLandRegistryService()
+    return MockLandRegistryService(
+        vc_verifier=vc_verifier,
+        enable_vc_verification=enable_vc_verification,
+    )

@@ -280,9 +280,14 @@ class ClaimAdjudicator:
         """Executes sequential identity, land, AgriStack DCS, policy, and beneficiary checks."""
         extracted_payload = payload.extracted_payload
 
-        # 3. Sovereign Identity Registry Verification
-        is_identity_verified = await self._identity_service.verify_identity_token(
-            payload.tokenized_citizen_id
+        # 3. Sovereign Identity Registry Verification (with optional selective-disclosure VC proof)
+        is_identity_verified = (
+            await self._identity_service.verify_identity_token(
+                payload.tokenized_citizen_id,
+                vc_proof=payload.identity_vc_proof,
+            )
+            if payload.identity_vc_proof is not None
+            else await self._identity_service.verify_identity_token(payload.tokenized_citizen_id)
         )
         if not is_identity_verified:
             logger.warning(
@@ -293,12 +298,20 @@ class ClaimAdjudicator:
                 rejection_reason=RejectionReasonCode.IDENTITY_NOT_VERIFIED
             )
 
-        # 4. Cadastral Plot Ownership Verification
+        # 4. Cadastral Plot Ownership Verification (with optional selective-disclosure VC proof)
         survey_number = str(
             extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "LAND-REC-1002")
         )
-        is_land_verified = await self._land_service.verify_land_record(
-            payload.tokenized_citizen_id, survey_number
+        is_land_verified = (
+            await self._land_service.verify_land_record(
+                payload.tokenized_citizen_id,
+                survey_number,
+                vc_proof=payload.land_vc_proof,
+            )
+            if payload.land_vc_proof is not None
+            else await self._land_service.verify_land_record(
+                payload.tokenized_citizen_id, survey_number
+            )
         )
         if not is_land_verified:
             logger.warning(

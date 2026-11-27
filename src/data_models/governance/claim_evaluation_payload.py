@@ -15,6 +15,7 @@ from src.data_models.common import (
     SessionId,
     StrictBaseModel,
 )
+from src.data_models.dpi.verifiable_credential_proof import SelectiveDisclosureProofPayload
 from src.data_models.governance.extracted_entity_payload import ExtractedEntityPayload
 
 __all__ = ["ClaimEvaluationPayload"]
@@ -48,5 +49,19 @@ class ClaimEvaluationPayload(StrictBaseModel):
         description=(
             "In-memory ledger of approved (citizen_token, season) payouts for "
             "anti-double-dipping validation"
+        ),
+    )
+    identity_vc_proof: SelectiveDisclosureProofPayload | None = Field(
+        default=None,
+        description=(
+            "Optional ephemeral W3C selective-disclosure proof for is_verified_adult_farmer "
+            "(never passed to AI extraction or persisted to SQL)"
+        ),
+    )
+    land_vc_proof: SelectiveDisclosureProofPayload | None = Field(
+        default=None,
+        description=(
+            "Optional ephemeral W3C selective-disclosure proof for is_entitled_to_land_parcel "
+            "(never passed to AI extraction or persisted to SQL)"
         ),
     )

@@ -46,6 +46,7 @@ __all__ = [
     "get_caseworker_api_token",
     "get_database_url",
     "get_enable_sandbox_ui",
+    "get_enable_vc_proof_verification",
     "get_environment",
     "get_identity_api_key",
     "get_identity_endpoint",
@@ -60,6 +61,8 @@ __all__ = [
     "get_slm_api_key",
     "get_slm_endpoint",
     "get_slm_model_name",
+    "get_vc_verifier_api_key",
+    "get_vc_verifier_endpoint",
     "get_whatsapp_app_secret",
     "is_production",
     "validate_production_security_settings",
@@ -342,6 +345,57 @@ def get_max_audio_payload_bytes() -> int:
     return parsed_limit
 
 
+def get_enable_vc_proof_verification() -> bool:
+    """Returns whether opt-in W3C Verifiable Credential selective-disclosure checks are enabled.
+
+    Reads the optional 'ENABLE_VC_PROOF_VERIFICATION' boolean environment variable and defaults
+    to False across all environments to preserve 100% backward compatibility with standard
+    AgriStack UFSI and MOSIP registry flows unless explicitly enabled.
+
+    Raises:
+        ServiceConfigurationError: If 'ENABLE_VC_PROOF_VERIFICATION' is not a valid boolean.
+    """
+    raw_flag = os.getenv("ENABLE_VC_PROOF_VERIFICATION")
+    if raw_flag is None or not raw_flag.strip():
+        return False
+
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        return True
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+
+    raise ServiceConfigurationError(
+        "Environment variable 'ENABLE_VC_PROOF_VERIFICATION' has invalid boolean value "
+        f"'{raw_flag.strip()}'.",
+        service_name="vc_verifier",
+    )
+
+
+def get_vc_verifier_endpoint() -> str | None:
+    """Returns optional W3C Verifiable Credential / selective-disclosure verifier endpoint URL.
+
+    Required in production strictly when ENABLE_VC_PROOF_VERIFICATION=true.
+    """
+    return _get_service_setting(
+        "VC_VERIFIER_API_ENDPOINT",
+        "W3C Verifiable Credential Verifier Endpoint",
+        is_required_in_production=get_enable_vc_proof_verification(),
+    )
+
+
+def get_vc_verifier_api_key() -> str | None:
+    """Returns optional W3C Verifiable Credential verifier API key.
+
+    Required in production strictly when ENABLE_VC_PROOF_VERIFICATION=true.
+    """
+    return _get_service_setting(
+        "VC_VERIFIER_API_KEY",
+        "W3C Verifiable Credential Verifier API Key",
+        is_required_in_production=get_enable_vc_proof_verification(),
+    )
+
+
 def get_active_crop_season(reference_timestamp: datetime | None = None) -> str:
     """Resolves the active agricultural season from ACTIVE_CROP_SEASON or the UTC calendar.
 
@@ -512,6 +566,9 @@ def validate_production_security_settings(
     get_allow_external_llm_egress()
     get_slm_allowed_hosts()
     get_max_audio_payload_bytes()
+    if get_enable_vc_proof_verification():
+        get_vc_verifier_endpoint()
+        get_vc_verifier_api_key()
 
 
 # -----------------------------------------------------------------------------

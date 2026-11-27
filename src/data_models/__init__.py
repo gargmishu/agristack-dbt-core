@@ -47,6 +47,14 @@ from src.data_models.disbursement import (
     G2pConnectOnSearchPayload,
     G2pConnectRegistrySearchEnvelope,
 )
+from src.data_models.dpi import (
+    SelectiveDisclosurePredicate,
+    SelectiveDisclosureProofPayload,
+    VerifiableCredentialFormat,
+    VerifiableCredentialVerificationResult,
+    VerifiableCredentialVerificationStatus,
+    VerifiableCredentialVerifierProtocol,
+)
 from src.data_models.governance import (
     ExtractedEntityPayload,
     GovernanceOutcomePayload,
@@ -107,6 +115,8 @@ __all__ = [
     "PhoneNumberE164",
     "PublicAgentStandardizedIntakePayload",
     "RejectionReasonCode",
+    "SelectiveDisclosurePredicate",
+    "SelectiveDisclosureProofPayload",
     "SessionId",
     "SessionStatus",
     "SmsIngressPayload",
@@ -117,5 +127,9 @@ __all__ = [
     "UnprocessedInputContent",
     "UssdIngressPayload",
     "UtcTimestamp",
+    "VerifiableCredentialFormat",
+    "VerifiableCredentialVerificationResult",
+    "VerifiableCredentialVerificationStatus",
+    "VerifiableCredentialVerifierProtocol",
     "WhatsAppIngressPayload",
 ]

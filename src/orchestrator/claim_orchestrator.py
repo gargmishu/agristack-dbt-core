@@ -30,6 +30,7 @@ from src.data_models.common import (
     SessionId,
 )
 from src.data_models.disbursement import DisbursementCallbackPayload
+from src.data_models.dpi import SelectiveDisclosureProofPayload
 from src.data_models.governance import (
     ClaimEvaluationPayload,
     ExtractedEntityPayload,
@@ -133,13 +134,16 @@ class ClaimOrchestrator:
     # Primary Public Workflow Entrypoint
     # -------------------------------------------------------------------------
 
-    async def execute_orchestration_cycle(
+    async def execute_orchestration_cycle(  # noqa: PLR0913
         self,
         intake: PublicAgentStandardizedIntakePayload,
         extracted_entities: ExtractedEntityPayload,
         attempt_count: int = 1,
         approved_payouts_ledger: set[tuple[str, str]] | None = None,
         active_season: CropSeason | None = None,
+        *,
+        identity_vc_proof: SelectiveDisclosureProofPayload | None = None,
+        land_vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> OrchestrationExecutionResult:
         """Executes complete end-to-end orchestration pipeline across governance gates.
 
@@ -226,6 +230,8 @@ class ClaimOrchestrator:
             extracted_entities=effective_entities,
             active_season=resolved_season,
             approved_payouts_ledger=approved_payouts_ledger,
+            identity_vc_proof=identity_vc_proof,
+            land_vc_proof=land_vc_proof,
         )
 
         # Post-Decision Processing: Payment Dispatch or Caseworker Staging
@@ -627,13 +633,16 @@ class ClaimOrchestrator:
 
         return []
 
-    async def _adjudicate_claim(
+    async def _adjudicate_claim(  # noqa: PLR0913
         self,
         intake: PublicAgentStandardizedIntakePayload,
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
         active_season: CropSeason,
         approved_payouts_ledger: set[tuple[str, str]] | None,
+        *,
+        identity_vc_proof: SelectiveDisclosureProofPayload | None = None,
+        land_vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> GovernanceOutcomePayload:
         """Constructs context and invokes Gate 3 policy adjudication."""
         effective_payouts_ledger: set[tuple[str, str]] = set(approved_payouts_ledger or set())
@@ -647,6 +656,8 @@ class ClaimOrchestrator:
             extracted_payload=extracted_entities,
             active_season=active_season,
             approved_payouts_ledger=effective_payouts_ledger,
+            identity_vc_proof=identity_vc_proof,
+            land_vc_proof=land_vc_proof,
         )
         return await self._claim_adjudicator.evaluate_claim(claim_payload)
 

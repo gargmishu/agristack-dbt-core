@@ -42,6 +42,14 @@ from src.services.dpi.scheme_policy_service import (
     SchemePolicyService,
     create_scheme_policy_service,
 )
+from src.services.dpi.verifiable_credential_verifier import (
+    LiveVerifiableCredentialVerifier,
+    MockVerifiableCredentialVerifier,
+    VerifiableCredentialVerifierProtocol,
+    build_mock_selective_disclosure_proof,
+    compute_mock_vc_proof_value,
+    create_verifiable_credential_verifier,
+)
 
 __all__ = [
     "DEFAULT_G2P_PAYMENT_RECEIVER_ID",
@@ -58,18 +66,24 @@ __all__ = [
     "LiveLandRegistryService",
     "LivePaymentRailService",
     "LiveSchemePolicyService",
+    "LiveVerifiableCredentialVerifier",
     "MockBeneficiaryRegistryService",
     "MockCropVerificationService",
     "MockIdentityVerificationService",
     "MockLandRegistryService",
     "MockPaymentRailService",
     "MockSchemePolicyService",
+    "MockVerifiableCredentialVerifier",
     "PaymentRailService",
     "SchemePolicyService",
+    "VerifiableCredentialVerifierProtocol",
+    "build_mock_selective_disclosure_proof",
+    "compute_mock_vc_proof_value",
     "create_beneficiary_registry_service",
     "create_crop_verification_service",
     "create_identity_verification_service",
     "create_land_registry_service",
     "create_payment_rail_service",
     "create_scheme_policy_service",
+    "create_verifiable_credential_verifier",
 ]
