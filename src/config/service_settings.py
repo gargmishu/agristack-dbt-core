@@ -9,6 +9,7 @@ See: .agents/skills/zero-trust-security/SKILL.md (Section 2: Fail-Fast Configura
 
 import os
 import secrets
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Final
 
@@ -35,9 +36,11 @@ __all__ = [
     "get_agristack_dcs_api_key",
     "get_agristack_dcs_endpoint",
     "get_agristack_endpoint",
+    "get_audit_api_token",
     "get_bhashini_api_key",
     "get_bhashini_endpoint",
     "get_carrier_bearer_token",
+    "get_caseworker_api_token",
     "get_database_url",
     "get_enable_sandbox_ui",
     "get_environment",
@@ -286,12 +289,30 @@ def get_whatsapp_app_secret() -> str | None:
 
 
 def get_carrier_bearer_token() -> str | None:
-    """Returns telecom carrier webhook Bearer token from environment.
+    """Returns telecom carrier and payment callback webhook Bearer token from environment.
 
     Raises:
         ServiceConfigurationError: In production if 'CARRIER_BEARER_TOKEN' is missing or empty.
     """
     return _get_service_setting("CARRIER_BEARER_TOKEN", "Carrier Webhook Bearer Token")
+
+
+def get_caseworker_api_token() -> str | None:
+    """Returns district caseworker API Bearer token from environment.
+
+    Raises:
+        ServiceConfigurationError: In production if 'CASEWORKER_API_TOKEN' is missing or empty.
+    """
+    return _get_service_setting("CASEWORKER_API_TOKEN", "Caseworker API Bearer Token")
+
+
+def get_audit_api_token() -> str | None:
+    """Returns CAG statutory audit API Bearer token from environment.
+
+    Raises:
+        ServiceConfigurationError: In production if 'AUDIT_API_TOKEN' is missing or empty.
+    """
+    return _get_service_setting("AUDIT_API_TOKEN", "CAG Audit API Bearer Token")
 
 
 def get_enable_sandbox_ui() -> bool:
@@ -334,6 +355,8 @@ def validate_production_security_settings(
     *,
     whatsapp_app_secret: str | None = None,
     carrier_bearer_token: str | None = None,
+    caseworker_api_token: str | None = None,
+    audit_api_token: str | None = None,
     enable_sandbox_ui: bool | None = None,
 ) -> None:
     """Enforces fail-closed startup security invariants when ENVIRONMENT=production.
@@ -342,12 +365,16 @@ def validate_production_security_settings(
     1. 'AGRISTACK_PEPPER_SECRET' is configured and does not equal the development default.
     2. 'WHATSAPP_APP_SECRET' (or explicit override) is present and non-empty.
     3. 'CARRIER_BEARER_TOKEN' (or explicit override) is present and non-empty.
-    4. Interactive sandbox UI is strictly disabled ('ENABLE_SANDBOX_UI' is not truthy and
+    4. 'CASEWORKER_API_TOKEN' (or explicit override) is present and non-empty.
+    5. 'AUDIT_API_TOKEN' (or explicit override) is present and non-empty.
+    6. Interactive sandbox UI is strictly disabled ('ENABLE_SANDBOX_UI' is not truthy and
        explicit override is not True).
 
     Args:
         whatsapp_app_secret: Optional explicit WhatsApp webhook HMAC secret override.
         carrier_bearer_token: Optional explicit carrier webhook Bearer token override.
+        caseworker_api_token: Optional explicit caseworker API Bearer token override.
+        audit_api_token: Optional explicit CAG audit API Bearer token override.
         enable_sandbox_ui: Optional explicit interactive sandbox UI toggle override.
 
     Raises:
@@ -357,30 +384,34 @@ def validate_production_security_settings(
         return
 
     _validate_production_pepper_secret()
-
-    resolved_whatsapp_secret = (
-        whatsapp_app_secret.strip()
-        if whatsapp_app_secret is not None
-        else (get_whatsapp_app_secret() or "")
+    _validate_required_production_secret(
+        explicit_value=whatsapp_app_secret,
+        environment_loader=get_whatsapp_app_secret,
+        variable_name="WHATSAPP_APP_SECRET",
+        display_name="WhatsApp Webhook App Secret",
+        service_name="whatsapp",
     )
-    if not resolved_whatsapp_secret:
-        raise ServiceConfigurationError(
-            "Required production environment variable 'WHATSAPP_APP_SECRET' "
-            "(WhatsApp Webhook App Secret) is missing or empty.",
-            service_name="whatsapp",
-        )
-
-    resolved_carrier_token = (
-        carrier_bearer_token.strip()
-        if carrier_bearer_token is not None
-        else (get_carrier_bearer_token() or "")
+    _validate_required_production_secret(
+        explicit_value=carrier_bearer_token,
+        environment_loader=get_carrier_bearer_token,
+        variable_name="CARRIER_BEARER_TOKEN",
+        display_name="Carrier Webhook Bearer Token",
+        service_name="carrier",
     )
-    if not resolved_carrier_token:
-        raise ServiceConfigurationError(
-            "Required production environment variable 'CARRIER_BEARER_TOKEN' "
-            "(Carrier Webhook Bearer Token) is missing or empty.",
-            service_name="carrier",
-        )
+    _validate_required_production_secret(
+        explicit_value=caseworker_api_token,
+        environment_loader=get_caseworker_api_token,
+        variable_name="CASEWORKER_API_TOKEN",
+        display_name="Caseworker API Bearer Token",
+        service_name="caseworker",
+    )
+    _validate_required_production_secret(
+        explicit_value=audit_api_token,
+        environment_loader=get_audit_api_token,
+        variable_name="AUDIT_API_TOKEN",
+        display_name="CAG Audit API Bearer Token",
+        service_name="audit",
+    )
 
     resolved_sandbox_ui = (
         enable_sandbox_ui if enable_sandbox_ui is not None else get_enable_sandbox_ui()
@@ -396,6 +427,26 @@ def validate_production_security_settings(
 # -----------------------------------------------------------------------------
 # Private Helpers
 # -----------------------------------------------------------------------------
+
+
+def _validate_required_production_secret(
+    *,
+    explicit_value: str | None,
+    environment_loader: Callable[[], str | None],
+    variable_name: str,
+    display_name: str,
+    service_name: str,
+) -> None:
+    """Ensures a required production secret is non-empty via explicit override or environment."""
+    resolved_value = (
+        explicit_value.strip() if explicit_value is not None else (environment_loader() or "")
+    )
+    if not resolved_value:
+        raise ServiceConfigurationError(
+            f"Required production environment variable '{variable_name}' "
+            f"({display_name}) is missing or empty.",
+            service_name=service_name,
+        )
 
 
 def _validate_production_pepper_secret() -> None:

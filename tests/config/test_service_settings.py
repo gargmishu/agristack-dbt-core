@@ -12,9 +12,11 @@ from src.config.service_settings import (
     get_agristack_dcs_api_key,
     get_agristack_dcs_endpoint,
     get_agristack_endpoint,
+    get_audit_api_token,
     get_bhashini_api_key,
     get_bhashini_endpoint,
     get_carrier_bearer_token,
+    get_caseworker_api_token,
     get_enable_sandbox_ui,
     get_environment,
     get_identity_endpoint,
@@ -33,6 +35,8 @@ from src.errors.service_errors import ServiceConfigurationError
 PRODUCTION_PEPPER_SECRET: Final[str] = "prod_rotated_hsm_pepper_secret_2026_unique"  # noqa: S105
 PRODUCTION_WHATSAPP_SECRET: Final[str] = "prod_whatsapp_hmac_secret_2026"  # noqa: S105
 PRODUCTION_CARRIER_TOKEN: Final[str] = "prod_carrier_bearer_token_2026"  # noqa: S105
+PRODUCTION_CASEWORKER_TOKEN: Final[str] = "prod_caseworker_bearer_token_2026"  # noqa: S105
+PRODUCTION_AUDIT_TOKEN: Final[str] = "prod_audit_bearer_token_2026"  # noqa: S105
 
 
 def test_environment_default_and_is_production(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,27 +150,41 @@ def test_service_settings_production_fail_fast_all_services(
         get_payment_endpoint()
 
 
-def test_webhook_auth_settings_non_production_and_production(
+def test_webhook_and_endpoint_auth_settings_non_production_and_production(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
     monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("CASEWORKER_API_TOKEN", raising=False)
+    monkeypatch.delenv("AUDIT_API_TOKEN", raising=False)
     assert get_whatsapp_app_secret() is None
     assert get_carrier_bearer_token() is None
+    assert get_caseworker_api_token() is None
+    assert get_audit_api_token() is None
 
     monkeypatch.setenv("WHATSAPP_APP_SECRET", f"  {PRODUCTION_WHATSAPP_SECRET}  ")
     monkeypatch.setenv("CARRIER_BEARER_TOKEN", f"  {PRODUCTION_CARRIER_TOKEN}  ")
+    monkeypatch.setenv("CASEWORKER_API_TOKEN", f"  {PRODUCTION_CASEWORKER_TOKEN}  ")
+    monkeypatch.setenv("AUDIT_API_TOKEN", f"  {PRODUCTION_AUDIT_TOKEN}  ")
     assert get_whatsapp_app_secret() == PRODUCTION_WHATSAPP_SECRET
     assert get_carrier_bearer_token() == PRODUCTION_CARRIER_TOKEN
+    assert get_caseworker_api_token() == PRODUCTION_CASEWORKER_TOKEN
+    assert get_audit_api_token() == PRODUCTION_AUDIT_TOKEN
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
     monkeypatch.setenv("CARRIER_BEARER_TOKEN", "   ")
+    monkeypatch.delenv("CASEWORKER_API_TOKEN", raising=False)
+    monkeypatch.setenv("AUDIT_API_TOKEN", "   ")
     with pytest.raises(ServiceConfigurationError, match="WHATSAPP_APP_SECRET"):
         get_whatsapp_app_secret()
     with pytest.raises(ServiceConfigurationError, match="CARRIER_BEARER_TOKEN"):
         get_carrier_bearer_token()
+    with pytest.raises(ServiceConfigurationError, match="CASEWORKER_API_TOKEN"):
+        get_caseworker_api_token()
+    with pytest.raises(ServiceConfigurationError, match="AUDIT_API_TOKEN"):
+        get_audit_api_token()
 
 
 @pytest.mark.parametrize(
@@ -224,6 +242,8 @@ def test_validate_production_security_settings_noop_in_development(
     monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", DEV_DEFAULT_PEPPER_SECRET)
     monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
     monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("CASEWORKER_API_TOKEN", raising=False)
+    monkeypatch.delenv("AUDIT_API_TOKEN", raising=False)
     monkeypatch.setenv("ENABLE_SANDBOX_UI", "true")
 
     validate_production_security_settings()
@@ -236,6 +256,8 @@ def test_validate_production_security_settings_passes_when_hardened(
     monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
     monkeypatch.setenv("WHATSAPP_APP_SECRET", PRODUCTION_WHATSAPP_SECRET)
     monkeypatch.setenv("CARRIER_BEARER_TOKEN", PRODUCTION_CARRIER_TOKEN)
+    monkeypatch.setenv("CASEWORKER_API_TOKEN", PRODUCTION_CASEWORKER_TOKEN)
+    monkeypatch.setenv("AUDIT_API_TOKEN", PRODUCTION_AUDIT_TOKEN)
     monkeypatch.delenv("ENABLE_SANDBOX_UI", raising=False)
 
     validate_production_security_settings()
@@ -249,6 +271,8 @@ def test_validate_production_security_settings_passes_when_hardened(
         ("AGRISTACK_PEPPER_SECRET", DEV_DEFAULT_PEPPER_SECRET, "AGRISTACK_PEPPER_SECRET"),
         ("WHATSAPP_APP_SECRET", None, "WHATSAPP_APP_SECRET"),
         ("CARRIER_BEARER_TOKEN", None, "CARRIER_BEARER_TOKEN"),
+        ("CASEWORKER_API_TOKEN", None, "CASEWORKER_API_TOKEN"),
+        ("AUDIT_API_TOKEN", None, "AUDIT_API_TOKEN"),
         ("ENABLE_SANDBOX_UI", "true", "ENABLE_SANDBOX_UI"),
     ],
 )
@@ -262,6 +286,8 @@ def test_validate_production_security_settings_fails_closed(
     monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", PRODUCTION_PEPPER_SECRET)
     monkeypatch.setenv("WHATSAPP_APP_SECRET", PRODUCTION_WHATSAPP_SECRET)
     monkeypatch.setenv("CARRIER_BEARER_TOKEN", PRODUCTION_CARRIER_TOKEN)
+    monkeypatch.setenv("CASEWORKER_API_TOKEN", PRODUCTION_CASEWORKER_TOKEN)
+    monkeypatch.setenv("AUDIT_API_TOKEN", PRODUCTION_AUDIT_TOKEN)
     monkeypatch.setenv("ENABLE_SANDBOX_UI", "false")
 
     if override_value is None:

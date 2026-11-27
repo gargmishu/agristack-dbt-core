@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Final
 
@@ -22,9 +23,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 
 from src.config import (
+    get_audit_api_token,
     get_carrier_bearer_token,
+    get_caseworker_api_token,
     get_enable_sandbox_ui,
     get_whatsapp_app_secret,
+    is_production,
     validate_production_security_settings,
 )
 from src.connectors import (
@@ -238,16 +242,16 @@ class PublicAgentHttpServer:
         sandbox_renderer: PublicAgentSandboxRenderer | None = None,
         whatsapp_app_secret: str | None = None,
         carrier_bearer_token: str | None = None,
+        caseworker_api_token: str | None = None,
+        audit_api_token: str | None = None,
         enable_sandbox_ui: bool | None = None,
     ) -> None:
         """Initializes the Public Agent HTTP server and wires all Layer 1-4 collaborators."""
-        (
-            resolved_whatsapp_secret,
-            resolved_carrier_token,
-            resolved_enable_sandbox_ui,
-        ) = _resolve_http_security_settings(
+        security_settings = _resolve_http_security_settings(
             whatsapp_app_secret=whatsapp_app_secret,
             carrier_bearer_token=carrier_bearer_token,
+            caseworker_api_token=caseworker_api_token,
+            audit_api_token=audit_api_token,
             enable_sandbox_ui=enable_sandbox_ui,
         )
         self._case_management_service = case_management_service or CaseManagementService()
@@ -281,9 +285,11 @@ class PublicAgentHttpServer:
         self._sms_connector = sms_connector or SmsConnector()
         self._g2p_connect_mapper = g2p_connect_mapper or G2pConnectMapperService.from_env()
         self._sandbox_renderer = sandbox_renderer or PublicAgentSandboxRenderer()
-        self._whatsapp_app_secret = resolved_whatsapp_secret
-        self._carrier_bearer_token = resolved_carrier_token
-        self._enable_sandbox_ui = resolved_enable_sandbox_ui
+        self._whatsapp_app_secret = security_settings.whatsapp_app_secret
+        self._carrier_bearer_token = security_settings.carrier_bearer_token
+        self._caseworker_api_token = security_settings.caseworker_api_token
+        self._audit_api_token = security_settings.audit_api_token
+        self._enable_sandbox_ui = security_settings.enable_sandbox_ui
         self._app = self._build_fastapi_app()
 
     # -------------------------------------------------------------------------
@@ -420,8 +426,16 @@ class PublicAgentHttpServer:
         validated_payload = await self._sms_connector.process_inbound_sms(payload_mapping)
         return await self._execute_ingress_pipeline(incoming_request, validated_payload)
 
-    async def handle_list_staged_cases(self) -> JSONResponse:
+    async def handle_list_staged_cases(self, incoming_request: Request) -> JSONResponse:
         """Lists all escalated claims currently staged in the district caseworker queue."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._caseworker_api_token,
+            endpoint_role="Caseworker API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
         staged_cases = [
             case_item.model_dump(mode="json")
             for case_item in self._case_management_service.list_staged_cases()
@@ -435,6 +449,14 @@ class PublicAgentHttpServer:
         self, escalation_case_id: str, incoming_request: Request
     ) -> JSONResponse:
         """Processes a district officer manual review decision on a staged escalation ticket."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._caseworker_api_token,
+            endpoint_role="Caseworker API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
         payload_mapping = await self._parse_json_mapping(incoming_request)
         review_outcome = CaseworkerReviewOutcomePayload.model_validate(payload_mapping)
         if review_outcome.escalation_case_id != escalation_case_id:
@@ -521,16 +543,32 @@ class PublicAgentHttpServer:
 
         return self._reconcile_and_build_callback_response(callback_payload)
 
-    async def handle_audit_funnel(self) -> JSONResponse:
+    async def handle_audit_funnel(self, incoming_request: Request) -> JSONResponse:
         """Returns the window-deduplicated Citizen Journey Funnel analytical rows."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._audit_api_token,
+            endpoint_role="CAG Audit API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
         funnel_rows = self._ledger_persistence_service.fetch_deduplicated_citizen_journey_funnel()
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content={"funnel_rows": funnel_rows},
         )
 
-    async def handle_audit_history(self, claim_id: str) -> JSONResponse:
+    async def handle_audit_history(self, claim_id: str, incoming_request: Request) -> JSONResponse:
         """Returns the immutable SQL trigger governance audit trail for a specific claim."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._audit_api_token,
+            endpoint_role="CAG Audit API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
         audit_history = self._ledger_persistence_service.fetch_governance_audit_history(
             claim_id=claim_id
         )
@@ -740,17 +778,49 @@ class PublicAgentHttpServer:
 
     def _verify_bearer_token_if_configured(self, incoming_request: Request) -> JSONResponse | None:
         """Verifies Authorization Bearer token when carrier_bearer_token is configured."""
-        if self._carrier_bearer_token is None:
+        return self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._carrier_bearer_token,
+            endpoint_role="Carrier",
+            is_webhook=True,
+        )
+
+    def _verify_endpoint_bearer_token(
+        self,
+        *,
+        incoming_request: Request,
+        expected_token: str | None,
+        endpoint_role: str,
+        is_webhook: bool = False,
+    ) -> JSONResponse | None:
+        """Verifies timing-safe Authorization Bearer token when configured or in production."""
+        error_type = (
+            "https://api.agristack.gov.in/errors/unauthorized-webhook"
+            if is_webhook
+            else "https://api.agristack.gov.in/errors/unauthorized-api-request"
+        )
+        error_title = "Unauthorized Carrier Webhook" if is_webhook else "Unauthorized API Request"
+        if expected_token is None:
+            if is_production():
+                return self._build_problem_response(
+                    http_status=HTTPStatus.UNAUTHORIZED,
+                    error_type=error_type,
+                    title=error_title,
+                    detail=f"{endpoint_role} authentication token is not configured in production.",
+                )
             return None
 
         auth_header = incoming_request.headers.get(_AUTHORIZATION_HEADER_NAME)
         is_valid_token = CarrierAuthValidator.validate_carrier_bearer_token(
             auth_header=auth_header,
-            expected_token=self._carrier_bearer_token,
+            expected_token=expected_token,
         )
         if not is_valid_token:
-            return self._build_unauthorized_response(
-                "Invalid or missing Carrier Bearer token in Authorization header."
+            return self._build_problem_response(
+                http_status=HTTPStatus.UNAUTHORIZED,
+                error_type=error_type,
+                title=error_title,
+                detail=f"Invalid or missing {endpoint_role} Bearer token in Authorization header.",
             )
         return None
 
@@ -936,44 +1006,60 @@ class PublicAgentHttpServer:
         }
 
 
-def create_public_agent_http_app(
+def create_public_agent_http_app(  # noqa: PLR0913
     whatsapp_app_secret: str | None = None,
     carrier_bearer_token: str | None = None,
     database_url: str | None = None,
     enable_sandbox_ui: bool | None = None,
+    caseworker_api_token: str | None = None,
+    audit_api_token: str | None = None,
 ) -> FastAPI:
     """Factory function constructing the FastAPI application for Uvicorn ASGI workers.
 
-    Loads WHATSAPP_APP_SECRET, CARRIER_BEARER_TOKEN, and ENABLE_SANDBOX_UI from environment
-    variables when explicit keyword arguments are omitted, and enforces fail-closed startup
-    security invariants before initializing persistence or collaborators in production.
+    Loads WHATSAPP_APP_SECRET, CARRIER_BEARER_TOKEN, CASEWORKER_API_TOKEN, AUDIT_API_TOKEN,
+    and ENABLE_SANDBOX_UI from environment variables when explicit keyword arguments are omitted,
+    and enforces fail-closed startup security invariants before initializing persistence or
+    collaborators in production.
     """
-    (
-        resolved_whatsapp_secret,
-        resolved_carrier_token,
-        resolved_enable_sandbox_ui,
-    ) = _resolve_http_security_settings(
+    security_settings = _resolve_http_security_settings(
         whatsapp_app_secret=whatsapp_app_secret,
         carrier_bearer_token=carrier_bearer_token,
+        caseworker_api_token=caseworker_api_token,
+        audit_api_token=audit_api_token,
         enable_sandbox_ui=enable_sandbox_ui,
     )
     persistence_service = LedgerPersistenceService(database_url=database_url)
     server = PublicAgentHttpServer(
         ledger_persistence_service=persistence_service,
-        whatsapp_app_secret=resolved_whatsapp_secret,
-        carrier_bearer_token=resolved_carrier_token,
-        enable_sandbox_ui=resolved_enable_sandbox_ui,
+        whatsapp_app_secret=security_settings.whatsapp_app_secret,
+        carrier_bearer_token=security_settings.carrier_bearer_token,
+        caseworker_api_token=security_settings.caseworker_api_token,
+        audit_api_token=security_settings.audit_api_token,
+        enable_sandbox_ui=security_settings.enable_sandbox_ui,
     )
     return server.app
+
+
+@dataclass(frozen=True)
+class _ResolvedHttpSecuritySettings:
+    """Resolved HTTP authentication secrets and sandbox UI flag after env/kwarg reconciliation."""
+
+    whatsapp_app_secret: str | None
+    carrier_bearer_token: str | None
+    caseworker_api_token: str | None
+    audit_api_token: str | None
+    enable_sandbox_ui: bool
 
 
 def _resolve_http_security_settings(
     *,
     whatsapp_app_secret: str | None,
     carrier_bearer_token: str | None,
+    caseworker_api_token: str | None,
+    audit_api_token: str | None,
     enable_sandbox_ui: bool | None,
-) -> tuple[str | None, str | None, bool]:
-    """Resolves webhook auth and sandbox UI settings from kwargs or env with fail-closed checks."""
+) -> _ResolvedHttpSecuritySettings:
+    """Resolves HTTP auth and sandbox UI settings from kwargs or env with fail-closed checks."""
     resolved_whatsapp_secret = (
         (whatsapp_app_secret.strip() or None)
         if whatsapp_app_secret is not None
@@ -984,12 +1070,28 @@ def _resolve_http_security_settings(
         if carrier_bearer_token is not None
         else get_carrier_bearer_token()
     )
+    resolved_caseworker_token = (
+        (caseworker_api_token.strip() or None)
+        if caseworker_api_token is not None
+        else get_caseworker_api_token()
+    )
+    resolved_audit_token = (
+        (audit_api_token.strip() or None) if audit_api_token is not None else get_audit_api_token()
+    )
     resolved_enable_sandbox_ui = (
         enable_sandbox_ui if enable_sandbox_ui is not None else get_enable_sandbox_ui()
     )
     validate_production_security_settings(
         whatsapp_app_secret=resolved_whatsapp_secret or "",
         carrier_bearer_token=resolved_carrier_token or "",
+        caseworker_api_token=resolved_caseworker_token or "",
+        audit_api_token=resolved_audit_token or "",
         enable_sandbox_ui=resolved_enable_sandbox_ui,
     )
-    return resolved_whatsapp_secret, resolved_carrier_token, resolved_enable_sandbox_ui
+    return _ResolvedHttpSecuritySettings(
+        whatsapp_app_secret=resolved_whatsapp_secret,
+        carrier_bearer_token=resolved_carrier_token,
+        caseworker_api_token=resolved_caseworker_token,
+        audit_api_token=resolved_audit_token,
+        enable_sandbox_ui=resolved_enable_sandbox_ui,
+    )
