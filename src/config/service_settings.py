@@ -7,6 +7,7 @@ See: decisions/step3.7_live_service_integration.md
 See: .agents/skills/zero-trust-security/SKILL.md (Section 2: Fail-Fast Configuration)
 """
 
+import math
 import os
 import secrets
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from src.errors.service_errors import ServiceConfigurationError
 # defaults; strictly rejected when ENVIRONMENT=production (never used as a runtime fallback).
 DEV_DEFAULT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
 DEFAULT_MAX_AUDIO_PAYLOAD_BYTES: Final[int] = 5 * 1024 * 1024
+DEFAULT_SLM_TIMEOUT_SECONDS: Final[float] = 2.0
 
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
@@ -32,6 +34,7 @@ _FALSY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "o
 
 __all__ = [
     "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
+    "DEFAULT_SLM_TIMEOUT_SECONDS",
     "DEV_DEFAULT_PEPPER_SECRET",
     "get_active_crop_season",
     "get_agristack_api_key",
@@ -61,6 +64,7 @@ __all__ = [
     "get_slm_api_key",
     "get_slm_endpoint",
     "get_slm_model_name",
+    "get_slm_timeout_seconds",
     "get_vc_verifier_api_key",
     "get_vc_verifier_endpoint",
     "get_whatsapp_app_secret",
@@ -261,6 +265,38 @@ def get_slm_model_name() -> str | None:
     # in production deployments.
     raw_model = os.getenv("SLM_MODEL_NAME")
     return raw_model.strip() if raw_model and raw_model.strip() else None
+
+
+def get_slm_timeout_seconds() -> float:
+    """Returns per-request HTTP timeout in seconds for live SLM extraction calls.
+
+    Reads the optional 'SLM_TIMEOUT_SECONDS' environment variable and defaults to
+    DEFAULT_SLM_TIMEOUT_SECONDS (2.0s). Increase (for example 10.0-15.0s) when running
+    local air-gapped workstation inference engines on CPU or unified-memory hardware.
+
+    Raises:
+        ServiceConfigurationError: If 'SLM_TIMEOUT_SECONDS' is not a finite positive float.
+    """
+    raw_timeout = os.getenv("SLM_TIMEOUT_SECONDS")
+    if raw_timeout is None or not raw_timeout.strip():
+        return DEFAULT_SLM_TIMEOUT_SECONDS
+
+    try:
+        parsed_timeout = float(raw_timeout.strip())
+    except ValueError as error:
+        raise ServiceConfigurationError(
+            "Environment variable 'SLM_TIMEOUT_SECONDS' must be a positive number, "
+            f"got '{raw_timeout.strip()}'.",
+            service_name="sovereign_slm",
+        ) from error
+
+    if not math.isfinite(parsed_timeout) or parsed_timeout <= 0.0:
+        raise ServiceConfigurationError(
+            "Environment variable 'SLM_TIMEOUT_SECONDS' must be a finite positive number, "
+            f"got '{raw_timeout.strip()}'.",
+            service_name="sovereign_slm",
+        )
+    return parsed_timeout
 
 
 def get_allow_external_llm_egress() -> bool:

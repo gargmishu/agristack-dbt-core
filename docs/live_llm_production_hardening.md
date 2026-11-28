@@ -12,7 +12,7 @@ Tracks open engineering, security, and operational items required before cutting
 | `LLM-02` | Layer 3 Gate 1 Intake Gateway & Layer 4 Multi-Turn Orchestration | P1 | Open | Inject active session pending-slot context and multilingual few-shot calibration into live structured JSON-schema prompts for single-word citizen replies. |
 | `LLM-03` | Layer 3 SLM Entity Extraction Pipeline | P1 | Open | Benchmark confidence-score calibration and schema parity between dedicated sovereign SLM extraction endpoints and external chat-completions JSON-schema gateways. |
 | `LLM-04` | Layer 2/3 Zero-Trust Perimeter & Outbound LLM Envelope | P0 | Partial | Enforce outbound Zero-PII payload verification and provider zero-data-retention guarantees prior to transmitting citizen transcripts to external LLM endpoints. |
-| `LLM-05` | Layer 3 Service Resolution & Interactive Sandbox Runtime | P1 | Partial | Gate external hosted LLM activation behind an explicit sovereign data-residency compliance flag and sandbox preflight check. |
+| `LLM-05` | Layer 3 Service Resolution & Interactive Sandbox Runtime | P1 | Done | Gate external hosted LLM activation behind an explicit sovereign data-residency compliance flag and sandbox preflight check. |
 | `LLM-06` | Layer 3 Speech-to-Text (ASR), Translation (NMT) & Speech Synthesis (TTS) Adapter | P1 | Partial | Validate live audio streaming timeouts, payload size caps, and pre-LLM transcript PII redaction buffers against live speech inference gateways. |
 
 ---
@@ -54,7 +54,7 @@ Tracks open engineering, security, and operational items required before cutting
 * **Why Required:** State Data Centre deployments require explicit sovereign data-residency approval before routing citizen text outside in-country sovereign GPU clusters, while local developers need an explicit opt-in preflight when testing live external LLM keys in the sandbox.
 * **Checklist:**
   - [x] Add an explicit sovereign residency policy setting governing whether external hosted LLM endpoints are permitted in a given deployment tier.
-  - [ ] Add a live-LLM preflight connectivity and residency banner to the interactive multichannel sandbox launcher when non-placeholder LLM credentials are detected.
+  - [x] Add a live-LLM preflight connectivity and residency banner to the interactive multichannel sandbox launcher when non-placeholder LLM credentials are detected.
 
 ### `LLM-06` — Live Speech-to-Text (ASR), Translation (NMT) & Speech Synthesis (TTS) Guardrails
 * **Architectural Boundary:** Layer 3 Speech & Translation Adapter & Layer 4 Voice Notification Synthesis.

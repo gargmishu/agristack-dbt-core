@@ -206,6 +206,7 @@ Loopback hosts (`127.0.0.1`, `localhost`, `::1`) are treated as sovereign withou
 SLM_API_ENDPOINT="http://127.0.0.1:11434/v1/chat/completions" \
 SLM_API_KEY="local-airgapped-token" \
 SLM_MODEL_NAME="<local-open-weights-model>" \
+SLM_TIMEOUT_SECONDS=15 \
 PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
 ```
 

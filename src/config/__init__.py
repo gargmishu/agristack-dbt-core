@@ -17,6 +17,7 @@ from src.config.channel_settings import (
 )
 from src.config.service_settings import (
     DEFAULT_MAX_AUDIO_PAYLOAD_BYTES,
+    DEFAULT_SLM_TIMEOUT_SECONDS,
     DEV_DEFAULT_PEPPER_SECRET,
     get_active_crop_season,
     get_agristack_api_key,
@@ -45,6 +46,7 @@ from src.config.service_settings import (
     get_slm_api_key,
     get_slm_endpoint,
     get_slm_model_name,
+    get_slm_timeout_seconds,
     get_vc_verifier_api_key,
     get_vc_verifier_endpoint,
     get_whatsapp_app_secret,
@@ -56,6 +58,7 @@ __all__ = [
     "DEFAULT_HELPLINE_NUMBER",
     "DEFAULT_IVR_INTERFACE",
     "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
+    "DEFAULT_SLM_TIMEOUT_SECONDS",
     "DEFAULT_SMS_INTERFACE",
     "DEFAULT_USSD_INTERFACE",
     "DEFAULT_WHATSAPP_INTERFACE",
@@ -92,6 +95,7 @@ __all__ = [
     "get_slm_api_key",
     "get_slm_endpoint",
     "get_slm_model_name",
+    "get_slm_timeout_seconds",
     "get_sms_interface_id",
     "get_ussd_interface_id",
     "get_vc_verifier_api_key",

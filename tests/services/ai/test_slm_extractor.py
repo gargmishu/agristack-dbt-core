@@ -17,6 +17,7 @@ from src.services.ai import (
     LiveSlmExtractor,
     MockSlmExtractor,
     create_slm_extractor,
+    inspect_slm_runtime_preflight,
 )
 from src.services.ai.ai_mock_fixtures import MOCK_SLM_RULES
 
@@ -682,3 +683,59 @@ async def test_live_slm_extractor_allows_allowlisted_external_and_sovereign_host
     with pytest.raises(ServiceConfigurationError, match="not permitted by SLM_ALLOWED_HOSTS"):
         await sovereign_extractor.extract_entities("sess_allow_4", "Karnal wheat", "hi-IN")
     assert dispatched_requests == expected_three_dispatches
+
+
+def test_create_slm_extractor_and_preflight_respect_slm_timeout_and_residency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies SLM_TIMEOUT_SECONDS binding and LIVE/MOCK preflight residency classification."""
+    expected_env_timeout = 15.0
+    expected_explicit_timeout = 7.5
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("SLM_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("SLM_API_KEY", raising=False)
+    monkeypatch.delenv("SLM_MODEL_NAME", raising=False)
+    monkeypatch.delenv("ALLOW_EXTERNAL_LLM_EGRESS", raising=False)
+    monkeypatch.delenv("SLM_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("SLM_TIMEOUT_SECONDS", "15")
+
+    mock_preflight = inspect_slm_runtime_preflight()
+    assert mock_preflight.mode == "MOCK"
+    assert mock_preflight.timeout_seconds == expected_env_timeout
+    assert "OFFLINE_HERMETIC" in mock_preflight.residency_policy
+
+    monkeypatch.setenv("SLM_API_ENDPOINT", "http://127.0.0.1:11434/v1/chat/completions")
+    monkeypatch.setenv("SLM_API_KEY", "local-airgapped-token")
+    monkeypatch.setenv("SLM_MODEL_NAME", "sovereign-indic-slm-7b")
+
+    loopback_preflight = inspect_slm_runtime_preflight()
+    assert loopback_preflight.mode == "LIVE"
+    assert loopback_preflight.endpoint_url == "http://127.0.0.1:11434/v1/chat/completions"
+    assert loopback_preflight.model_name == "sovereign-indic-slm-7b"
+    assert loopback_preflight.timeout_seconds == expected_env_timeout
+    assert "SOVEREIGN_LOOPBACK" in loopback_preflight.residency_policy
+
+    live_from_env = create_slm_extractor()
+    assert isinstance(live_from_env, LiveSlmExtractor)
+    assert live_from_env._transport._config.timeout_seconds == expected_env_timeout  # noqa: SLF001
+
+    live_override = create_slm_extractor(timeout_seconds=expected_explicit_timeout)
+    assert isinstance(live_override, LiveSlmExtractor)
+    assert (
+        live_override._transport._config.timeout_seconds == expected_explicit_timeout  # noqa: SLF001
+    )
+
+    monkeypatch.setenv("SLM_API_ENDPOINT", "https://slm.state-agri.nic.in/v1")
+    sovereign_preflight = inspect_slm_runtime_preflight()
+    assert "SOVEREIGN_DOMAIN" in sovereign_preflight.residency_policy
+
+    monkeypatch.setenv("SLM_API_ENDPOINT", "https://api.external-llm.example/v1/chat/completions")
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "false")
+    with pytest.raises(ServiceConfigurationError, match="ALLOW_EXTERNAL_LLM_EGRESS=false"):
+        inspect_slm_runtime_preflight()
+
+    monkeypatch.setenv("ALLOW_EXTERNAL_LLM_EGRESS", "true")
+    monkeypatch.setenv("SLM_ALLOWED_HOSTS", "api.external-llm.example")
+    external_preflight = inspect_slm_runtime_preflight()
+    assert "EXTERNAL_ALLOWLISTED" in external_preflight.residency_policy

@@ -13,17 +13,23 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 from typing import Final
+from urllib.parse import urlsplit
 
 import uvicorn
 
 from src.public_agent import create_public_agent_http_app
+from src.services.ai.slm_extractor import SlmRuntimePreflight, inspect_slm_runtime_preflight
 
 SANDBOX_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 8000
 DEFAULT_DATABASE_URL: Final[str] = "sqlite:///:memory:"
 BANNER_WIDTH: Final[int] = 84
+PREFLIGHT_PROBE_TIMEOUT_SECONDS: Final[float] = 1.0
+DEFAULT_HTTP_PORT: Final[int] = 80
+DEFAULT_HTTPS_PORT: Final[int] = 443
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -57,40 +63,109 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional Carrier Bearer token to enforce Authorization header verification.",
     )
+    parser.add_argument(
+        "--slm-timeout",
+        type=float,
+        default=None,
+        help=(
+            "Optional live SLM request timeout in seconds (overrides SLM_TIMEOUT_SECONDS; "
+            "recommended 10-15s for local workstation models)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-slm-probe",
+        action="store_true",
+        help="Skip the startup TCP reachability probe when live SLM mode is configured.",
+    )
     return parser
 
 
-def _configure_sandbox_environment() -> None:
+def _configure_sandbox_environment(*, slm_timeout: float | None = None) -> None:
     """Configures local sandbox environment defaults when variables are not already set."""
     os.environ.setdefault("AGRISTACK_PEPPER_SECRET", SANDBOX_PEPPER_SECRET)
     os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "120")
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "40")
     os.environ.setdefault("ENVIRONMENT", "development")
-    # TODO(docs/live_llm_production_hardening.md#LLM-05): Add an explicit CLI flag and
-    # residency preflight check when opting the interactive sandbox into live external LLM
-    # chat-completions endpoints.
     os.environ.setdefault("SERVICE_RUNTIME_MODE", "MOCK")
+    if slm_timeout is not None:
+        os.environ["SLM_TIMEOUT_SECONDS"] = str(slm_timeout)
 
 
-def _print_startup_banner(host: str, port: int, database_url: str) -> None:
-    """Prints clickable local URLs for the interactive citizen webapp and OpenAPI docs."""
+def _probe_slm_endpoint_reachability(
+    endpoint_url: str,
+    *,
+    probe_timeout_seconds: float = PREFLIGHT_PROBE_TIMEOUT_SECONDS,
+) -> tuple[bool, str]:
+    """Performs a lightweight TCP connect check against the configured live SLM endpoint."""
+    parsed_url = urlsplit(endpoint_url)
+    target_host = parsed_url.hostname
+    if not target_host:
+        return False, "UNREACHABLE (invalid endpoint hostname)"
+
+    default_port = DEFAULT_HTTPS_PORT if parsed_url.scheme.lower() == "https" else DEFAULT_HTTP_PORT
+    target_port = parsed_url.port or default_port
+    try:
+        with socket.create_connection((target_host, target_port), timeout=probe_timeout_seconds):
+            return True, f"REACHABLE ({target_host}:{target_port})"
+    except OSError as error:
+        return (
+            False,
+            f"UNREACHABLE ({target_host}:{target_port} — {error}; start local SLM before claims)",
+        )
+
+
+def _print_startup_banner(
+    *,
+    host: str,
+    port: int,
+    database_url: str,
+    slm_preflight: SlmRuntimePreflight,
+    slm_connectivity_status: str | None = None,
+) -> None:
+    """Prints clickable local URLs and SLM runtime/residency preflight status."""
     base_url = f"http://{host}:{port}"
     print(f"\n{'=' * BANNER_WIDTH}")
     print("  AGRISTACK DBT CORE — CITIZEN MULTICHANNEL EXPERIENCE WEBAPP")
     print(f"{'=' * BANNER_WIDTH}")
     print(f"  Citizen Multichannel App   : {base_url}/  (also at {base_url}/sandbox)")
     print(f"  Swagger OpenAPI Reference  : {base_url}/docs")
-    print(f"  Container Liveness Probe   : {base_url}/healthz")
+    print(f"  Container Readiness Probe  : {base_url}/readyz  (liveness: {base_url}/healthz)")
     print(f"  Relational Audit Ledger    : {database_url}")
+    if slm_preflight.mode == "LIVE":
+        model_label = slm_preflight.model_name or "rpc-default"
+        print(
+            f"  SLM Extraction Runtime     : LIVE (model={model_label}, "
+            f"timeout={slm_preflight.timeout_seconds:g}s)"
+        )
+        print(f"  SLM Inference Endpoint     : {slm_preflight.endpoint_url}")
+        print(f"  SLM Residency Policy       : {slm_preflight.residency_policy}")
+        if slm_connectivity_status is not None:
+            print(f"  SLM Connectivity Preflight : {slm_connectivity_status}")
+    else:
+        print(
+            "  SLM Extraction Runtime     : MOCK (offline parser; set SLM_API_ENDPOINT + "
+            "SLM_API_KEY + SLM_MODEL_NAME for live)"
+        )
+        print(f"  SLM Residency Policy       : {slm_preflight.residency_policy}")
     print(f"{'=' * BANNER_WIDTH}\n")
 
 
 def launch_e2e_webapp() -> None:
-    """Parses CLI flags, initializes the FastAPI sandbox app, and starts Uvicorn."""
+    """Parses CLI flags, validates SLM preflight policy, and starts Uvicorn."""
     argument_parser = _build_argument_parser()
     parsed_arguments = argument_parser.parse_args()
 
-    _configure_sandbox_environment()
+    _configure_sandbox_environment(slm_timeout=parsed_arguments.slm_timeout)
+    slm_preflight = inspect_slm_runtime_preflight()
+    slm_connectivity_status: str | None = None
+    if slm_preflight.mode == "LIVE" and slm_preflight.endpoint_url:
+        if parsed_arguments.skip_slm_probe:
+            slm_connectivity_status = "SKIPPED (--skip-slm-probe)"
+        else:
+            _, slm_connectivity_status = _probe_slm_endpoint_reachability(
+                slm_preflight.endpoint_url
+            )
+
     fastapi_app = create_public_agent_http_app(
         whatsapp_app_secret=parsed_arguments.whatsapp_secret,
         carrier_bearer_token=parsed_arguments.bearer_token,
@@ -101,6 +176,8 @@ def launch_e2e_webapp() -> None:
         host=parsed_arguments.host,
         port=parsed_arguments.port,
         database_url=parsed_arguments.database_url,
+        slm_preflight=slm_preflight,
+        slm_connectivity_status=slm_connectivity_status,
     )
     uvicorn.run(
         fastapi_app,

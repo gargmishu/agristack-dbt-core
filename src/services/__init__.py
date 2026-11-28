@@ -7,8 +7,10 @@ from src.services.ai import (
     MockBhashiniService,
     MockSlmExtractor,
     SlmExtractor,
+    SlmRuntimePreflight,
     create_bhashini_service,
     create_slm_extractor,
+    inspect_slm_runtime_preflight,
 )
 from src.services.dpi import (
     BeneficiaryRegistryService,
@@ -72,6 +74,7 @@ __all__ = [
     "ServiceHttpTransport",
     "ServiceTransportConfig",
     "SlmExtractor",
+    "SlmRuntimePreflight",
     "close_shared_http_client",
     "create_beneficiary_registry_service",
     "create_bhashini_service",
@@ -83,5 +86,6 @@ __all__ = [
     "create_slm_extractor",
     "get_shared_http_client",
     "http_client_lifespan",
+    "inspect_slm_runtime_preflight",
     "is_shared_http_client_initialized",
 ]

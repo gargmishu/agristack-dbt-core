@@ -7,6 +7,7 @@ import pytest
 
 from src.config.service_settings import (
     DEFAULT_MAX_AUDIO_PAYLOAD_BYTES,
+    DEFAULT_SLM_TIMEOUT_SECONDS,
     DEV_DEFAULT_PEPPER_SECRET,
     get_active_crop_season,
     get_agristack_api_key,
@@ -31,6 +32,7 @@ from src.config.service_settings import (
     get_slm_allowed_hosts,
     get_slm_endpoint,
     get_slm_model_name,
+    get_slm_timeout_seconds,
     get_vc_verifier_api_key,
     get_vc_verifier_endpoint,
     get_whatsapp_app_secret,
@@ -399,3 +401,20 @@ def test_vc_proof_verification_settings_default_opt_out_and_production_gate(
     monkeypatch.setenv("VC_VERIFIER_API_KEY", "vc_prod_key")
     assert get_vc_verifier_endpoint() == "https://inji-verify.mosip.gov.in"
     assert get_vc_verifier_api_key() == "vc_prod_key"
+
+
+def test_get_slm_timeout_seconds_default_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected_custom_timeout = 12.5
+    monkeypatch.delenv("SLM_TIMEOUT_SECONDS", raising=False)
+
+    assert get_slm_timeout_seconds() == DEFAULT_SLM_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("SLM_TIMEOUT_SECONDS", "  12.5  ")
+    assert get_slm_timeout_seconds() == expected_custom_timeout
+
+    for invalid_timeout in ("0", "-2.5", "nan", "inf", "-inf", "fast"):
+        monkeypatch.setenv("SLM_TIMEOUT_SECONDS", invalid_timeout)
+        with pytest.raises(ServiceConfigurationError, match="SLM_TIMEOUT_SECONDS"):
+            get_slm_timeout_seconds()

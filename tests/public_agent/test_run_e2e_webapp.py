@@ -1,0 +1,96 @@
+"""Unit tests for the interactive E2E sandbox webapp launcher preflight and banner."""
+
+import os
+import socket
+from typing import Final
+
+import pytest
+from scripts.run_e2e_webapp import (
+    _configure_sandbox_environment,
+    _print_startup_banner,
+    _probe_slm_endpoint_reachability,
+)
+
+from src.services.ai.slm_extractor import SlmRuntimePreflight
+
+DEFAULT_TEST_PORT: Final[int] = 8000
+CUSTOM_SANDBOX_TIMEOUT: Final[float] = 15.0
+
+
+def test_configure_sandbox_environment_applies_slm_timeout_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SLM_TIMEOUT_SECONDS", raising=False)
+
+    _configure_sandbox_environment(slm_timeout=CUSTOM_SANDBOX_TIMEOUT)
+
+    assert os.environ["SLM_TIMEOUT_SECONDS"] == "15.0"
+
+
+def test_probe_slm_endpoint_reachability_detects_live_and_closed_loopback_ports() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        open_port = listener.getsockname()[1]
+
+        is_reachable, reachable_status = _probe_slm_endpoint_reachability(
+            f"http://127.0.0.1:{open_port}/v1/chat/completions",
+            probe_timeout_seconds=0.5,
+        )
+
+    assert is_reachable is True
+    assert "REACHABLE" in reachable_status
+    assert f"127.0.0.1:{open_port}" in reachable_status
+
+    is_closed_reachable, unreachable_status = _probe_slm_endpoint_reachability(
+        f"http://127.0.0.1:{open_port}/v1/chat/completions",
+        probe_timeout_seconds=0.2,
+    )
+
+    assert is_closed_reachable is False
+    assert "UNREACHABLE" in unreachable_status
+
+
+def test_print_startup_banner_displays_live_and_mock_slm_preflight(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    live_preflight = SlmRuntimePreflight(
+        mode="LIVE",
+        endpoint_url="http://127.0.0.1:11434/v1/chat/completions",
+        model_name="sovereign-indic-slm-7b",
+        timeout_seconds=CUSTOM_SANDBOX_TIMEOUT,
+        residency_policy="SOVEREIGN_LOOPBACK (Zero External Egress)",
+    )
+
+    _print_startup_banner(
+        host="127.0.0.1",
+        port=DEFAULT_TEST_PORT,
+        database_url="sqlite:///:memory:",
+        slm_preflight=live_preflight,
+        slm_connectivity_status="REACHABLE (127.0.0.1:11434)",
+    )
+    live_output = capsys.readouterr().out
+
+    assert "LIVE (model=sovereign-indic-slm-7b, timeout=15s)" in live_output
+    assert "http://127.0.0.1:11434/v1/chat/completions" in live_output
+    assert "SOVEREIGN_LOOPBACK" in live_output
+    assert "REACHABLE (127.0.0.1:11434)" in live_output
+
+    mock_preflight = SlmRuntimePreflight(
+        mode="MOCK",
+        endpoint_url=None,
+        model_name=None,
+        timeout_seconds=2.0,
+        residency_policy="OFFLINE_HERMETIC (Zero Network Egress)",
+    )
+
+    _print_startup_banner(
+        host="127.0.0.1",
+        port=DEFAULT_TEST_PORT,
+        database_url="sqlite:///:memory:",
+        slm_preflight=mock_preflight,
+    )
+    mock_output = capsys.readouterr().out
+
+    assert "MOCK (offline parser" in mock_output
+    assert "OFFLINE_HERMETIC" in mock_output

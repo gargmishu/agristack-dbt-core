@@ -20,17 +20,20 @@ See: roadmap.md (Phase 2 Step 2.2 Service Abstractions)
 
 import json
 import logging
-from typing import Any, Final, Protocol, Self
+from dataclasses import dataclass
+from typing import Any, Final, Literal, Protocol, Self
 from urllib.parse import urlsplit
 
 from httpx import AsyncClient
 
 from src.config.service_settings import (
+    DEFAULT_SLM_TIMEOUT_SECONDS,
     get_allow_external_llm_egress,
     get_slm_allowed_hosts,
     get_slm_api_key,
     get_slm_endpoint,
     get_slm_model_name,
+    get_slm_timeout_seconds,
     is_production,
 )
 from src.data_models.common import ApplicationIntent
@@ -61,10 +64,12 @@ __all__ = [
     "LiveSlmExtractor",
     "MockSlmExtractor",
     "SlmExtractor",
+    "SlmRuntimePreflight",
     "create_slm_extractor",
+    "inspect_slm_runtime_preflight",
 ]
 
-_DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = 2.0
+_DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = DEFAULT_SLM_TIMEOUT_SECONDS
 _ENTITY_EXTRACT_PATH: Final[str] = "/v1/extract"
 _CHAT_COMPLETIONS_V1_PATH: Final[str] = "/v1/chat/completions"
 _CHAT_COMPLETIONS_RELATIVE_PATH: Final[str] = "/chat/completions"
@@ -129,6 +134,17 @@ _EXTRACTION_RESPONSE_JSON_SCHEMA: Final[dict[str, Any]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class SlmRuntimePreflight:
+    """Preflight summary describing resolved SLM extraction mode and residency policy."""
+
+    mode: Literal["LIVE", "MOCK"]
+    endpoint_url: str | None
+    model_name: str | None
+    timeout_seconds: float
+    residency_policy: str
+
+
 class SlmExtractor(Protocol):
     """Protocol interface for sovereign SLM intent and entity extraction."""
 
@@ -154,13 +170,16 @@ class LiveSlmExtractor:
         api_key: str,
         http_client: AsyncClient,
         *,
-        timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         model_name: str | None = None,
         allow_external_egress: bool | None = None,
         allowed_hosts: tuple[str, ...] | None = None,
     ) -> None:
         """Initializes live SLM extractor with mandatory credentials and transport."""
         cleaned_model = model_name.strip() if model_name else ""
+        resolved_timeout = (
+            timeout_seconds if timeout_seconds is not None else get_slm_timeout_seconds()
+        )
         self._model_name: str | None = cleaned_model or None
         self._allow_external_egress = allow_external_egress
         self._allowed_hosts = (
@@ -174,7 +193,7 @@ class LiveSlmExtractor:
             config=ServiceTransportConfig(
                 service_name="sovereign_slm",
                 service_title="SLM extraction",
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=resolved_timeout,
             ),
             base_url=endpoint_url,
         )
@@ -186,7 +205,7 @@ class LiveSlmExtractor:
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
-        timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         model_name: str | None = None,
         allow_external_egress: bool | None = None,
         allowed_hosts: tuple[str, ...] | None = None,
@@ -377,69 +396,11 @@ class LiveSlmExtractor:
 
     def _enforce_egress_residency_and_allowlist(self, target_url: str) -> None:
         """Enforces ALLOW_EXTERNAL_LLM_EGRESS residency gate and SLM_ALLOWED_HOSTS allowlist."""
-        parsed_url = urlsplit(target_url)
-        target_host = (parsed_url.hostname or "").strip().lower()
-        if not target_host:
-            raise ServiceConfigurationError(
-                f"Live SLM target URL '{target_url}' is missing a valid hostname.",
-                service_name="sovereign_slm",
-            )
-
-        allow_external_egress = (
-            self._allow_external_egress
-            if self._allow_external_egress is not None
-            else get_allow_external_llm_egress()
+        _validate_egress_residency_and_allowlist(
+            target_url,
+            allow_external_egress=self._allow_external_egress,
+            allowed_hosts=self._allowed_hosts,
         )
-        allowed_hosts = (
-            self._allowed_hosts if self._allowed_hosts is not None else get_slm_allowed_hosts()
-        )
-        is_sovereign = self._is_sovereign_host(target_host)
-
-        if not is_sovereign:
-            if not allow_external_egress:
-                raise ServiceConfigurationError(
-                    f"Outbound external LLM egress to host '{target_host}' is blocked by "
-                    "sovereign data-residency policy (ALLOW_EXTERNAL_LLM_EGRESS=false).",
-                    service_name="sovereign_slm",
-                )
-            if is_production() and parsed_url.scheme.lower() != "https":
-                raise ServiceConfigurationError(
-                    f"Outbound external LLM egress to host '{target_host}' requires HTTPS "
-                    "when ENVIRONMENT=production.",
-                    service_name="sovereign_slm",
-                )
-            if is_production() and not allowed_hosts:
-                raise ServiceConfigurationError(
-                    "Outbound external LLM egress in production requires 'SLM_ALLOWED_HOSTS' "
-                    "to explicitly allowlist the target host.",
-                    service_name="sovereign_slm",
-                )
-
-        if allowed_hosts and not self._host_matches_allowlist(target_host, allowed_hosts):
-            raise ServiceConfigurationError(
-                f"Outbound SLM/LLM target host '{target_host}' is not permitted by "
-                "SLM_ALLOWED_HOSTS allowlist.",
-                service_name="sovereign_slm",
-            )
-
-    @staticmethod
-    def _is_sovereign_host(hostname: str) -> bool:
-        """Returns True if hostname belongs to sovereign government or local cluster domains."""
-        if hostname in _SOVEREIGN_EXACT_HOSTS:
-            return True
-        return any(hostname.endswith(suffix) for suffix in _SOVEREIGN_HOST_SUFFIXES)
-
-    @staticmethod
-    def _host_matches_allowlist(hostname: str, allowed_hosts: tuple[str, ...]) -> bool:
-        """Checks exact hostname or bounded subdomain wildcard (*.domain.tld) allowlist match."""
-        for rule in allowed_hosts:
-            if rule.startswith("*."):
-                suffix = rule[1:]
-                if hostname.endswith(suffix) and len(hostname) > len(suffix):
-                    return True
-            elif hostname == rule:
-                return True
-        return False
 
     def _resolve_chat_completions_path(self) -> str:
         """Selects the relative chat completions path matching the configured base URL."""
@@ -592,11 +553,141 @@ class MockSlmExtractor:
         )
 
 
+def _is_sovereign_host(hostname: str) -> bool:
+    """Returns True if hostname belongs to sovereign government or local cluster domains."""
+    if hostname in _SOVEREIGN_EXACT_HOSTS:
+        return True
+    return any(hostname.endswith(suffix) for suffix in _SOVEREIGN_HOST_SUFFIXES)
+
+
+def _host_matches_allowlist(hostname: str, allowed_hosts: tuple[str, ...]) -> bool:
+    """Checks exact hostname or bounded subdomain wildcard (*.domain.tld) allowlist match."""
+    for rule in allowed_hosts:
+        if rule.startswith("*."):
+            suffix = rule[1:]
+            if hostname.endswith(suffix) and len(hostname) > len(suffix):
+                return True
+        elif hostname == rule:
+            return True
+    return False
+
+
+def _validate_egress_residency_and_allowlist(
+    target_url: str,
+    *,
+    allow_external_egress: bool | None = None,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> str:
+    """Validates sovereign residency and allowlist policy, returning a policy classification."""
+    parsed_url = urlsplit(target_url)
+    target_host = (parsed_url.hostname or "").strip().lower()
+    if not target_host:
+        raise ServiceConfigurationError(
+            f"Live SLM target URL '{target_url}' is missing a valid hostname.",
+            service_name="sovereign_slm",
+        )
+
+    effective_allow_external = (
+        allow_external_egress
+        if allow_external_egress is not None
+        else get_allow_external_llm_egress()
+    )
+    effective_allowed_hosts = (
+        allowed_hosts if allowed_hosts is not None else get_slm_allowed_hosts()
+    )
+    is_sovereign = _is_sovereign_host(target_host)
+
+    if not is_sovereign:
+        if not effective_allow_external:
+            raise ServiceConfigurationError(
+                f"Outbound external LLM egress to host '{target_host}' is blocked by "
+                "sovereign data-residency policy (ALLOW_EXTERNAL_LLM_EGRESS=false).",
+                service_name="sovereign_slm",
+            )
+        if is_production() and parsed_url.scheme.lower() != "https":
+            raise ServiceConfigurationError(
+                f"Outbound external LLM egress to host '{target_host}' requires HTTPS "
+                "when ENVIRONMENT=production.",
+                service_name="sovereign_slm",
+            )
+        if is_production() and not effective_allowed_hosts:
+            raise ServiceConfigurationError(
+                "Outbound external LLM egress in production requires 'SLM_ALLOWED_HOSTS' "
+                "to explicitly allowlist the target host.",
+                service_name="sovereign_slm",
+            )
+
+    if effective_allowed_hosts and not _host_matches_allowlist(
+        target_host, effective_allowed_hosts
+    ):
+        raise ServiceConfigurationError(
+            f"Outbound SLM/LLM target host '{target_host}' is not permitted by "
+            "SLM_ALLOWED_HOSTS allowlist.",
+            service_name="sovereign_slm",
+        )
+
+    if target_host in _SOVEREIGN_EXACT_HOSTS:
+        return "SOVEREIGN_LOOPBACK (Zero External Egress)"
+    if is_sovereign:
+        return "SOVEREIGN_DOMAIN (Zero External Egress)"
+    if effective_allowed_hosts:
+        return "EXTERNAL_ALLOWLISTED (Pre-Egress Zero-PII Audit Active)"
+    return "EXTERNAL_EGRESS_OPT_IN (Pre-Egress Zero-PII Audit Active)"
+
+
+def inspect_slm_runtime_preflight(
+    *,
+    timeout_seconds: float | None = None,
+) -> SlmRuntimePreflight:
+    """Inspects current environment settings and validates live SLM residency policy.
+
+    Mirrors create_slm_extractor() precedence without constructing an HTTP client so
+    interactive launchers can display an accurate LIVE/MOCK status and residency banner
+    and fail fast on blocked external egress configurations.
+
+    Raises:
+        ServiceConfigurationError: If configured live SLM settings violate residency,
+            host allowlist, or timeout validation rules.
+    """
+    resolved_timeout = timeout_seconds if timeout_seconds is not None else get_slm_timeout_seconds()
+    configured_model = get_slm_model_name()
+    configured_endpoint = get_slm_endpoint()
+    configured_key = get_slm_api_key()
+
+    if is_production() or (
+        configured_model
+        and configured_endpoint
+        and configured_key
+        and not configured_key.startswith(_MOCK_KEY_PREFIX)
+    ):
+        if not configured_endpoint:
+            raise ServiceConfigurationError(
+                "Missing mandatory 'SLM_API_ENDPOINT' for live SLM extraction.",
+                service_name="sovereign_slm",
+            )
+        residency_policy = _validate_egress_residency_and_allowlist(configured_endpoint)
+        return SlmRuntimePreflight(
+            mode="LIVE",
+            endpoint_url=configured_endpoint,
+            model_name=configured_model,
+            timeout_seconds=resolved_timeout,
+            residency_policy=residency_policy,
+        )
+
+    return SlmRuntimePreflight(
+        mode="MOCK",
+        endpoint_url=None,
+        model_name=None,
+        timeout_seconds=resolved_timeout,
+        residency_policy="OFFLINE_HERMETIC (Zero Network Egress)",
+    )
+
+
 def create_slm_extractor(
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
-    timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
     require_live: bool | None = None,
 ) -> SlmExtractor:
     """Factory creating appropriate SLM extractor implementation based on environment.
@@ -631,8 +722,6 @@ def create_slm_extractor(
         )
 
     if require_live is None:
-        # TODO(docs/live_llm_production_hardening.md#LLM-05): Add a live-LLM preflight
-        # connectivity and residency banner to the interactive multichannel sandbox launcher.
         configured_model = get_slm_model_name()
         configured_endpoint = get_slm_endpoint()
         configured_key = get_slm_api_key()
