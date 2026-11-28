@@ -1853,8 +1853,8 @@
     function seedInitialWhatsAppWelcome() {
       const isHindi = getLanguageLocale() === "hi-IN";
       const welcome = isHindi
-        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*एग्रीस्टैक किसान सहायता* में आपका स्वागत है।\n\nफसल नुकसान राहत आवेदन के लिए *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपना *जिला, खराब फसल व खसरा/सर्वे नंबर* भेजें या स्टेटस जानें।\n\n💡 _उदाहरण: \"संगरूर में मेरी धान की फसल खराब हो गई, खसरा 104/2\"_\n• नया आवेदन: *1* भेजें · स्टेटस: *2* भेजें · अपील: *3* भेजें"
-        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for crop loss relief or check your claim status.\n\n💡 _Example: \"District Sangrur, Rice crop damaged, Khasra 104/2\"_\n• Reply *1* to apply · *2* for claim status · *3* to file an appeal";
+        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*एग्रीस्टैक किसान सहायता* में आपका स्वागत है।\n\nफसल नुकसान राहत आवेदन के लिए *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपना *जिला, खराब फसल व खसरा/सर्वे नंबर* भेजें या स्टेटस जानें।\n\n💡 _उदाहरण: \"संगरूर में मेरी धान की फसल खराब हो गई, खसरा 104/2\"_\n\n• *1* — नया राहत आवेदन\n• *2* — आवेदन का स्टेटस जानें\n• *3* — अस्वीकृत दावे पर अपील"
+        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for crop loss relief or check your claim status.\n\n💡 _Example: \"District Sangrur, Rice crop damaged, Khasra 104/2\"_\n\n• *1* — Apply for crop loss relief\n• *2* — Check your claim status\n• *3* — File an appeal on a rejected claim";
       appendWhatsAppTextBubble(welcome, "incoming");
     }
 

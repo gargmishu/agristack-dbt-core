@@ -551,14 +551,19 @@ class MultichannelNotificationService:
                     "ℹ️ *संदेश मान्य प्रारूप में नहीं है*\n\n"
                     "माफ़ कीजिए, यह संदेश पढ़ा नहीं जा सका। कृपया केवल सामान्य टेक्स्ट या "
                     "🎤 वॉइस नोट में अपना विवरण भेजें।\n\n"
-                    "• नया आवेदन: *1* · स्टेटस: *2* · अपील: *3*\n"
+                    "• *1* — नया आवेदन\n"
+                    "• *2* — आवेदन का स्टेटस जानें\n"
+                    "• *3* — अपील दर्ज करें\n"
                     f"• सहायता हेतु टोल-फ्री *{helpline}* पर कॉल करें।"
                 )
             return (
                 "ℹ️ *AgriStack — Message Not Recognized*\n\n"
                 "Sorry, we could not read that message format. Please send plain text or a "
                 "voice note with your claim details.\n\n"
-                f"• Reply *1* to apply, *2* for status, *3* to appeal, or call {helpline}."
+                "• *1* — Apply for crop loss relief\n"
+                "• *2* — Check claim status\n"
+                "• *3* — File an appeal\n"
+                f"• Call toll-free {helpline} for assisted help."
             )
 
         parcel_line = self._format_partial_parcel_line(request, is_hindi=is_hindi)
@@ -727,7 +732,8 @@ class MultichannelNotificationService:
                 fix_line = ""
             return (
                 f"{fix_line}"
-                "• शुरू से नया आवेदन हेतु *1* (या *नया*) भेजें · अपील हेतु *3* भेजें।\n"
+                "• शुरू से नया आवेदन हेतु *1* (या *नया*) भेजें।\n"
+                "• अपील दर्ज करने हेतु *3* भेजें।\n"
                 f"• सहायता के लिए टोल-फ्री *{helpline}* पर कॉल करें।"
             )
 
@@ -750,8 +756,9 @@ class MultichannelNotificationService:
             fix_en = ""
         return (
             f"{fix_en}"
-            f"• Reply *1* (or *restart*) to start over from scratch, *3* to appeal, "
-            f"or call {helpline}."
+            "• Reply *1* (or *restart*) to start over from scratch.\n"
+            "• Reply *3* to file an appeal.\n"
+            f"• Call toll-free {helpline} for assisted help."
         )
 
     def _format_whatsapp_inquiry_or_reprompt(
@@ -1800,15 +1807,18 @@ class MultichannelNotificationService:
         helpline = get_helpline_number()
         if is_hindi:
             return (
-                "🙏 *आपकी सहायता करके खुशी हुई!*\n"
-                "फसल राहत संबंधी किसी भी सहायता के लिए कभी भी संदेश भेजें "
-                "(*1* नया आवेदन · *2* स्टेटस) या "
-                f"*{helpline}* पर कॉल करें।"
+                "🙏 *आपकी सहायता करके खुशी हुई!*\n\n"
+                "फसल राहत संबंधी किसी भी सहायता के लिए कभी भी संदेश भेजें:\n"
+                "• *1* — नया राहत आवेदन\n"
+                "• *2* — आवेदन का स्टेटस जानें\n"
+                f"• सहायता हेतु टोल-फ्री *{helpline}* पर कॉल करें।"
             )
         return (
-            "🙏 *Glad to help!*\n"
-            "Message anytime (*1* to apply · *2* for status) "
-            f"or dial toll-free {helpline} for assisted support."
+            "🙏 *Glad to help!*\n\n"
+            "Message anytime:\n"
+            "• *1* — Apply for crop loss relief\n"
+            "• *2* — Check claim status\n"
+            f"• Call toll-free {helpline} for assisted support."
         )
 
     @staticmethod
@@ -2051,14 +2061,17 @@ class MultichannelNotificationService:
                 "ℹ️ *अपील हेतु कोई अस्वीकृत दावा नहीं (No Claim to Appeal)*\n\n"
                 f"{mobile_hi} पर अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n"
                 f"_No rejected claim was found for {mobile_en_plain}._\n\n"
-                "• नया आवेदन करने के लिए *1* भेजें, स्टेटस के लिए *2* भेजें, "
-                f"या *{helpline}* पर कॉल करें।"
+                "• *1* — नया राहत आवेदन करें\n"
+                "• *2* — आवेदन का स्टेटस जानें\n"
+                f"• सहायता हेतु टोल-फ्री *{helpline}* पर कॉल करें।"
             )
         return (
             "ℹ️ *AgriStack Appeal Check*\n\n"
             f"No rejected claim was found for {mobile_en} "
-            "(linked Farmer ID).\n"
-            f"• Reply *1* to submit a new claim, *2* to check status, or dial {helpline}."
+            "(linked Farmer ID).\n\n"
+            "• *1* — Submit a new claim\n"
+            "• *2* — Check claim status\n"
+            f"• Call toll-free {helpline} for assisted help."
         )
 
     @classmethod
