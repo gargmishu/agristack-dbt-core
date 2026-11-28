@@ -564,7 +564,7 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
             assert turn_one_json["extracted_entities"]["domain_entities"] == {
                 "district": "Barabanki"
             }
-            assert "fasal ka naam" in turn_one_json["outbound_notification"]["formatted_message"]
+            assert "फसल का नाम" in turn_one_json["outbound_notification"]["formatted_message"]
 
             # Turn 2: Bare open-vocabulary crop reply ('Makhana') -> merges & asks for Khasra
             turn_two_response = await client.post(
@@ -585,7 +585,7 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
                 "district": "Barabanki",
                 "crop_name": "Makhana",
             }
-            assert "khasra" in turn_two_json["outbound_notification"]["formatted_message"].lower()
+            assert "खसरा" in turn_two_json["outbound_notification"]["formatted_message"]
 
             # Turn 3: Bare Khasra reply ('204/2') -> merges all 3 & AUTO_APPROVEs with parcel card
             turn_three_response = await client.post(
@@ -614,7 +614,8 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
             assert "Barabanki" in approved_message
             assert "Makhana" in approved_message
             assert "Khasra `204/2`" in approved_message
-            assert "Farmer ID (MOSIP)" in approved_message
+            assert "Aadhaar Farmer ID" in approved_message
+            assert "₹15,000" in approved_message
             approved_txn_id = turn_three_json["governance_outcome"]["disbursement_txn_id"]
             assert approved_txn_id is not None
 
@@ -689,7 +690,8 @@ async def test_e2e_voice_media_upload_ivr_speech_and_appeal_manual_approval() ->
             assert ivr_json["governance_outcome"]["governance_action"] == (
                 GovernanceAction.AUTO_APPROVE
             )
-            assert "swikrit ho gaya hai" in ivr_json["outbound_notification"]["formatted_message"]
+            assert "आवेदन मंजूर हो गया है" in ivr_json["outbound_notification"]["formatted_message"]
+            assert "104 बटा 2" in ivr_json["outbound_notification"]["formatted_message"]
 
             # Appeal submission escalates to caseworker queue and officer approval issues TXN ID
             appeal_response = await client.post(
@@ -1498,7 +1500,7 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             status_body = status_no_claim.json()
             assert status_body["requires_reprompt"] is False
             status_text = status_body["outbound_notification"]["formatted_message"]
-            assert "No active crop loss subsidy claim was found" in status_text
+            assert "No active crop loss relief claim was found" in status_text
             assert "registered mobile number" in status_text
             assert "Please provide your *district*" not in status_text
 
@@ -1533,7 +1535,7 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             typo_body = turn_typo_crop.json()
             assert typo_body["requires_reprompt"] is True
             assert "crop_name" not in typo_body["extracted_entities"]["domain_entities"]
-            assert "Wheat" in typo_body["outbound_notification"]["formatted_message"]
+            assert "Paddy/Rice" in typo_body["outbound_notification"]["formatted_message"]
 
             # 3. Valid crop + unregistered Khasra '445' -> AUTO_REJECT (LAND_RECORD_NOT_FOUND)
             turn_valid_crop = await client.post(
@@ -1822,7 +1824,7 @@ async def test_e2e_malformed_json_returns_400_and_officer_approval_preserves_par
             }
             status_message = status_body["outbound_notification"]["formatted_message"]
             assert approved_txn in status_message
-            assert "SETTLED (SUCCESS)" in status_message
+            assert "बैंक खाते में सफलतापूर्वक जमा" in status_message
             assert "DCS-PLOT-PENDING-202" in status_message
     finally:
         persistence_service.dispose()

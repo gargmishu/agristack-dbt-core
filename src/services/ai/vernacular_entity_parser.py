@@ -504,6 +504,22 @@ _EXACT_SHORT_GREETINGS: Final[frozenset[str]] = frozenset(
     }
 )
 
+_POLITE_CLOSING_KEYWORDS: Final[tuple[str, ...]] = (
+    "thank you",
+    "dhanyawad",
+    "dhanyavaad",
+    "shukriya",
+    "theek hai",
+    "thik hai",
+    "धन्यवाद",
+    "शुक्रिया",
+    "ठीक है",
+)
+
+_EXACT_POLITE_CLOSINGS: Final[frozenset[str]] = frozenset(
+    {"thanks", "thx", "ok", "okay", "bye", "goodbye", "ji", "जी"}
+)
+
 _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS: Final[tuple[str, ...]] = (
     "kharab",
     "nuksan",
@@ -814,6 +830,16 @@ class VernacularEntityParser:
             unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).lower().strip(".,!?। ")
         )
         return any(keyword in normalized_lower for keyword in _UNKNOWN_ENTITY_REPLY_KEYWORDS)
+
+    @staticmethod
+    def is_polite_closing_reply(unprocessed_content: str) -> bool:
+        """Returns True when the citizen sent a gratitude or closing acknowledgment."""
+        normalized_lower = (
+            unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).lower().strip(".,!?। ")
+        )
+        return normalized_lower in _EXACT_POLITE_CLOSINGS or any(
+            keyword in normalized_lower for keyword in _POLITE_CLOSING_KEYWORDS
+        )
 
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)

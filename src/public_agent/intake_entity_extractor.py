@@ -56,15 +56,26 @@ _STRUCTURED_CROP_MAP: Final[dict[str, str]] = {
     "2": "Wheat",
     "3": "Sugarcane",
     "4": "Cotton",
+    "5": "Onion",
+    "6": "Soybean",
+    "7": "Maize",
 }
 
 _STRUCTURED_PARCEL_MAP: Final[dict[str, tuple[str, str]]] = {
     "101": ("Karnal", "LAND-REC-2004"),
     "104": ("Sangrur", "LAND-REC-4008"),
     "124": ("Pune", "LAND-REC-1002"),
+    "202": ("Karnal", "202/1B"),
     "204": ("Karnal", "LAND-REC-2004"),
     "306": ("Nashik", "LAND-REC-3006"),
     "000": ("Karnal", "000/0"),
+}
+
+_STRUCTURED_UNKNOWN_PARCEL_DISTRICTS: Final[dict[str, str]] = {
+    "901": "Karnal",
+    "904": "Sangrur",
+    "924": "Pune",
+    "999": "Karnal",
 }
 
 
@@ -256,6 +267,17 @@ class IntakeEntityExtractor:
 
         resolved_intent = _STRUCTURED_INTENT_MAP.get(intent_code, ApplicationIntent.APPLY_SUBSIDY)
         resolved_crop = _STRUCTURED_CROP_MAP.get(crop_code, "Wheat")
+        if parcel_code in _STRUCTURED_UNKNOWN_PARCEL_DISTRICTS:
+            return ExtractedEntityPayload(
+                application_intent=resolved_intent,
+                ai_confidence_score=0.60,
+                domain_entities={
+                    DomainEntityKey.DISTRICT: _STRUCTURED_UNKNOWN_PARCEL_DISTRICTS[parcel_code],
+                    DomainEntityKey.CROP_NAME: resolved_crop,
+                },
+                is_adversarial_attempt=False,
+                is_structured_menu_bypass=True,
+            )
         default_parcel = (
             ("Karnal", parcel_code)
             if get_sandbox_strict_registry_mode()

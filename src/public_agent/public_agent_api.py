@@ -195,12 +195,16 @@ class PublicAgentApi:
         outcome = orchestration_result.governance_outcome
         is_greeting_menu = orchestration_result.is_greeting_menu
         is_no_active_claim_status = orchestration_result.is_no_active_claim_status
+        is_polite_closing = orchestration_result.is_polite_closing
+        is_no_claim_to_appeal = orchestration_result.is_no_claim_to_appeal
         missing_entity: DomainEntityKey | None = None
 
         if (
             outcome.governance_action == GovernanceAction.REQUEST_MORE_INFO
             and not is_greeting_menu
             and not is_no_active_claim_status
+            and not is_polite_closing
+            and not is_no_claim_to_appeal
         ):
             missing_entity = cls._resolve_first_missing_entity(orchestration_result)
 
@@ -208,6 +212,11 @@ class PublicAgentApi:
         raw_district = domain_entities.get(DomainEntityKey.DISTRICT)
         raw_crop = domain_entities.get(DomainEntityKey.CROP_NAME)
         raw_survey = domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
+        is_security_block = (
+            outcome.governance_action.is_review
+            and outcome.ai_confidence_score == 0.0
+            and orchestration_result.extracted_entities.is_adversarial_attempt
+        )
 
         return NotificationRequestPayload(
             session_id=intake.session_id,
@@ -221,6 +230,18 @@ class PublicAgentApi:
             missing_entity=missing_entity,
             is_greeting_menu=is_greeting_menu,
             is_no_active_claim_status=is_no_active_claim_status,
+            is_polite_closing=is_polite_closing,
+            is_no_claim_to_appeal=is_no_claim_to_appeal,
+            previous_input_unrecognized=orchestration_result.previous_input_unrecognized,
+            is_security_block=is_security_block,
+            approved_amount=orchestration_result.approved_amount,
+            verified_by_officer=orchestration_result.verified_by_officer,
+            is_status_check=orchestration_result.is_status_check,
+            is_appeal_submission=orchestration_result.is_appeal_submission,
+            escalation_reason_hint=orchestration_result.escalation_reason_hint,
+            verified_village=orchestration_result.verified_village,
+            verified_land_area_ha=orchestration_result.verified_land_area_ha,
+            masked_farmer_id=orchestration_result.masked_farmer_id,
             verified_district=str(raw_district).strip() if raw_district else None,
             verified_crop_name=str(raw_crop).strip() if raw_crop else None,
             verified_survey_number=str(raw_survey).strip() if raw_survey else None,

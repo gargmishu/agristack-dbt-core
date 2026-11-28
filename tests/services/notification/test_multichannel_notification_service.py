@@ -15,6 +15,7 @@ from src.connectors import (
 )
 from src.data_models.common import (
     ChannelType,
+    DisbursementStatus,
     DomainEntityKey,
     GovernanceAction,
     LanguageLocale,
@@ -97,7 +98,8 @@ async def test_prepare_whatsapp_auto_reject(
         rejection_reason=RejectionReasonCode.INELIGIBLE_LAND_SIZE,
     )
     payload = await delivery_service._prepare_notification(request)
-    assert "INELIGIBLE_LAND_SIZE" in payload.formatted_message
+    assert "INELIGIBLE_LAND_SIZE" not in payload.formatted_message
+    assert "landholding size" in payload.formatted_message
     assert "1800-180-1551" in payload.formatted_message
 
 
@@ -131,7 +133,8 @@ async def test_prepare_ivr_voice_hindi_synthesis(
     assert payload.channel_type == ChannelType.IVR_VOICE
     assert payload.audio_playback_url is not None
     assert "https://" in str(payload.audio_playback_url)
-    assert "fasal rahat aavedan swikrit" in payload.formatted_message
+    assert "फसल राहत आवेदन मंजूर हो गया है" in payload.formatted_message
+    assert "आधार से जुड़े बैंक खाते" in payload.formatted_message
 
 
 @pytest.mark.asyncio
@@ -147,7 +150,7 @@ async def test_prepare_ivr_voice_english_synthesis(
     )
     payload = await delivery_service._prepare_notification(request)
     assert payload.audio_playback_url is not None
-    assert "forwarded to the district officer" in payload.formatted_message
+    assert "forwarded to the District Agricultural Officer" in payload.formatted_message
 
 
 @pytest.mark.asyncio
@@ -340,7 +343,8 @@ async def test_prepare_ivr_voice_rejection_hindi_and_english(
         rejection_reason=RejectionReasonCode.INELIGIBLE_LAND_SIZE,
     )
     payload_hindi = await delivery_service._prepare_notification(request_hindi)
-    assert "Aapka aavedan aswikrit kiya gaya hai" in payload_hindi.formatted_message
+    assert "आवेदन अभी मंजूर नहीं हो सका" in payload_hindi.formatted_message
+    assert "INELIGIBLE_LAND_SIZE" not in payload_hindi.formatted_message
 
     request_english = NotificationRequestPayload(
         session_id="sess_12345678",
@@ -351,6 +355,7 @@ async def test_prepare_ivr_voice_rejection_hindi_and_english(
     )
     payload_english = await delivery_service._prepare_notification(request_english)
     assert "Your application could not be approved" in payload_english.formatted_message
+    assert "INELIGIBLE_LAND_SIZE" not in payload_english.formatted_message
 
 
 @pytest.mark.asyncio
@@ -365,7 +370,8 @@ async def test_prepare_ivr_voice_reprompt_hindi_and_english(
         missing_entity=DomainEntityKey.BANK_ACCOUNT_LAST4,
     )
     payload_hindi = await delivery_service._prepare_notification(request_hindi)
-    assert "Kripya apna" in payload_hindi.formatted_message
+    assert "कृपया अपना" in payload_hindi.formatted_message
+    assert "बैंक खाते के अंतिम 4 अंक" in payload_hindi.formatted_message
 
     request_english = NotificationRequestPayload(
         session_id="sess_12345678",
@@ -384,12 +390,11 @@ def test_format_entity_label_edge_cases() -> None:
         == "required details"
     )
     assert (
-        MultichannelNotificationService._format_entity_label(None, is_hindi=True)
-        == "kripya vivaran"
+        MultichannelNotificationService._format_entity_label(None, is_hindi=True) == "आवश्यक विवरण"
     )
     assert (
         MultichannelNotificationService._format_entity_label(DomainEntityKey.VILLAGE, is_hindi=True)
-        == "gaon"
+        == "गाँव"
     )
     assert (
         MultichannelNotificationService._format_entity_label(
@@ -397,3 +402,391 @@ def test_format_entity_label_edge_cases() -> None:
         )
         == "village"
     )
+
+
+@pytest.mark.asyncio
+async def test_blind_audit_ux_invariants_across_channels(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verifies blind-audit UX fixes: failed bank warning, USSD Khasra/CTA, officer provenance."""
+    # 1. Bank FAILED uses warning header (never celebratory APPROVED header) + Hindi remedy
+    failed_request = NotificationRequestPayload(
+        session_id="sess_fail_card1",
+        channel_type=ChannelType.WHATSAPP,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        language_locale=LanguageLocale.HINDI,
+        disbursement_txn_id="TXN-2026-809921",
+        disbursement_status=DisbursementStatus.FAILED,
+        approved_amount=15000.0,
+        verified_by_officer=True,
+        verified_district="Karnal",
+        verified_crop_name="Paddy",
+        verified_survey_number="LAND-REC-2004",
+    )
+    failed_payload = await delivery_service._prepare_notification(failed_request)
+    assert "⚠️" in failed_payload.formatted_message
+    assert "🌾" not in failed_payload.formatted_message
+    assert "बैंक शाखा" in failed_payload.formatted_message
+    assert "District Agricultural Officer Review ✓" in failed_payload.formatted_message
+    assert "AgriStack DCS ✓" not in failed_payload.formatted_message
+    assert "45/1B" in failed_payload.formatted_message
+    assert "LAND-REC-2004" not in failed_payload.formatted_message
+
+    # 2. USSD uses Dial *147# (never free-text Reply) & displays citizen Khasra 45/1B
+    ussd_no_claim = NotificationRequestPayload(
+        session_id="sess_ussd_nocl1",
+        channel_type=ChannelType.USSD,
+        governance_action=GovernanceAction.REQUEST_MORE_INFO,
+        is_no_active_claim_status=True,
+    )
+    ussd_no_claim_payload = await delivery_service._prepare_notification(ussd_no_claim)
+    assert "Dial *147#" in ussd_no_claim_payload.formatted_message
+    assert "Reply 1" not in ussd_no_claim_payload.formatted_message
+    assert len(ussd_no_claim_payload.formatted_message) <= MAX_USSD_CHARACTERS
+
+    ussd_approved = NotificationRequestPayload(
+        session_id="sess_ussd_ok001",
+        channel_type=ChannelType.USSD,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        disbursement_txn_id="TXN-2026-956736",
+        verified_district="Karnal",
+        verified_crop_name="Wheat",
+        verified_survey_number="LAND-REC-2004",
+    )
+    ussd_approved_payload = await delivery_service._prepare_notification(ussd_approved)
+    assert "Khasra 45/1B" in ussd_approved_payload.formatted_message
+    assert "LAND-REC-2004" not in ussd_approved_payload.formatted_message
+    assert "Rs.15000" in ussd_approved_payload.formatted_message
+    assert len(ussd_approved_payload.formatted_message) <= MAX_USSD_CHARACTERS
+
+    # 3. Polite closing & no-claim-to-appeal cards render cleanly
+    closing_request = NotificationRequestPayload(
+        session_id="sess_closing_01",
+        channel_type=ChannelType.WHATSAPP,
+        governance_action=GovernanceAction.REQUEST_MORE_INFO,
+        language_locale=LanguageLocale.HINDI,
+        is_polite_closing=True,
+    )
+    closing_payload = await delivery_service._prepare_notification(closing_request)
+    assert "आपकी सहायता करके खुशी हुई" in closing_payload.formatted_message
+
+    no_appeal_request = NotificationRequestPayload(
+        session_id="sess_noappeal_1",
+        channel_type=ChannelType.USSD,
+        governance_action=GovernanceAction.REQUEST_MORE_INFO,
+        is_no_claim_to_appeal=True,
+    )
+    no_appeal_payload = await delivery_service._prepare_notification(no_appeal_request)
+    assert "No rejected claim" in no_appeal_payload.formatted_message
+    assert "Dial *147#" in no_appeal_payload.formatted_message
+    assert len(no_appeal_payload.formatted_message) <= MAX_USSD_CHARACTERS
+
+
+@pytest.mark.asyncio
+async def test_round_two_blind_audit_voice_hindi_season_and_duplicate_fixes(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verify voice-native IVR rejections, full Hindi labels, season hints, and SMS echo."""
+    # 1. Voice-native Hindi IVR rejection has no WhatsApp "1 भेजें" or self-referential helpline
+    ivr_rejected = NotificationRequestPayload(
+        session_id="sess_ivr_rej_01",
+        channel_type=ChannelType.IVR_VOICE,
+        governance_action=GovernanceAction.AUTO_REJECT,
+        language_locale=LanguageLocale.HINDI,
+        rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+        verified_district="Sangrur",
+        verified_crop_name="Chawal",
+        verified_survey_number="445",
+    )
+    ivr_rej_payload = await delivery_service._prepare_notification(ivr_rejected)
+    assert "1 भेजें" not in ivr_rej_payload.formatted_message
+    assert "1800-180-1551" not in ivr_rej_payload.formatted_message
+    assert "अपील" in ivr_rej_payload.formatted_message
+
+    # 1b. Hindi IVR approval transliterates Latin district/crop names to pure Devanagari
+    ivr_approved = NotificationRequestPayload(
+        session_id="sess_ivr_ok_01",
+        channel_type=ChannelType.IVR_VOICE,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        language_locale=LanguageLocale.HINDI,
+        disbursement_txn_id="TXN-2026-445566",
+        approved_amount=15000.0,
+        verified_district="Sangrur",
+        verified_crop_name="Chawal",
+        verified_survey_number="104/2",
+    )
+    ivr_ok_payload = await delivery_service._prepare_notification(ivr_approved)
+    assert "संगरूर" in ivr_ok_payload.formatted_message
+    assert "धान" in ivr_ok_payload.formatted_message
+    assert "104 बटा 2" in ivr_ok_payload.formatted_message
+    assert "एस एम एस" in ivr_ok_payload.formatted_message
+
+    # 2. WhatsApp hi-IN approval & no-active-claim localize structured labels & season
+    wa_hi_approved = NotificationRequestPayload(
+        session_id="sess_wa_hi_ok1",
+        channel_type=ChannelType.WHATSAPP,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        language_locale=LanguageLocale.HINDI,
+        disbursement_txn_id="TXN-2026-112233",
+        approved_amount=15000.0,
+        verified_district="Sangrur",
+        verified_crop_name="Rice",
+        verified_survey_number="104/2",
+        verified_season="KHARIF-2026",
+    )
+    wa_hi_payload = await delivery_service._prepare_notification(wa_hi_approved)
+    assert "स्वीकृत राहत राशि" in wa_hi_payload.formatted_message
+    assert "संदर्भ संख्या" in wa_hi_payload.formatted_message
+    assert "खरीफ 2026" in wa_hi_payload.formatted_message
+    assert "KHARIF-2026" not in wa_hi_payload.formatted_message
+
+    wa_hi_no_claim = NotificationRequestPayload(
+        session_id="sess_wa_hi_nc1",
+        channel_type=ChannelType.WHATSAPP,
+        governance_action=GovernanceAction.REQUEST_MORE_INFO,
+        language_locale=LanguageLocale.HINDI,
+        is_no_active_claim_status=True,
+        verified_season="KHARIF-2026",
+    )
+    wa_hi_nc_payload = await delivery_service._prepare_notification(wa_hi_no_claim)
+    assert "नया आवेदन करने के लिए *1* भेजें" in wa_hi_nc_payload.formatted_message
+    assert "खरीफ 2026" in wa_hi_nc_payload.formatted_message
+
+    # 3. Season-aware crop hints: Kharif prompts Paddy/Rice, Rabi prompts Wheat
+    kharif_hint_payload = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_hint_kh1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            missing_entity=DomainEntityKey.CROP_NAME,
+            previous_input_unrecognized=True,
+            verified_season="KHARIF-2026",
+        )
+    )
+    assert "धान/चावल" in kharif_hint_payload.formatted_message
+    assert "Paddy/Rice" in kharif_hint_payload.formatted_message
+    assert "Wheat" not in kharif_hint_payload.formatted_message
+
+    rabi_hint_payload = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_hint_rb1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            missing_entity=DomainEntityKey.CROP_NAME,
+            previous_input_unrecognized=True,
+            verified_season="RABI-2026",
+        )
+    )
+    assert "गेहूं" in rabi_hint_payload.formatted_message
+    assert "Wheat" in rabi_hint_payload.formatted_message
+
+    # 4. Duplicate-claim USSD does not tell farmer to resubmit (*1*)
+    dup_ussd = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_dup_ussd1",
+            channel_type=ChannelType.USSD,
+            governance_action=GovernanceAction.AUTO_REJECT,
+            rejection_reason=RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON,
+        )
+    )
+    assert "*1*" not in dup_ussd.formatted_message
+    assert "press 2" in dup_ussd.formatted_message
+    assert len(dup_ussd.formatted_message) <= MAX_USSD_CHARACTERS
+
+    # 5. SMS missing Khasra echoes already captured district & crop
+    sms_reprompt = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_sms_echo1",
+            channel_type=ChannelType.SMS,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            missing_entity=DomainEntityKey.SURVEY_NUMBER,
+            verified_district="Sangrur",
+            verified_crop_name="Chawal",
+        )
+    )
+    assert "Got Sangrur, Rice." in sms_reprompt.formatted_message
+    assert len(sms_reprompt.formatted_message) <= MAX_USSD_CHARACTERS
+
+
+@pytest.mark.asyncio
+async def test_round_three_state_terminology_sdrf_basis_spoken_digits_and_bilingual_ussd_sms(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verify Maharashtra Survey No., MHA SDRF formula, pure ASCII SMS, and zero stutter."""
+    # 1. Maharashtra parcel uses 'Survey No.' & displays Uruli Kanchan + MHA SDRF rate + Farmer ID
+    pune_approved = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_pune1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.ENGLISH,
+            disbursement_txn_id="TXN-2026-112233",
+            approved_amount=20400.0,
+            verified_district="Pune",
+            verified_village="Uruli Kanchan (Haveli)",
+            verified_land_area_ha=1.2,
+            masked_farmer_id="AGRI-••••4A2F",
+            verified_crop_name="Onion",
+            verified_survey_number="124/2A",
+            verified_season="KHARIF-2026",
+            is_status_check=True,
+        )
+    )
+    assert "Survey No. `124/2A`" in pune_approved.formatted_message
+    assert "Khasra" not in pune_approved.formatted_message
+    assert "Uruli Kanchan (Haveli)" in pune_approved.formatted_message
+    assert "₹17,000/ha" in pune_approved.formatted_message
+    assert "≥33% Loss" in pune_approved.formatted_message
+    assert "AGRI-••••4A2F" in pune_approved.formatted_message
+    assert "Claim Status" in pune_approved.formatted_message
+
+    # 2. Hindi IVR approval speaks spaced digits (no raw TXN- prefix) + 2-3 days timeline + एस एम एस
+    ivr_hi_ok = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_ivr1",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.HINDI,
+            disbursement_txn_id="TXN-2026-505088",
+            approved_amount=23800.0,
+            verified_district="Sangrur",
+            verified_village="Chhajli (Sunam)",
+            verified_land_area_ha=1.4,
+            verified_crop_name="Rice",
+            verified_survey_number="104/2",
+        )
+    )
+    assert "TXN-" not in ivr_hi_ok.formatted_message
+    assert "2026, 5 0 5 0 8 8" in ivr_hi_ok.formatted_message
+    assert "2 से 3 कार्यदिवसों" in ivr_hi_ok.formatted_message
+    assert "एस एम एस" in ivr_hi_ok.formatted_message
+
+    # 3. Hindi IVR rejection has ZERO 'सर्वे नंबर नंबर' stutter & includes ASR read-back
+    ivr_hi_rej = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_ivr2",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.AUTO_REJECT,
+            language_locale=LanguageLocale.HINDI,
+            rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+            verified_district="Nashik",
+            verified_crop_name="Pyaz",
+            verified_survey_number="99/4C",
+        )
+    )
+    assert "नाशिक" in ivr_hi_rej.formatted_message
+    assert "सर्वे नंबर 99 बटा 4 सी" in ivr_hi_rej.formatted_message
+    assert "सर्वे नंबर नंबर" not in ivr_hi_rej.formatted_message
+    assert "कारण:" not in ivr_hi_rej.formatted_message
+
+    # 3b. Cross-channel Devanagari entities in English SMS stay 100% pure ASCII GSM-7
+    sms_cross_script = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r4_gsm1",
+            channel_type=ChannelType.SMS,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.ENGLISH,
+            disbursement_txn_id="TXN-2026-531188",
+            disbursement_status=DisbursementStatus.SUCCESS,
+            approved_amount=22100.0,
+            verified_district="करनाल",
+            verified_crop_name="धान",
+            verified_survey_number="202/1B",
+        )
+    )
+    assert sms_cross_script.formatted_message.isascii()
+    assert "Karnal, Paddy, Khasra 202/1B" in sms_cross_script.formatted_message
+    assert len(sms_cross_script.formatted_message) <= MAX_USSD_CHARACTERS
+
+    # 3c. SMS rejection uses keyword contract (APPEAL) — never WhatsApp 'Reply 1 / 3'
+    sms_rej = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r4_smsrej",
+            channel_type=ChannelType.SMS,
+            governance_action=GovernanceAction.AUTO_REJECT,
+            language_locale=LanguageLocale.ENGLISH,
+            rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+            verified_district="Sangrur",
+            verified_survey_number="445",
+        )
+    )
+    assert "Reply 1" not in sms_rej.formatted_message
+    assert "APPEAL" in sms_rej.formatted_message
+    assert len(sms_rej.formatted_message) <= MAX_USSD_CHARACTERS
+
+    # 3d. English IVR review speaks '202 slash 1 B' & drops parenthetical '(DCS)'
+    ivr_en_rev = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r4_ivren",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
+            language_locale=LanguageLocale.ENGLISH,
+            escalation_case_id="SPP-CASE-2026-759902",
+            escalation_reason_hint="DCS_PENDING",
+            verified_district="Karnal",
+            verified_crop_name="Paddy",
+            verified_survey_number="202/1B",
+        )
+    )
+    assert "202 slash 1 B" in ivr_en_rev.formatted_message
+    assert "(DCS)" not in ivr_en_rev.formatted_message
+
+    # 4. Appeal confirmation uses dedicated header & calm security block hides SPP-CASE
+    appeal_card = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_app1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
+            language_locale=LanguageLocale.HINDI,
+            escalation_case_id="SPP-CASE-2026-223344",
+            is_appeal_submission=True,
+            escalation_reason_hint="APPEAL",
+            verified_district="Nashik",
+            verified_crop_name="Pyaz",
+            verified_survey_number="99/4C",
+        )
+    )
+    assert "अपील दर्ज की गई" in appeal_card.formatted_message
+    assert "सर्वे नंबर 99/4C" in appeal_card.formatted_message
+
+    sec_card = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_sec1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
+            language_locale=LanguageLocale.HINDI,
+            escalation_case_id="SPP-CASE-2026-667788",
+            is_security_block=True,
+        )
+    )
+    assert "SPP-CASE" not in sec_card.formatted_message
+    assert "सुरक्षा जांच" not in sec_card.formatted_message
+
+    # 5. Bilingual Hinglish SMS/USSD for hi-IN stays <= 160 chars & uses feminine अपनी फसल
+    sms_hi = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_sms1",
+            channel_type=ChannelType.SMS,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            missing_entity=DomainEntityKey.SURVEY_NUMBER,
+            verified_district="Sangrur",
+            verified_crop_name="Chawal",
+        )
+    )
+    assert "Sangrur, Dhan darj hua." in sms_hi.formatted_message
+    assert len(sms_hi.formatted_message) <= MAX_USSD_CHARACTERS
+
+    wa_crop_prompt = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r3_gram1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            missing_entity=DomainEntityKey.CROP_NAME,
+            verified_season="KHARIF-2026",
+        )
+    )
+    assert "अपनी *फसल का नाम*" in wa_crop_prompt.formatted_message

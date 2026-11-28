@@ -105,6 +105,9 @@ class MockCadastralParcel(NamedTuple):
     village: str
     owner_hmac_prefix: str
     is_entitled: bool
+    land_area_hectares: float = 1.5
+    sdrf_relief_amount_inr: float = 15000.0
+    sdrf_rate_per_ha_inr: float = 17000.0
 
 
 class MockDcsSeasonSummaryRecord(NamedTuple):
@@ -125,9 +128,12 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         survey_number="124/2A",
         district="Pune",
         taluka="Haveli",
-        village="Hadoli",
+        village="Uruli Kanchan",
         owner_hmac_prefix="a1b2c3d4",
         is_entitled=True,
+        land_area_hectares=1.2,
+        sdrf_relief_amount_inr=20400.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "LAND-REC-2004": MockCadastralParcel(
         survey_number="45/1B",
@@ -136,6 +142,20 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Sultanpur",
         owner_hmac_prefix="e5f60718",
         is_entitled=True,
+        land_area_hectares=1.5,
+        sdrf_relief_amount_inr=25500.0,
+        sdrf_rate_per_ha_inr=17000.0,
+    ),
+    "LAND-REC-2202": MockCadastralParcel(
+        survey_number="202/1B",
+        district="Karnal",
+        taluka="Nilokheri",
+        village="Sultanpur",
+        owner_hmac_prefix="e5f60718",
+        is_entitled=True,
+        land_area_hectares=1.3,
+        sdrf_relief_amount_inr=22100.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "LAND-REC-3006": MockCadastralParcel(
         survey_number="99/4C",
@@ -144,6 +164,9 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Palkhed",
         owner_hmac_prefix="c9d8e7f6",
         is_entitled=False,
+        land_area_hectares=1.0,
+        sdrf_relief_amount_inr=17000.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "LAND-REC-4008": MockCadastralParcel(
         survey_number="104/2",
@@ -152,6 +175,9 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Chhajli",
         owner_hmac_prefix="b4d2e901",
         is_entitled=True,
+        land_area_hectares=1.4,
+        sdrf_relief_amount_inr=23800.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "DCS-PLOT-PADDY-101": MockCadastralParcel(
         survey_number="DCS-PLOT-PADDY-101",
@@ -160,6 +186,9 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Sultanpur",
         owner_hmac_prefix="e5f60718",
         is_entitled=True,
+        land_area_hectares=1.5,
+        sdrf_relief_amount_inr=25500.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "DCS-PLOT-PENDING-202": MockCadastralParcel(
         survey_number="DCS-PLOT-PENDING-202",
@@ -168,14 +197,20 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Sultanpur",
         owner_hmac_prefix="e5f60718",
         is_entitled=True,
+        land_area_hectares=1.3,
+        sdrf_relief_amount_inr=22100.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "DCS-PLOT-DISPUTED-303": MockCadastralParcel(
         survey_number="DCS-PLOT-DISPUTED-303",
         district="Pune",
         taluka="Haveli",
-        village="Hadoli",
+        village="Uruli Kanchan",
         owner_hmac_prefix="a1b2c3d4",
         is_entitled=True,
+        land_area_hectares=1.2,
+        sdrf_relief_amount_inr=20400.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
     "DCS-PLOT-LOWCONF-404": MockCadastralParcel(
         survey_number="DCS-PLOT-LOWCONF-404",
@@ -184,6 +219,9 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         village="Chhajli",
         owner_hmac_prefix="b4d2e901",
         is_entitled=True,
+        land_area_hectares=1.4,
+        sdrf_relief_amount_inr=23800.0,
+        sdrf_rate_per_ha_inr=17000.0,
     ),
 }
 
@@ -230,6 +268,12 @@ MOCK_DCS_SEASON_SUMMARY_REGISTRY: Final[dict[str, MockDcsSeasonSummaryRecord]] =
         sown_crops=("PADDY", "RICE", "0101"),
         survey_status=CropVerificationStatus.VERIFIED,
         verification_confidence=0.96,
+    ),
+    "202/1B": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-KARNAL-202-1B",
+        sown_crops=("PADDY", "RICE", "WHEAT"),
+        survey_status=CropVerificationStatus.PENDING_SURVEY,
+        verification_confidence=0.70,
     ),
     "DCS-PLOT-PENDING-202": MockDcsSeasonSummaryRecord(
         summary_id="UFSI-FSS-2026-PENDING-202",

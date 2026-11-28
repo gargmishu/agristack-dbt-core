@@ -15,11 +15,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
-from src.config.service_settings import get_active_crop_season
+from src.config.service_settings import (
+    get_active_crop_season,
+    get_sandbox_strict_registry_mode,
+)
 from src.data_models.caseworker import CaseworkerCaseReviewPayload
 from src.data_models.common import (
     ApplicationIntent,
     CropSeason,
+    CropVerificationStatus,
     DisbursementStatus,
     DomainEntities,
     DomainEntityKey,
@@ -41,6 +45,12 @@ from src.orchestrator.case_management_service import CaseManagementService
 from src.orchestrator.claim_adjudicator import ClaimAdjudicator
 from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi import PaymentRailService, create_payment_rail_service
+from src.services.dpi.dpi_mock_fixtures import (
+    MOCK_CADASTRAL_REGISTRY,
+    MOCK_DISTRICT_CANONICAL_MAP,
+    MOCK_SURVEY_TO_CADASTRAL_PARCEL,
+    MockCadastralParcel,
+)
 from src.services.persistence import LedgerPersistenceService
 
 logger = logging.getLogger(__name__)
@@ -59,6 +69,7 @@ _MANDATORY_SUBSIDY_ENTITIES: Final[tuple[DomainEntityKey, ...]] = (
 _MAX_REPROMPT_ATTEMPTS: Final[int] = 3
 _MERGED_TURN_CONFIDENCE_FLOOR: Final[float] = 0.91
 _AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = 0.85
+_DEFAULT_APPROVAL_AMOUNT_INR: Final[float] = 15000.0
 
 
 @dataclass(frozen=True)
@@ -94,6 +105,17 @@ class OrchestrationExecutionResult:
     caseworker_ticket_id: str | None = None
     is_greeting_menu: bool = False
     is_no_active_claim_status: bool = False
+    is_polite_closing: bool = False
+    is_no_claim_to_appeal: bool = False
+    previous_input_unrecognized: bool = False
+    approved_amount: float | None = None
+    verified_by_officer: bool = False
+    is_status_check: bool = False
+    is_appeal_submission: bool = False
+    escalation_reason_hint: str | None = None
+    verified_village: str | None = None
+    verified_land_area_ha: float | None = None
+    masked_farmer_id: str | None = None
     active_season: CropSeason = field(default_factory=get_active_crop_season)
 
     @property
@@ -180,23 +202,16 @@ class ClaimOrchestrator:
         )
 
         if not effective_entities.is_adversarial_attempt and not session_is_tainted:
-            if effective_entities.application_intent == ApplicationIntent.CHECK_STATUS:
-                return self._handle_status_check_inquiry(
-                    intake=intake,
-                    payload_id=payload_id,
-                    extracted_entities=effective_entities,
-                    attempt_count=attempt_count,
-                    default_season=resolved_season,
-                )
-            if effective_entities.application_intent == ApplicationIntent.SCHEME_INQUIRY:
-                greeting_result = self._build_greeting_menu_result(
-                    session_id=session_id,
-                    payload_id=payload_id,
-                    extracted_entities=effective_entities,
-                    active_season=resolved_season,
-                )
-                self._persist_greeting_inquiry_turn(intake=intake)
-                return greeting_result
+            short_circuit_result = self._maybe_handle_read_only_or_ungated_intent(
+                intake=intake,
+                payload_id=payload_id,
+                extracted_entities=effective_entities,
+                attempt_count=attempt_count,
+                raw_input_text=raw_input_text,
+                resolved_season=resolved_season,
+            )
+            if short_circuit_result is not None:
+                return short_circuit_result
 
         citizen_stated_unknown = bool(raw_input_text) and (
             VernacularEntityParser.is_unknown_entity_reply(raw_input_text)
@@ -217,6 +232,7 @@ class ClaimOrchestrator:
                 extracted_entities=effective_entities,
                 missing_entities=missing_entities,
                 active_season=resolved_season,
+                previous_input_unrecognized=(attempt_count > 1 and not made_entity_progress),
             )
             is_opening_menu_selection = (
                 attempt_count == 1
@@ -233,6 +249,19 @@ class ClaimOrchestrator:
                     active_season=resolved_season,
                 )
             return reprompt_result
+
+        is_appeal_submission = (
+            effective_entities.application_intent == ApplicationIntent.SUBMIT_APPEAL
+        )
+        if is_appeal_submission and self._persistence is not None:
+            latest_for_appeal = self._persistence.fetch_latest_citizen_claim(
+                intake.tokenized_citizen_id
+            )
+            if latest_for_appeal is not None:
+                effective_entities = self._hydrate_entities_from_claim_metadata(
+                    extracted_entities=effective_entities,
+                    latest_claim=latest_for_appeal,
+                )
 
         # Gate 3: Deterministic Policy Adjudication Matrix
         governance_outcome = await self._adjudicate_claim(
@@ -262,12 +291,32 @@ class ClaimOrchestrator:
                 governance_outcome=governance_outcome,
             )
 
+        verified_village, verified_area_ha, parcel_sdrf_amount = self._resolve_parcel_context(
+            effective_entities
+        )
         final_result = OrchestrationExecutionResult(
             governance_outcome=governance_outcome,
             extracted_entities=effective_entities,
             requires_reprompt=False,
             disbursement_callback=disbursement_callback,
             caseworker_ticket_id=staged_case_id,
+            approved_amount=(
+                parcel_sdrf_amount if governance_outcome.governance_action.is_approval else None
+            ),
+            is_appeal_submission=is_appeal_submission
+            and governance_outcome.governance_action.is_review,
+            escalation_reason_hint=(
+                self._resolve_escalation_reason_hint(
+                    effective_entities,
+                    governance_outcome=governance_outcome,
+                    is_appeal=is_appeal_submission,
+                )
+                if governance_outcome.governance_action.is_review
+                else None
+            ),
+            verified_village=verified_village,
+            verified_land_area_ha=verified_area_ha,
+            masked_farmer_id=self._format_masked_farmer_id(intake.tokenized_citizen_id),
             active_season=resolved_season,
         )
         self._persist_orchestration_turn(
@@ -376,6 +425,62 @@ class ClaimOrchestrator:
             return False
         return False
 
+    def _maybe_handle_read_only_or_ungated_intent(  # noqa: PLR0913
+        self,
+        *,
+        intake: PublicAgentStandardizedIntakePayload,
+        payload_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        attempt_count: int,
+        raw_input_text: str,
+        resolved_season: CropSeason,
+    ) -> OrchestrationExecutionResult | None:
+        """Handles status inquiries, greetings/closings, and strict context-free menu appeals."""
+        if extracted_entities.application_intent == ApplicationIntent.CHECK_STATUS:
+            return self._handle_status_check_inquiry(
+                intake=intake,
+                payload_id=payload_id,
+                extracted_entities=extracted_entities,
+                attempt_count=attempt_count,
+                default_season=resolved_season,
+            )
+        if extracted_entities.application_intent == ApplicationIntent.SCHEME_INQUIRY:
+            is_closing = bool(raw_input_text) and VernacularEntityParser.is_polite_closing_reply(
+                raw_input_text
+            )
+            greeting_result = self._build_greeting_menu_result(
+                session_id=intake.session_id,
+                payload_id=payload_id,
+                extracted_entities=extracted_entities,
+                active_season=resolved_season,
+                is_polite_closing=is_closing,
+            )
+            self._persist_greeting_inquiry_turn(intake=intake)
+            return greeting_result
+
+        is_menu_appeal = (
+            extracted_entities.application_intent == ApplicationIntent.SUBMIT_APPEAL
+            and get_sandbox_strict_registry_mode()
+            and self._persistence is not None
+            and (
+                raw_input_text.strip() in {"3", "३"} or extracted_entities.is_structured_menu_bypass
+            )
+        )
+        if is_menu_appeal and self._persistence is not None:
+            latest_claim = self._persistence.fetch_latest_citizen_claim(intake.tokenized_citizen_id)
+            if latest_claim is None or str(latest_claim.get("application_status", "")).upper() != (
+                "REJECTED"
+            ):
+                no_appeal_result = self._build_no_claim_to_appeal_result(
+                    session_id=intake.session_id,
+                    payload_id=payload_id,
+                    extracted_entities=extracted_entities,
+                    active_season=resolved_season,
+                )
+                self._persist_greeting_inquiry_turn(intake=intake)
+                return no_appeal_result
+        return None
+
     def _persist_greeting_inquiry_turn(
         self,
         *,
@@ -427,19 +532,46 @@ class ClaimOrchestrator:
             latest_claim=latest_claim,
         )
         raw_metadata = latest_claim.get("governance_metadata")
-        stored_season = (
-            raw_metadata.get("active_season") if isinstance(raw_metadata, dict) else None
-        )
+        metadata_dict = raw_metadata if isinstance(raw_metadata, dict) else {}
+        stored_season = metadata_dict.get("active_season")
         resolved_season = (
             str(stored_season).strip()
             if stored_season is not None and str(stored_season).strip()
             else default_season
+        )
+        raw_amount = metadata_dict.get("approval_amount")
+        approved_amount = (
+            float(raw_amount)
+            if isinstance(raw_amount, (int, float)) and not isinstance(raw_amount, bool)
+            else None
+        )
+        verified_by_officer = (
+            str(latest_claim.get("governance_action", "")).strip().upper() == "MANUAL_APPROVE"
+        )
+        resolved_village, resolved_area_ha, _ = self._resolve_parcel_context(hydrated_entities)
+        stored_village = metadata_dict.get("verified_village")
+        stored_area = metadata_dict.get("verified_land_area_ha")
+        final_village = (
+            str(stored_village).strip()
+            if stored_village is not None and str(stored_village).strip()
+            else resolved_village
+        )
+        final_area = (
+            float(stored_area)
+            if isinstance(stored_area, (int, float)) and not isinstance(stored_area, bool)
+            else resolved_area_ha
         )
         status_result = OrchestrationExecutionResult(
             governance_outcome=status_outcome,
             extracted_entities=hydrated_entities,
             requires_reprompt=False,
             caseworker_ticket_id=status_outcome.escalation_case_id,
+            approved_amount=approved_amount,
+            verified_by_officer=verified_by_officer,
+            is_status_check=True,
+            verified_village=final_village,
+            verified_land_area_ha=final_area,
+            masked_farmer_id=self._format_masked_farmer_id(intake.tokenized_citizen_id),
             active_season=resolved_season,
         )
         self._persist_read_only_turn(
@@ -674,12 +806,18 @@ class ClaimOrchestrator:
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
         active_season: CropSeason | None = None,
+        is_polite_closing: bool = False,
     ) -> OrchestrationExecutionResult:
-        """Constructs a non-consuming greeting menu result prompting citizen intent selection."""
+        """Constructs a non-consuming greeting menu or warm polite closing result."""
         resolved_season = get_active_crop_season() if active_season is None else active_season
         greeting_message = (
-            "Namaste! Reply 1 to apply for crop loss relief (with District, Crop & Khasra No.), "
-            "2 to check claim status, or 3 to file an appeal."
+            "You're welcome! Message us anytime (1 to apply, 2 for status) or dial 1800-180-1551."
+            if is_polite_closing
+            else (
+                "Namaste! Reply 1 to apply for crop loss relief "
+                "(with District, Crop & Khasra No.), 2 to check claim status, "
+                "or 3 to file an appeal."
+            )
         )
         greeting_outcome = GovernanceOutcomePayload(
             session_id=session_id,
@@ -693,9 +831,42 @@ class ClaimOrchestrator:
         return OrchestrationExecutionResult(
             governance_outcome=greeting_outcome,
             extracted_entities=extracted_entities,
-            requires_reprompt=True,
+            requires_reprompt=not is_polite_closing,
             reprompt_message=greeting_message,
-            is_greeting_menu=True,
+            is_greeting_menu=not is_polite_closing,
+            is_polite_closing=is_polite_closing,
+            active_season=resolved_season,
+        )
+
+    @staticmethod
+    def _build_no_claim_to_appeal_result(
+        *,
+        session_id: str,
+        payload_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        active_season: CropSeason | None = None,
+    ) -> OrchestrationExecutionResult:
+        """Constructs a read-only response when option 3 is pressed with no rejected claim."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
+        appeal_message = (
+            "No rejected crop loss subsidy claim was found for this registered mobile number "
+            f"to appeal ({resolved_season}). Reply 1 to submit a new claim first."
+        )
+        appeal_outcome = GovernanceOutcomePayload(
+            session_id=session_id,
+            payload_id=payload_id,
+            ai_confidence_score=extracted_entities.ai_confidence_score,
+            eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            escalation_case_id=f"SPP-CASE-2026-{secrets.randbelow(900000) + 100000:06d}",
+            evaluated_at=datetime.now(UTC),
+        )
+        return OrchestrationExecutionResult(
+            governance_outcome=appeal_outcome,
+            extracted_entities=extracted_entities,
+            requires_reprompt=False,
+            reprompt_message=appeal_message,
+            is_no_claim_to_appeal=True,
             active_season=resolved_season,
         )
 
@@ -733,12 +904,14 @@ class ClaimOrchestrator:
         )
 
     @staticmethod
-    def _build_reprompt_result(
+    def _build_reprompt_result(  # noqa: PLR0913
         session_id: str,
         payload_id: str,
         extracted_entities: ExtractedEntityPayload,
         missing_entities: list[str],
         active_season: CropSeason | None = None,
+        *,
+        previous_input_unrecognized: bool = False,
     ) -> OrchestrationExecutionResult:
         """Constructs reprompt governance outcome and execution result for incomplete claims."""
         resolved_season = get_active_crop_season() if active_season is None else active_season
@@ -760,6 +933,7 @@ class ClaimOrchestrator:
             extracted_entities=extracted_entities,
             requires_reprompt=True,
             reprompt_message=reprompt_message,
+            previous_input_unrecognized=previous_input_unrecognized,
             active_season=resolved_season,
         )
 
@@ -872,42 +1046,13 @@ class ClaimOrchestrator:
 
         if not is_reprompt:
             outcome = orchestration_result.governance_outcome
-            metadata_dictionary: dict[str, object] = {
-                "reviewer_id": "SYSTEM:GATE3_ADJUDICATOR",
-                "active_season": active_season,
-            }
-            if district_value:
-                metadata_dictionary["verified_district"] = str(district_value)
-            if crop_value:
-                metadata_dictionary["verified_crop_name"] = str(crop_value)
-            if survey_value:
-                metadata_dictionary["verified_survey_number"] = str(survey_value)
-            if outcome.crop_verification_source is not None:
-                metadata_dictionary["crop_verification_source"] = (
-                    outcome.crop_verification_source.value
-                )
-            if outcome.crop_verification_status is not None:
-                metadata_dictionary["crop_verification_status"] = (
-                    outcome.crop_verification_status.value
-                )
-
-            if outcome.governance_action.is_approval:
-                application_status = "APPROVED"
-                metadata_dictionary["approval_amount"] = 15000.0
-                if outcome.disbursement_txn_id:
-                    metadata_dictionary["disbursement_txn_id"] = outcome.disbursement_txn_id
-            elif outcome.governance_action.is_rejection:
-                application_status = "REJECTED"
-                metadata_dictionary["rejection_reason"] = (
-                    outcome.rejection_reason.value
-                    if outcome.rejection_reason
-                    else "INELIGIBLE_CLAIM"
-                )
-            else:
-                application_status = "UNDER_REVIEW"
-                if outcome.escalation_case_id:
-                    metadata_dictionary["escalation_case_id"] = outcome.escalation_case_id
-
+            application_status, metadata_dictionary = self._build_persisted_governance_metadata(
+                orchestration_result=orchestration_result,
+                active_season=active_season,
+                district_value=district_value,
+                crop_value=crop_value,
+                survey_value=survey_value,
+            )
             disbursement_state = (
                 orchestration_result.disbursement_callback.disbursement_status.value.upper()
                 if orchestration_result.disbursement_callback
@@ -929,3 +1074,114 @@ class ClaimOrchestrator:
                 disbursement_status=disbursement_state,
                 governance_metadata=metadata_dictionary,
             )
+
+    @staticmethod
+    def _build_persisted_governance_metadata(  # noqa: PLR0913
+        *,
+        orchestration_result: OrchestrationExecutionResult,
+        active_season: CropSeason,
+        district_value: object,
+        crop_value: object,
+        survey_value: object,
+    ) -> tuple[str, dict[str, object]]:
+        """Builds application_status and structured JSON metadata for ledger persistence."""
+        outcome = orchestration_result.governance_outcome
+        metadata_dictionary: dict[str, object] = {
+            "reviewer_id": "SYSTEM:GATE3_ADJUDICATOR",
+            "active_season": active_season,
+        }
+        optional_fields: tuple[tuple[str, object], ...] = (
+            ("verified_district", str(district_value) if district_value else None),
+            ("verified_crop_name", str(crop_value) if crop_value else None),
+            ("verified_survey_number", str(survey_value) if survey_value else None),
+            (
+                "crop_verification_source",
+                outcome.crop_verification_source.value
+                if outcome.crop_verification_source is not None
+                else None,
+            ),
+            (
+                "crop_verification_status",
+                outcome.crop_verification_status.value
+                if outcome.crop_verification_status is not None
+                else None,
+            ),
+            ("verified_village", orchestration_result.verified_village),
+            ("verified_land_area_ha", orchestration_result.verified_land_area_ha),
+        )
+        for field_key, field_value in optional_fields:
+            if field_value is not None:
+                metadata_dictionary[field_key] = field_value
+
+        if outcome.governance_action.is_approval:
+            metadata_dictionary["approval_amount"] = (
+                orchestration_result.approved_amount
+                if orchestration_result.approved_amount is not None
+                else _DEFAULT_APPROVAL_AMOUNT_INR
+            )
+            if outcome.disbursement_txn_id:
+                metadata_dictionary["disbursement_txn_id"] = outcome.disbursement_txn_id
+            return "APPROVED", metadata_dictionary
+        if outcome.governance_action.is_rejection:
+            metadata_dictionary["rejection_reason"] = (
+                outcome.rejection_reason.value if outcome.rejection_reason else "INELIGIBLE_CLAIM"
+            )
+            return "REJECTED", metadata_dictionary
+        if outcome.escalation_case_id:
+            metadata_dictionary["escalation_case_id"] = outcome.escalation_case_id
+        return "UNDER_REVIEW", metadata_dictionary
+
+    @staticmethod
+    def _resolve_parcel_context(
+        extracted_entities: ExtractedEntityPayload,
+    ) -> tuple[str | None, float | None, float]:
+        """Resolves verified revenue village, land area (ha), and SDRF payout for a parcel."""
+        raw_survey = extracted_entities.domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
+        if not raw_survey or not str(raw_survey).strip():
+            return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
+
+        normalized_survey = str(raw_survey).strip().upper()
+        parcel: MockCadastralParcel | None = MOCK_CADASTRAL_REGISTRY.get(
+            normalized_survey
+        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_survey)
+        if parcel is None:
+            return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
+
+        raw_district = extracted_entities.domain_entities.get(DomainEntityKey.DISTRICT)
+        if raw_district and str(raw_district).strip():
+            input_key = str(raw_district).strip().lower()
+            canonical_input = MOCK_DISTRICT_CANONICAL_MAP.get(input_key, input_key)
+            if canonical_input != parcel.district.strip().lower():
+                return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
+
+        village_label = f"{parcel.village} ({parcel.taluka})"
+        return village_label, parcel.land_area_hectares, parcel.sdrf_relief_amount_inr
+
+    @staticmethod
+    def _format_masked_farmer_id(tokenized_citizen_id: str) -> str:
+        """Builds a non-PII numeric masked AgriStack Farmer ID suffix from the HMAC token."""
+        tail_hex = tokenized_citizen_id.strip()[-8:]
+        try:
+            numeric_suffix = f"{int(tail_hex, 16) % 10000:04d}"
+        except ValueError:
+            numeric_suffix = "0000"
+        return f"AGRI-••••{numeric_suffix}"
+
+    @staticmethod
+    def _resolve_escalation_reason_hint(
+        extracted_entities: ExtractedEntityPayload,
+        *,
+        governance_outcome: GovernanceOutcomePayload,
+        is_appeal: bool,
+    ) -> str:
+        """Derives a plain-language escalation trigger hint for citizen review notifications."""
+        if is_appeal:
+            return "APPEAL"
+        if governance_outcome.crop_verification_status == CropVerificationStatus.PENDING_SURVEY:
+            return "DCS_PENDING"
+        if governance_outcome.crop_verification_status == CropVerificationStatus.DISPUTED:
+            return "DCS_DISPUTED"
+        raw_survey = extracted_entities.domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
+        if not raw_survey or not str(raw_survey).strip():
+            return "UNKNOWN_KHASRA"
+        return "VERIFICATION_NEEDED"

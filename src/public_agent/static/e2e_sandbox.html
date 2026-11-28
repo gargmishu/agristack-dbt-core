@@ -1290,7 +1290,7 @@
       </section>
 
       <!-- =================================================================
-           MODE 4: SMS SHORTCODE THREAD (AX-AGRISTK)
+           MODE 4: SMS SHORTCODE THREAD (51969 • AgriStack SMS)
            ================================================================= -->
       <section id="view-sms" class="phone-screen channel-view">
         <div class="status-bar sms-theme">
@@ -1300,8 +1300,8 @@
         <div class="sms-header">
           <div class="sms-avatar">GOV</div>
           <div>
-            <div class="sms-title">AX-AGRISTK</div>
-            <div class="sms-sub">TRAI DLT Sovereign DBT Shortcode (160-char SMS)</div>
+            <div class="sms-title">51969 • AgriStack SMS</div>
+            <div class="sms-sub">2-Way GoI Sandbox Shortcode (160-char SMS)</div>
           </div>
         </div>
         <div id="smsMessages" class="sms-messages"></div>
@@ -1312,7 +1312,7 @@
               class="sms-input"
               type="text"
               maxlength="320"
-              placeholder="Send SMS to AX-AGRISTK..."
+              placeholder="Send SMS to 51969 (e.g. Sangrur, Rice, 104/2)..."
               autocomplete="off"
             />
             <button id="smsSendBtn" type="button" class="circle-btn" style="background:#2563eb;color:#fff;">↑</button>
@@ -1338,6 +1338,21 @@
         <h3>Webhook Auth Secrets</h3>
         <input id="whatsappSecretInput" class="auth-input" type="password" placeholder="WhatsApp HMAC Secret" />
         <input id="bearerTokenInput" class="auth-input" type="password" placeholder="Carrier Bearer Token" />
+      </div>
+
+      <div class="drawer-card">
+        <h3>Sandbox Seeded Test Parcels (Strict Mode)</h3>
+        <p class="drawer-hint">Presenter reference — unregistered Khasra numbers or cross-district mismatches fail closed.</p>
+        <div class="kv-grid">
+          <span class="kv-label">Verified (Approve)</span>
+          <span class="kv-val">Sangrur · 104/2 (Chhajli, 1.4 ha, ₹23,800) | Karnal · 45/1B (Sultanpur, 1.5 ha, ₹25,500) | Pune · Survey 124/2A (Uruli Kanchan, 1.2 ha, ₹20,400)</span>
+          <span class="kv-label">Officer Review</span>
+          <span class="kv-val">Karnal · 202/1B (DCS Pending) | DCS-PLOT-DISPUTED-303 (Pune) | or reply "pata nahi"</span>
+          <span class="kv-label">Rejected</span>
+          <span class="kv-val">Nashik · Survey 99/4C (not entitled) | USSD 306 | any unregistered parcel (e.g. 445)</span>
+          <span class="kv-label">USSD Codes</span>
+          <span class="kv-val">104 (Sangrur 104/2) | 101 (Karnal 45/1B) | 202 (Karnal 202/1B Pending) | 124 (Pune 124/2A)</span>
+        </div>
       </div>
 
       <div class="drawer-card">
@@ -1406,7 +1421,38 @@
       auditHistoryPrefix: "/v1/audit/history/"
     };
 
-    const USSD_CROP_LABELS = { "1": "Rice / Paddy", "2": "Wheat", "3": "Sugarcane", "4": "Cotton" };
+    const USSD_KHARIF_CROPS = {
+      "1": { label: "Rice / Paddy (Dhan)", hiLabel: "Dhan (Paddy)", code: "1" },
+      "2": { label: "Cotton (Kapas)", hiLabel: "Kapas (Cotton)", code: "4" },
+      "3": { label: "Onion (Pyaaz)", hiLabel: "Pyaaz (Onion)", code: "5" },
+      "4": { label: "Soybean (Soyabean)", hiLabel: "Soyabean", code: "6" },
+      "5": { label: "Maize (Makka)", hiLabel: "Makka (Maize)", code: "7" },
+      "6": { label: "Sugarcane (Annual)", hiLabel: "Ganna (Varshik)", code: "3" }
+    };
+    const USSD_STATE_DISTRICTS = {
+      "1": {
+        label: "Sangrur (Punjab)",
+        unknownCode: "904",
+        parcels: {
+          "1": { label: "Khasra 104/2 (Chhajli, 1.4ha)", code: "104" }
+        }
+      },
+      "2": {
+        label: "Karnal (Haryana)",
+        unknownCode: "901",
+        parcels: {
+          "1": { label: "Khasra 45/1B (Sultanpur, 1.5ha)", code: "101" },
+          "2": { label: "Khasra 202/1B (Survey Baki)", code: "202" }
+        }
+      },
+      "3": {
+        label: "Pune (Maharashtra)",
+        unknownCode: "924",
+        parcels: {
+          "1": { label: "Survey 124/2A (Uruli Kanchan, 1.2ha)", code: "124" }
+        }
+      }
+    };
 
     const state = {
       mode: "whatsapp",
@@ -1433,7 +1479,8 @@
       ivrLiveTranscript: "",
       ussdStage: "DIAL",
       ussdIntentDigit: "",
-      ussdCropDigit: ""
+      ussdCropDigit: "",
+      ussdDistrictDigit: ""
     };
 
     function generateSessionId(prefix) {
@@ -1647,8 +1694,8 @@
     function seedInitialWhatsAppWelcome() {
       const isHindi = getLanguageLocale() === "hi-IN";
       const welcome = isHindi
-        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*AgriStack Kisan Sahayata* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपनी फसल नुकसान सब्सिडी का आवेदन या स्टेटस जान सकते हैं (जैसे: _\"संगरूर में मेरी चावल की खेती खराब हो गई, खसरा 104/2\"_)।\n\n📋 _सैंडबॉक्स में पंजीकृत AgriStack पार्सल (Strict Mode):_\n• ✅ *स्वीकृत (Verified):* `Sangrur · 104/2 (Rice/Wheat)` · `Karnal · 45/1B (Wheat/Rice)` · `Pune · 124/2A (Onion/Wheat)`\n• ⚖️ *अधिकारी जांच (HITL):* `DCS-PLOT-PENDING-202`\n• ❌ *अस्वीकृत:* `Nashik · 99/4C` या कोई भी अपंजीकृत खसरा"
-        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for relief or check your claim status.\n\n📋 _Seeded AgriStack Sandbox Parcels (Strict Mode):_\n• ✅ *Verified:* `Sangrur · 104/2 (Rice/Wheat)` · `Karnal · 45/1B (Wheat/Rice)` · `Pune · 124/2A (Onion/Wheat)`\n• ⚖️ *Officer HITL Review:* `DCS-PLOT-PENDING-202`\n• ❌ *Rejected:* `Nashik · 99/4C` or any unregistered Khasra number";
+        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*एग्रीस्टैक किसान सहायता* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* फसल नुकसान राहत का आवेदन कर सकते हैं या अपने आवेदन का स्टेटस जान सकते हैं।\n\n💡 _उदाहरण: \"संगरूर में मेरी धान की फसल खराब हो गई, खसरा 104/2\"_\n• नया आवेदन: *1* भेजें · स्टेटस: *2* भेजें · अपील: *3* भेजें"
+        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for crop loss relief or check your claim status.\n\n💡 _Example: \"District Sangrur, Rice crop damaged, Khasra 104/2\"_\n• Reply *1* to apply · *2* for claim status · *3* to file an appeal";
       appendWhatsAppTextBubble(welcome, "incoming");
     }
 
@@ -2043,42 +2090,82 @@
     }
 
     /* =====================================================================
-       3. USSD (*147#) FEATURE PHONE LOGIC
+       3. USSD (*147# Demo / *99# DPI) FEATURE PHONE LOGIC
        ===================================================================== */
     function renderUssdScreen() {
       const body = document.getElementById("ussdLcdBody");
       const leftHint = document.getElementById("ussdLeftHint");
       const rightHint = document.getElementById("ussdRightHint");
+      const isHindi = getLanguageLocale() === "hi-IN";
 
       if (state.ussdStage === "DIAL") {
-        body.textContent = "Dial *147# and press CALL to access AgriStack Kisan DBT.";
+        body.textContent = isHindi
+          ? "AgriStack Kisan DBT ke liye *147# dial karke CALL dabayen."
+          : "Dial *147# (Sandbox) and press CALL to access AgriStack Kisan DBT.";
         leftHint.textContent = "CALL";
         rightHint.textContent = "CLEAR";
       } else if (state.ussdStage === "MENU_INTENT") {
-        body.textContent =
-          "AgriStack DBT (*147#)\n" +
-          "1. Apply Crop Loss Subsidy\n" +
-          "2. Check Claim Status\n" +
-          "3. File Grievance Appeal\n" +
-          "Reply with 1, 2, or 3:";
+        body.textContent = isHindi
+          ? "AgriStack Kisan Rahat (*147# Demo)\n" +
+            "1. Fasal Rahat Aavedan (Kharif 2026)\n" +
+            "2. Aavedan Status Janen\n" +
+            "3. Na-Manzur Dawe Par Appeal\n" +
+            "9. Change Language (English)"
+          : "AgriStack Kisan Relief (*147# Demo)\n" +
+            "1. Apply Relief (Kharif 2026)\n" +
+            "2. Check Claim Status\n" +
+            "3. File Rejection Appeal\n" +
+            "9. Bhasha Badlen (Hindi/Hinglish)";
         leftHint.textContent = "SEND";
         rightHint.textContent = "CANCEL";
       } else if (state.ussdStage === "MENU_CROP") {
+        body.textContent = isHindi
+          ? "Kharif 2026 Fasal Chunen:\n" +
+            "1. Dhan (Paddy)\n" +
+            "2. Kapas (Cotton)\n" +
+            "3. Pyaaz (Onion)\n" +
+            "4. Soyabean\n" +
+            "5. Makka (Maize)\n" +
+            "6. Ganna (Varshik)\n" +
+            "0. Wapas"
+          : "Select Kharif 2026 Crop:\n" +
+            "1. Rice / Paddy (Dhan)\n" +
+            "2. Cotton (Kapas)\n" +
+            "3. Onion (Pyaaz)\n" +
+            "4. Soybean (Soyabean)\n" +
+            "5. Maize (Makka)\n" +
+            "6. Sugarcane (Annual)\n" +
+            "0. Back";
+        leftHint.textContent = "SEND";
+        rightHint.textContent = "CANCEL";
+      } else if (state.ussdStage === "MENU_DISTRICT") {
+        const cropInfo = USSD_KHARIF_CROPS[state.ussdCropDigit];
+        const cropLabel = cropInfo ? (isHindi ? cropInfo.hiLabel : cropInfo.label) : "Crop";
         body.textContent =
-          "Select Damaged Crop:\n" +
-          "1. Rice / Paddy (Chawal)\n" +
-          "2. Wheat (Gehu)\n" +
-          "3. Sugarcane (Ganna)\n" +
-          "4. Cotton (Kapas)\n" +
-          "0. Back";
+          `Crop: ${cropLabel}\n` +
+          (isHindi ? "Rajya/Zila Chunen (Demo):\n" : "Select District (Demo):\n") +
+          "1. Sangrur (Punjab)\n" +
+          "2. Karnal (Haryana)\n" +
+          "3. Pune (Maharashtra)\n" +
+          (isHindi ? "0. Wapas" : "0. Back");
         leftHint.textContent = "SEND";
         rightHint.textContent = "CANCEL";
       } else if (state.ussdStage === "MENU_PARCEL") {
-        const cropLabel = USSD_CROP_LABELS[state.ussdCropDigit] || "Crop";
+        const districtInfo = USSD_STATE_DISTRICTS[state.ussdDistrictDigit];
+        const parcelLines = districtInfo
+          ? Object.entries(districtInfo.parcels).map(([k, p]) => `${k}. ${p.label}`).join("\n")
+          : "";
         body.textContent =
-          `Crop: ${cropLabel}\n` +
-          "Enter Land Survey / Parcel No\n" +
-          "(101/204 Karnal, 104 Sangrur, 124 Pune; 306 ineligible):";
+          `${districtInfo ? districtInfo.label : "District"}:\n` +
+          `${parcelLines}\n` +
+          (isHindi ? "8. Anya Khasra/Survey\n9. Pata Nahi (Adhikari)\n0. Wapas" : "8. Other Khasra/Survey\n9. Don't Know (Officer)\n0. Back");
+        leftHint.textContent = "SUBMIT";
+        rightHint.textContent = "CANCEL";
+      } else if (state.ussdStage === "MENU_OTHER_PARCEL") {
+        const districtInfo = USSD_STATE_DISTRICTS[state.ussdDistrictDigit];
+        body.textContent =
+          `${districtInfo ? districtInfo.label : "District"}\n` +
+          (isHindi ? "Khasra/Survey Code likhen\n(ya 0 Back ke liye):" : "Enter Khasra/Survey Code\n(e.g. 445, or 0 for Back):");
         leftHint.textContent = "SUBMIT";
         rightHint.textContent = "CANCEL";
       } else if (state.ussdStage === "RESULT") {
@@ -2104,6 +2191,7 @@
       state.ussdStage = "DIAL";
       state.ussdIntentDigit = "";
       state.ussdCropDigit = "";
+      state.ussdDistrictDigit = "";
       document.getElementById("ussdLcdInput").textContent = "*147#";
       renderUssdScreen();
     }
@@ -2128,6 +2216,15 @@
         return;
       }
       if (state.ussdStage === "MENU_INTENT") {
+        if (val === "9") {
+          const langSelect = document.getElementById("localeSelect");
+          if (langSelect) {
+            langSelect.value = langSelect.value === "hi-IN" ? "en-IN" : "hi-IN";
+          }
+          inputEl.textContent = "";
+          renderUssdScreen();
+          return;
+        }
         if (val === "1") {
           state.ussdIntentDigit = "1";
           state.ussdStage = "MENU_CROP";
@@ -2140,7 +2237,7 @@
           await executeUssdNetworkSession(`${val}*1*101`);
           return;
         }
-        document.getElementById("ussdLcdBody").textContent = "Invalid choice. Enter 1, 2, or 3:";
+        document.getElementById("ussdLcdBody").textContent = "Invalid choice. Enter 1, 2, 3, or 9:";
         inputEl.textContent = "";
         return;
       }
@@ -2151,23 +2248,79 @@
           renderUssdScreen();
           return;
         }
-        if (["1", "2", "3", "4"].includes(val)) {
+        if (USSD_KHARIF_CROPS[val]) {
           state.ussdCropDigit = val;
-          state.ussdStage = "MENU_PARCEL";
-          inputEl.textContent = "101";
+          state.ussdStage = "MENU_DISTRICT";
+          inputEl.textContent = "";
           renderUssdScreen();
           return;
         }
-        document.getElementById("ussdLcdBody").textContent = "Invalid crop. Enter 1-4 (or 0 for Back):";
+        document.getElementById("ussdLcdBody").textContent = "Invalid crop. Enter 1-6 (or 0 for Back):";
+        inputEl.textContent = "";
+        return;
+      }
+      if (state.ussdStage === "MENU_DISTRICT") {
+        if (val === "0") {
+          state.ussdStage = "MENU_CROP";
+          inputEl.textContent = "";
+          renderUssdScreen();
+          return;
+        }
+        if (USSD_STATE_DISTRICTS[val]) {
+          state.ussdDistrictDigit = val;
+          state.ussdStage = "MENU_PARCEL";
+          inputEl.textContent = "";
+          renderUssdScreen();
+          return;
+        }
+        document.getElementById("ussdLcdBody").textContent = "Choose 1-3 (or 0 for Back):";
         inputEl.textContent = "";
         return;
       }
       if (state.ussdStage === "MENU_PARCEL") {
-        if (!/^\d{1,6}$/.test(val)) {
-          document.getElementById("ussdLcdBody").textContent = "Enter numeric parcel code (e.g. 101):";
+        if (val === "0") {
+          state.ussdStage = "MENU_DISTRICT";
+          inputEl.textContent = "";
+          renderUssdScreen();
           return;
         }
-        await executeUssdNetworkSession(`${state.ussdIntentDigit}*${state.ussdCropDigit}*${val}`);
+        const districtInfo = USSD_STATE_DISTRICTS[state.ussdDistrictDigit];
+        const cropInfo = USSD_KHARIF_CROPS[state.ussdCropDigit];
+        const backendCropCode = cropInfo ? cropInfo.code : "1";
+        if (val === "8") {
+          state.ussdStage = "MENU_OTHER_PARCEL";
+          inputEl.textContent = "";
+          renderUssdScreen();
+          return;
+        }
+        if (val === "9" && districtInfo) {
+          await executeUssdNetworkSession(`${state.ussdIntentDigit}*${backendCropCode}*${districtInfo.unknownCode}`);
+          return;
+        }
+        const selectedParcel = districtInfo && districtInfo.parcels[val];
+        if (!selectedParcel) {
+          document.getElementById("ussdLcdBody").textContent = "Invalid option. Choose parcel, 8, 9, or 0 for Back:";
+          inputEl.textContent = "";
+          return;
+        }
+        await executeUssdNetworkSession(`${state.ussdIntentDigit}*${backendCropCode}*${selectedParcel.code}`);
+        return;
+      }
+      if (state.ussdStage === "MENU_OTHER_PARCEL") {
+        if (val === "0") {
+          state.ussdStage = "MENU_PARCEL";
+          inputEl.textContent = "";
+          renderUssdScreen();
+          return;
+        }
+        if (!/^\d{1,6}$/.test(val)) {
+          document.getElementById("ussdLcdBody").textContent = "Enter numeric parcel code (or 0 for Back):";
+          inputEl.textContent = "";
+          return;
+        }
+        const cropInfo = USSD_KHARIF_CROPS[state.ussdCropDigit];
+        const backendCropCode = cropInfo ? cropInfo.code : "1";
+        await executeUssdNetworkSession(`${state.ussdIntentDigit}*${backendCropCode}*${val}`);
       }
     }
 
@@ -2201,7 +2354,7 @@
     }
 
     /* =====================================================================
-       4. SMS LOGIC (AX-AGRISTK)
+       4. SMS LOGIC (51969 • AgriStack SMS)
        ===================================================================== */
     function addSmsBubble(text, direction) {
       const container = document.getElementById("smsMessages");
@@ -2475,6 +2628,9 @@
       });
 
       document.getElementById("newFarmerBtn").addEventListener("click", rotateNewFarmerSim);
+      document.getElementById("localeSelect").addEventListener("change", () => {
+        if (state.ussdStage !== "RESULT") renderUssdScreen();
+      });
 
       // WhatsApp events
       const waTextInput = document.getElementById("waTextInput");
@@ -2585,7 +2741,7 @@
 
       // Seed authentic initial conversations
       seedInitialWhatsAppWelcome();
-      addSmsBubble("AgriStack Govt DBT: Reply with your district & damaged crop (e.g. 'Sangrur mein chawal kharab ho gayi') or reply 'STATUS'.", "incoming");
+      addSmsBubble("AgriStack Kisan Sahayata (51969 Demo): Aavedan hetu Zila, Fasal aur Khasra/Survey bhejen (jaise Sangrur, Dhan, 104/2), ya STATUS likhen.", "incoming");
       renderUssdScreen();
       checkSystemHealth();
       refreshLedgerAndCases();

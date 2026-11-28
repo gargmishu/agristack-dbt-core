@@ -67,6 +67,60 @@ class NotificationRequestPayload(StrictBaseModel):
         default=False,
         description="True when a CHECK_STATUS inquiry finds no existing claim in the ledger",
     )
+    is_polite_closing: bool = Field(
+        default=False,
+        description="True when responding warmly to citizen gratitude or closing words",
+    )
+    is_no_claim_to_appeal: bool = Field(
+        default=False,
+        description="True when an appeal menu keypress has no prior rejected claim to appeal",
+    )
+    previous_input_unrecognized: bool = Field(
+        default=False,
+        description="True when re-prompting immediately after an unrecognized slot reply",
+    )
+    is_security_block: bool = Field(
+        default=False,
+        description="True when zero-confidence security firewall blocked an adversarial payload",
+    )
+    approved_amount: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Approved relief payout amount in INR when available",
+    )
+    verified_by_officer: bool = Field(
+        default=False,
+        description="True when claim approval came from manual District Officer adjudication",
+    )
+    is_status_check: bool = Field(
+        default=False,
+        description="True when responding to a citizen CHECK_STATUS lookup on an existing claim",
+    )
+    is_appeal_submission: bool = Field(
+        default=False,
+        description="True when staging a citizen grievance appeal on a previously rejected claim",
+    )
+    escalation_reason_hint: str | None = Field(
+        default=None,
+        description="Human-readable escalation trigger code (DCS_PENDING, UNKNOWN_KHASRA, APPEAL)",
+    )
+    verified_village: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        description="Verified revenue village and tehsil/taluka from AgriStack land registry",
+    )
+    verified_land_area_ha: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Verified parcel land area in hectares used to compute SDRF relief",
+    )
+    masked_farmer_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description="Non-PII masked AgriStack Farmer ID suffix derived from HMAC token",
+    )
     verified_district: str | None = Field(
         default=None,
         min_length=1,
@@ -110,6 +164,8 @@ class NotificationRequestPayload(StrictBaseModel):
             and not self.missing_entity
             and not self.is_greeting_menu
             and not self.is_no_active_claim_status
+            and not self.is_polite_closing
+            and not self.is_no_claim_to_appeal
         ):
             raise ValueError("missing_entity is required for action 'REQUEST_MORE_INFO'")
         return self
