@@ -402,12 +402,21 @@ class MultichannelNotificationService:
         """Formats citizen-friendly localized WhatsApp markdown card messages."""
         is_hindi = request.language_locale.is_hindi
         if request.governance_action.is_approval:
-            return self._format_whatsapp_approval_card(request, is_hindi=is_hindi)
-        if request.governance_action.is_review:
-            return self._format_whatsapp_review_card(request, is_hindi=is_hindi)
-        if request.governance_action.is_rejection:
-            return self._format_whatsapp_rejection_card(request, is_hindi=is_hindi)
-        return self._format_whatsapp_inquiry_or_reprompt(request, is_hindi=is_hindi)
+            primary_card = self._format_whatsapp_approval_card(request, is_hindi=is_hindi)
+        elif request.governance_action.is_review:
+            primary_card = self._format_whatsapp_review_card(request, is_hindi=is_hindi)
+        elif request.governance_action.is_rejection:
+            primary_card = self._format_whatsapp_rejection_card(request, is_hindi=is_hindi)
+        else:
+            return self._format_whatsapp_inquiry_or_reprompt(request, is_hindi=is_hindi)
+
+        if request.is_status_check and request.additional_claim_records:
+            extra_section = self._format_whatsapp_additional_claims_section(
+                request.additional_claim_records,
+                is_hindi=is_hindi,
+            )
+            return f"{primary_card}\n\n{extra_section}"
+        return primary_card
 
     def _format_spoken_voice_text(self, request: NotificationRequestPayload) -> str:
         """Formats pure spoken Hindi (Devanagari) or English text for IVR TTS synthesis."""
@@ -1926,6 +1935,56 @@ class MultichannelNotificationService:
         details_label = "दर्ज विवरण (Details)" if is_hindi else "Submitted Details"
         return f"• *{details_label}:* {' · '.join(stated_parts)}\n"
 
+    def _format_whatsapp_additional_claims_section(
+        self,
+        additional_records: tuple[dict[str, str], ...],
+        *,
+        is_hindi: bool,
+    ) -> str:
+        """Formats a compact history of other claims registered on the same mobile number."""
+        status_labels_hi: dict[str, str] = {
+            "APPROVED": "✅ स्वीकृत",
+            "UNDER_REVIEW": "📋 जांच में",
+            "REJECTED": "❌ अस्वीकृत",
+        }
+        status_labels_en: dict[str, str] = {
+            "APPROVED": "✅ Approved",
+            "UNDER_REVIEW": "📋 Under Review",
+            "REJECTED": "❌ Not Approved",
+        }
+        header = (
+            "*इस नंबर के अन्य आवेदन (Other Claims on this Number):*"
+            if is_hindi
+            else "*Other Claims on this Mobile Number:*"
+        )
+        bullet_lines: list[str] = [header]
+        for record in additional_records:
+            raw_status = record.get("status", "")
+            badge = (status_labels_hi if is_hindi else status_labels_en).get(
+                raw_status, raw_status or "Recorded"
+            )
+            raw_district = record.get("district")
+            raw_crop = record.get("crop")
+            raw_survey = record.get("survey")
+            citizen_survey = self._format_citizen_survey_number(raw_survey)
+            parcel_term = self._parcel_term_for_district(raw_district, is_hindi=is_hindi)
+            district_txt = self._to_spoken_devanagari(raw_district) if is_hindi else raw_district
+            crop_txt = self._to_spoken_devanagari(raw_crop) if is_hindi else raw_crop
+            parts = [badge]
+            if record.get("amount"):
+                parts.append(f"₹{int(record['amount']):,}")
+            if district_txt:
+                parts.append(district_txt)
+            if crop_txt:
+                parts.append(crop_txt)
+            if citizen_survey:
+                parts.append(f"{parcel_term} `{citizen_survey}`")
+            season_txt = self._format_season_label(record.get("season"), is_hindi=is_hindi)
+            season_suffix = f" ({season_txt})" if season_txt else ""
+            ref_suffix = f" · `{record['reference']}`" if record.get("reference") else ""
+            bullet_lines.append(f"• {' · '.join(parts)}{season_suffix}{ref_suffix}")
+        return "\n".join(bullet_lines)
+
     def _format_whatsapp_no_active_claim(
         self,
         *,
@@ -1933,10 +1992,9 @@ class MultichannelNotificationService:
         masked_mobile: str | None = None,
         is_hindi: bool,
     ) -> str:
-        """Formats localized WhatsApp response when CHECK_STATUS finds no active claim."""
+        """Formats localized WhatsApp response when CHECK_STATUS finds no claim for the mobile."""
+        _ = season
         helpline = get_helpline_number()
-        season_hi = self._format_season_label(season, is_hindi=True)
-        season_en = self._format_season_label(season, is_hindi=False)
         wa_mobile = self._format_whatsapp_masked_mobile(masked_mobile)
         mobile_hi = f"पंजीकृत मोबाइल नंबर `{wa_mobile}`" if wa_mobile else "इस पंजीकृत मोबाइल नंबर"
         mobile_en = (
@@ -1949,22 +2007,19 @@ class MultichannelNotificationService:
             if wa_mobile
             else "this registered mobile number"
         )
-        season_phrase_hi = f"{season_hi} में " if season_hi else ""
-        season_phrase_en = f" for {season_en}" if season_en else ""
         if is_hindi:
             return (
                 "🔍 *आवेदन स्टेटस (AgriStack Claim Status)*\n\n"
-                f"{mobile_hi} से जुड़ी किसान पहचान के लिए {season_phrase_hi}अभी कोई सक्रिय राहत "
+                f"{mobile_hi} से जुड़ी किसान पहचान के लिए अभी कोई सक्रिय राहत "
                 "आवेदन दर्ज नहीं है।\n"
-                f"_No active crop loss relief claim was found for {mobile_en_plain}"
-                f"{season_phrase_en}._\n\n"
+                f"_No active crop loss relief claim was found for {mobile_en_plain}._\n\n"
                 "• नया आवेदन करने के लिए *1* भेजें (या *जिला, फसल व खसरा/सर्वे नंबर* लिखें/बोलें)।\n"
                 f"• किसी अन्य फ़ोन से आवेदन कर रहे हैं? सहायता हेतु *{helpline}* पर कॉल करें।"
             )
         return (
             "🔍 *AgriStack Claim Status*\n\n"
             f"No active crop loss relief claim was found for {mobile_en} "
-            f"(linked Farmer ID){season_phrase_en}.\n"
+            "(linked Farmer ID).\n"
             "• Reply *1* (or share your *District, Crop & Khasra/Survey No.*) to apply.\n"
             f"• Applying from another phone? Dial toll-free {helpline} for assisted help."
         )
@@ -1977,9 +2032,8 @@ class MultichannelNotificationService:
         is_hindi: bool,
     ) -> str:
         """Formats localized response when option 3 is pressed with no rejected claim."""
+        _ = season
         helpline = get_helpline_number()
-        season_hi = self._format_season_label(season, is_hindi=True)
-        season_en = self._format_season_label(season, is_hindi=False)
         wa_mobile = self._format_whatsapp_masked_mobile(masked_mobile)
         mobile_hi = f"पंजीकृत मोबाइल नंबर `{wa_mobile}`" if wa_mobile else "इस पंजीकृत मोबाइल नंबर"
         mobile_en = (
@@ -1992,20 +2046,18 @@ class MultichannelNotificationService:
             if wa_mobile
             else "this registered mobile number"
         )
-        season_phrase_hi = f"{season_hi} में " if season_hi else ""
-        season_phrase_en = f" for {season_en}" if season_en else ""
         if is_hindi:
             return (
                 "ℹ️ *अपील हेतु कोई अस्वीकृत दावा नहीं (No Claim to Appeal)*\n\n"
-                f"{mobile_hi} पर {season_phrase_hi}अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n"
-                f"_No rejected claim was found for {mobile_en_plain}{season_phrase_en}._\n\n"
+                f"{mobile_hi} पर अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n"
+                f"_No rejected claim was found for {mobile_en_plain}._\n\n"
                 "• नया आवेदन करने के लिए *1* भेजें, स्टेटस के लिए *2* भेजें, "
                 f"या *{helpline}* पर कॉल करें।"
             )
         return (
             "ℹ️ *AgriStack Appeal Check*\n\n"
             f"No rejected claim was found for {mobile_en} "
-            f"(linked Farmer ID){season_phrase_en}.\n"
+            "(linked Farmer ID).\n"
             f"• Reply *1* to submit a new claim, *2* to check status, or dial {helpline}."
         )
 

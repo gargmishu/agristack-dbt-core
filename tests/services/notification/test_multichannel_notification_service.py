@@ -550,7 +550,8 @@ async def test_round_two_blind_audit_voice_hindi_season_and_duplicate_fixes(
     )
     wa_hi_nc_payload = await delivery_service._prepare_notification(wa_hi_no_claim)
     assert "नया आवेदन करने के लिए *1* भेजें" in wa_hi_nc_payload.formatted_message
-    assert "खरीफ 2026" in wa_hi_nc_payload.formatted_message
+    assert "खरीफ 2026" not in wa_hi_nc_payload.formatted_message
+    assert "KHARIF-2026" not in wa_hi_nc_payload.formatted_message
 
     # 3. Season-aware crop hints: Kharif prompts Paddy/Rice, Rabi prompts Wheat
     kharif_hint_payload = await delivery_service._prepare_notification(
@@ -796,7 +797,7 @@ async def test_round_three_state_terminology_sdrf_basis_spoken_digits_and_biling
 async def test_masked_mobile_display_and_season_preposition_across_channels(
     delivery_service: MultichannelNotificationService,
 ) -> None:
-    """Verify masked mobile display + clean 'for Kharif 2026' wording across WhatsApp, SMS & IVR."""
+    """Verify masked mobile display and season-free no-claim copy across WhatsApp, SMS & IVR."""
     wa_no_claim_mob = await delivery_service._prepare_notification(
         NotificationRequestPayload(
             session_id="sess_r5_mob1",
@@ -809,8 +810,8 @@ async def test_masked_mobile_display_and_season_preposition_across_channels(
         )
     )
     assert "••••••4102" in wa_no_claim_mob.formatted_message
-    assert "for Kharif 2026." in wa_no_claim_mob.formatted_message
-    assert ", Kharif 2026" not in wa_no_claim_mob.formatted_message
+    assert "Kharif 2026" not in wa_no_claim_mob.formatted_message
+    assert "खरीफ 2026" not in wa_no_claim_mob.formatted_message
 
     sms_no_claim_mob = await delivery_service._prepare_notification(
         NotificationRequestPayload(

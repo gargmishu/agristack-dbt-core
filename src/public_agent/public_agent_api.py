@@ -249,6 +249,7 @@ class PublicAgentApi:
             verified_land_area_ha=orchestration_result.verified_land_area_ha,
             masked_farmer_id=orchestration_result.masked_farmer_id,
             masked_mobile_number=masked_mobile_number,
+            additional_claim_records=orchestration_result.additional_claim_records,
             verified_district=str(raw_district).strip() if raw_district else None,
             verified_crop_name=str(raw_crop).strip() if raw_crop else None,
             verified_survey_number=str(raw_survey).strip() if raw_survey else None,

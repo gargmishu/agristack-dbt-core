@@ -122,6 +122,7 @@ class OrchestrationExecutionResult:
     verified_village: str | None = None
     verified_land_area_ha: float | None = None
     masked_farmer_id: str | None = None
+    additional_claim_records: tuple[dict[str, str], ...] = ()
     active_season: CropSeason = field(default_factory=get_active_crop_season)
 
     @property
@@ -692,12 +693,12 @@ class ClaimOrchestrator:
         default_season: CropSeason,
     ) -> OrchestrationExecutionResult:
         """Resolves a read-only citizen claim status inquiry without mutating ledger claims."""
-        latest_claim = (
-            self._persistence.fetch_latest_citizen_claim(intake.tokenized_citizen_id)
+        all_claims = (
+            self._persistence.fetch_all_citizen_claims(intake.tokenized_citizen_id)
             if self._persistence is not None
-            else None
+            else []
         )
-        if latest_claim is None:
+        if not all_claims:
             no_claim_result = self._build_no_active_claim_result(
                 session_id=intake.session_id,
                 payload_id=payload_id,
@@ -706,6 +707,11 @@ class ClaimOrchestrator:
             )
             self._persist_greeting_inquiry_turn(intake=intake)
             return no_claim_result
+
+        latest_claim = all_claims[0]
+        additional_records = tuple(
+            self._summarize_additional_claim(claim_row) for claim_row in all_claims[1:]
+        )
 
         status_outcome = self._build_status_outcome_from_ledger_row(
             session_id=intake.session_id,
@@ -765,6 +771,7 @@ class ClaimOrchestrator:
             verified_village=final_village,
             verified_land_area_ha=final_area,
             masked_farmer_id=self._format_masked_farmer_id(intake.tokenized_citizen_id),
+            additional_claim_records=additional_records,
             active_season=resolved_season,
         )
         self._persist_read_only_turn(
@@ -773,6 +780,31 @@ class ClaimOrchestrator:
             orchestration_result=status_result,
         )
         return status_result
+
+    @staticmethod
+    def _summarize_additional_claim(claim_row: dict[str, object]) -> dict[str, str]:
+        """Builds a compact non-PII summary dict for secondary claims on the same mobile."""
+        raw_meta = claim_row.get("governance_metadata")
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
+        summary: dict[str, str] = {
+            "status": str(claim_row.get("application_status", "")).strip().upper(),
+        }
+        for target_key, meta_key in (
+            ("district", "verified_district"),
+            ("crop", "verified_crop_name"),
+            ("survey", "verified_survey_number"),
+            ("season", "active_season"),
+            ("reference", "disbursement_txn_id"),
+        ):
+            val = meta.get(meta_key)
+            if val is not None and str(val).strip():
+                summary[target_key] = str(val).strip()
+        if "reference" not in summary and meta.get("escalation_case_id"):
+            summary["reference"] = str(meta["escalation_case_id"]).strip()
+        raw_amt = meta.get("approval_amount")
+        if isinstance(raw_amt, (int, float)) and not isinstance(raw_amt, bool):
+            summary["amount"] = str(int(round(raw_amt)))
+        return summary
 
     @staticmethod
     def _hydrate_entities_from_claim_metadata(

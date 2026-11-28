@@ -588,6 +588,29 @@ FETCH_LATEST_CITIZEN_CLAIM_SQL: Final[str] = """\
     LIMIT 1\
 """
 
+FETCH_ALL_CITIZEN_CLAIMS_SQL: Final[str] = """\
+    SELECT
+        claim_id,
+        session_id,
+        application_status,
+        claimant_eligibility_status,
+        governance_action,
+        disbursement_status,
+        evaluated_at,
+        governance_metadata
+    FROM application_governance_ledger
+    WHERE tokenized_identity_hash = :tokenized_identity_hash
+    ORDER BY
+        CASE application_status
+            WHEN 'APPROVED' THEN 0
+            WHEN 'UNDER_REVIEW' THEN 1
+            ELSE 2
+        END ASC,
+        evaluated_at DESC,
+        claim_id DESC
+    LIMIT :limit_rows\
+"""
+
 UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
     UPDATE application_governance_ledger
     SET disbursement_status = :disbursement_status,
@@ -1014,6 +1037,37 @@ class LedgerPersistenceService:
                 first_row["governance_metadata"]
             )
             return claim_record
+
+    def fetch_all_citizen_claims(
+        self,
+        tokenized_identity_hash: str,
+        *,
+        limit: int = 5,
+    ) -> list[dict[str, object]]:
+        """Fetches all recent governance claims across all seasons for a citizen token."""
+        if len(tokenized_identity_hash) != EXPECTED_TOKEN_HEX_LENGTH:
+            raise ValueError(
+                f"Zero-Trust violation: tokenized_identity_hash must be exactly "
+                f"{EXPECTED_TOKEN_HEX_LENGTH} hex chars, got {len(tokenized_identity_hash)}."
+            )
+
+        all_claims_query = text(FETCH_ALL_CITIZEN_CLAIMS_SQL)
+        results: list[dict[str, object]] = []
+        with self.database_engine.connect() as database_connection:
+            rows = database_connection.execute(
+                all_claims_query,
+                {
+                    "tokenized_identity_hash": tokenized_identity_hash,
+                    "limit_rows": max(1, limit),
+                },
+            ).mappings()
+            for row_mapping in rows:
+                claim_record = self._normalize_row_values(row_mapping)
+                claim_record["governance_metadata"] = self._parse_metadata_dictionary(
+                    row_mapping["governance_metadata"]
+                )
+                results.append(claim_record)
+        return results
 
     def is_session_tainted(self, session_id: str) -> bool:
         """Returns True if any prior turn in the session triggered 0.0 Security Zeroing."""

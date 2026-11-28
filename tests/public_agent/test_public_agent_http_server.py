@@ -2331,5 +2331,49 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
             hitl_status_text = hitl_status.json()["outbound_notification"]["formatted_message"]
             assert "अधिकारी जांच में" in hitl_status_text
             assert "डिजिटल फसल सर्वेक्षण अभी लंबित है" in hitl_status_text
+
+            # 4. Multi-claim status lookup returns ALL claims for that mobile across attempts
+            multi_phone = "+919812099606"
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-multi-1",
+                    "originating_phone_number": multi_phone,
+                    "channel_message_id": "wamid.r6.m1",
+                    "payload_type": "text",
+                    "text_body": "Barnala, Wheat, 444",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-multi-2",
+                    "originating_phone_number": multi_phone,
+                    "channel_message_id": "wamid.r6.m2",
+                    "payload_type": "text",
+                    "text_body": "Sangrur, Rice, 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            multi_status = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-multi-3",
+                    "originating_phone_number": multi_phone,
+                    "channel_message_id": "wamid.r6.m3",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            multi_status_text = multi_status.json()["outbound_notification"]["formatted_message"]
+            assert "₹23,800" in multi_status_text
+            assert "इस नंबर के अन्य आवेदन" in multi_status_text
+            assert "बरनाला" in multi_status_text
+            assert "444" in multi_status_text
     finally:
         persistence_service.dispose()

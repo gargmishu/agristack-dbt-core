@@ -131,6 +131,10 @@ class NotificationRequestPayload(StrictBaseModel):
         max_length=24,
         description="Non-PII masked citizen mobile suffix derived transiently in RAM (XXXXXX1234)",
     )
+    additional_claim_records: tuple[dict[str, str], ...] = Field(
+        default_factory=tuple,
+        description="Additional claims found across all seasons for this mobile on status lookup",
+    )
     verified_district: str | None = Field(
         default=None,
         min_length=1,
