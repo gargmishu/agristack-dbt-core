@@ -790,3 +790,50 @@ async def test_round_three_state_terminology_sdrf_basis_spoken_digits_and_biling
         )
     )
     assert "अपनी *फसल का नाम*" in wa_crop_prompt.formatted_message
+
+
+@pytest.mark.asyncio
+async def test_masked_mobile_display_and_season_preposition_across_channels(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verify masked mobile display + clean 'for Kharif 2026' wording across WhatsApp, SMS & IVR."""
+    wa_no_claim_mob = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r5_mob1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            is_no_active_claim_status=True,
+            masked_mobile_number="XXXXXX4102",
+            verified_season="KHARIF-2026",
+        )
+    )
+    assert "••••••4102" in wa_no_claim_mob.formatted_message
+    assert "for Kharif 2026." in wa_no_claim_mob.formatted_message
+    assert ", Kharif 2026" not in wa_no_claim_mob.formatted_message
+
+    sms_no_claim_mob = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r5_mob2",
+            channel_type=ChannelType.SMS,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.ENGLISH,
+            is_no_active_claim_status=True,
+            masked_mobile_number="XXXXXX4102",
+        )
+    )
+    assert "XXXXXX4102" in sms_no_claim_mob.formatted_message
+    assert sms_no_claim_mob.formatted_message.isascii()
+    assert len(sms_no_claim_mob.formatted_message) <= MAX_USSD_CHARACTERS
+
+    ivr_no_claim_mob = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_r5_mob3",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            language_locale=LanguageLocale.HINDI,
+            is_no_active_claim_status=True,
+            masked_mobile_number="XXXXXX4102",
+        )
+    )
+    assert "4 1 0 2" in ivr_no_claim_mob.formatted_message

@@ -160,6 +160,9 @@ class PublicAgentApi:
         notification_request = self._build_notification_request(
             intake=intake_payload,
             orchestration_result=orchestration_result,
+            masked_mobile_number=self._mask_originating_mobile(
+                raw_payload.originating_phone_number
+            ),
         )
         (
             outbound_notification,
@@ -182,6 +185,8 @@ class PublicAgentApi:
         cls,
         intake: PublicAgentStandardizedIntakePayload,
         orchestration_result: OrchestrationExecutionResult,
+        *,
+        masked_mobile_number: str | None = None,
     ) -> NotificationRequestPayload:
         """Translates orchestration outcome into an outbound notification request payload.
 
@@ -242,6 +247,7 @@ class PublicAgentApi:
             verified_village=orchestration_result.verified_village,
             verified_land_area_ha=orchestration_result.verified_land_area_ha,
             masked_farmer_id=orchestration_result.masked_farmer_id,
+            masked_mobile_number=masked_mobile_number,
             verified_district=str(raw_district).strip() if raw_district else None,
             verified_crop_name=str(raw_crop).strip() if raw_crop else None,
             verified_survey_number=str(raw_survey).strip() if raw_survey else None,
@@ -263,3 +269,12 @@ class PublicAgentApi:
             if raw_entity_value is None or not str(raw_entity_value).strip():
                 return mandatory_key
         return DomainEntityKey.DISTRICT
+
+    @staticmethod
+    def _mask_originating_mobile(raw_phone_number: str) -> str | None:
+        """Builds a non-PII GSM-7 masked mobile suffix (e.g. XXXXXX4102) strictly in RAM."""
+        digits_only = "".join(character for character in raw_phone_number if character.isdigit())
+        min_suffix_digits = 4
+        if len(digits_only) < min_suffix_digits:
+            return None
+        return f"XXXXXX{digits_only[-min_suffix_digits:]}"

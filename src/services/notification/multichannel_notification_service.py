@@ -652,11 +652,13 @@ class MultichannelNotificationService:
         if request.is_no_active_claim_status:
             return self._format_whatsapp_no_active_claim(
                 season=request.verified_season,
+                masked_mobile=request.masked_mobile_number,
                 is_hindi=is_hindi,
             )
         if request.is_no_claim_to_appeal:
             return self._format_whatsapp_no_claim_to_appeal(
                 season=request.verified_season,
+                masked_mobile=request.masked_mobile_number,
                 is_hindi=is_hindi,
             )
 
@@ -910,19 +912,41 @@ class MultichannelNotificationService:
                 "and parcel number to apply, ask for status, or press 1 to apply and 2 for status."
             )
         if request.is_no_active_claim_status:
+            spoken_tail = self._format_spoken_mobile_tail(request.masked_mobile_number)
+            mobile_hi = (
+                f"अंतिम 4 अंक {spoken_tail} वाले पंजीकृत मोबाइल नंबर"
+                if spoken_tail
+                else "इस पंजीकृत मोबाइल नंबर"
+            )
+            mobile_en = (
+                f"registered mobile number ending in {spoken_tail}"
+                if spoken_tail
+                else "this registered mobile number"
+            )
             return (
-                "इस पंजीकृत मोबाइल नंबर से जुड़े किसान खाते पर अभी कोई सक्रिय आवेदन दर्ज नहीं है। "
+                f"{mobile_hi} से जुड़े किसान खाते पर अभी कोई सक्रिय आवेदन दर्ज नहीं है। "
                 "नया आवेदन करने के लिए कृपया अपना जिला, फसल और खसरा या सर्वे नंबर बोलें।"
                 if is_hindi
-                else "No active crop loss relief claim was found for this registered mobile "
-                "number. Please speak your district, crop name, and parcel number to apply."
+                else f"No active crop loss relief claim was found for {mobile_en}. "
+                "Please speak your district, crop name, and parcel number to apply."
             )
         if request.is_no_claim_to_appeal:
+            spoken_tail = self._format_spoken_mobile_tail(request.masked_mobile_number)
+            mobile_hi = (
+                f"अंतिम 4 अंक {spoken_tail} वाले पंजीकृत मोबाइल नंबर"
+                if spoken_tail
+                else "इस पंजीकृत मोबाइल नंबर"
+            )
+            mobile_en = (
+                f"registered mobile number ending in {spoken_tail}"
+                if spoken_tail
+                else "this registered mobile number"
+            )
             return (
-                "इस पंजीकृत मोबाइल नंबर पर अपील के लिए कोई अस्वीकृत आवेदन नहीं मिला। "
+                f"{mobile_hi} पर अपील के लिए कोई अस्वीकृत आवेदन नहीं मिला। "
                 "नया आवेदन करने के लिए कृपया अपना जिला, फसल और खसरा या सर्वे नंबर बोलें।"
                 if is_hindi
-                else "No rejected claim was found for this registered mobile number to appeal. "
+                else f"No rejected claim was found for {mobile_en} to appeal. "
                 "Please speak your district, crop name, and parcel number to apply first."
             )
 
@@ -1130,11 +1154,17 @@ class MultichannelNotificationService:
             )
         if request.is_no_active_claim_status:
             return self._format_plain_text_no_claim(
-                is_ussd=is_ussd, is_hindi=is_hindi, helpline=helpline
+                is_ussd=is_ussd,
+                is_hindi=is_hindi,
+                helpline=helpline,
+                masked_mobile=request.masked_mobile_number,
             )
         if request.is_no_claim_to_appeal:
             return self._format_plain_text_no_appeal(
-                is_ussd=is_ussd, is_hindi=is_hindi, helpline=helpline
+                is_ussd=is_ussd,
+                is_hindi=is_hindi,
+                helpline=helpline,
+                masked_mobile=request.masked_mobile_number,
             )
         return self._format_plain_text_missing_slot(request, is_hindi=is_hindi)
 
@@ -1160,47 +1190,63 @@ class MultichannelNotificationService:
         )
 
     @staticmethod
-    def _format_plain_text_no_claim(*, is_ussd: bool, is_hindi: bool, helpline: str) -> str:
-        """Formats compact no-active-claim status notice."""
+    def _format_plain_text_no_claim(
+        *,
+        is_ussd: bool,
+        is_hindi: bool,
+        helpline: str,
+        masked_mobile: str | None = None,
+    ) -> str:
+        """Formats compact no-active-claim status notice with masked mobile suffix."""
+        mobile_ref_hi = f"Mobile {masked_mobile}" if masked_mobile else "Is panjikrit mobile"
+        mobile_ref_en = f"mobile {masked_mobile}" if masked_mobile else "this registered mobile"
         if is_hindi:
             return (
-                "AgriStack: Is panjikrit mobile par koi sakriya dawa nahi hai. "
+                f"AgriStack: {mobile_ref_hi} par koi sakriya dawa nahi hai. "
                 f"*147# dial karke 1 dabayen. Help: {helpline}."
                 if is_ussd
                 else (
-                    "AgriStack: Is panjikrit mobile par koi sakriya dawa nahi hai. "
+                    f"AgriStack: {mobile_ref_hi} par koi sakriya dawa nahi hai. "
                     "Aavedan hetu Zila, Fasal, Khasra/Survey bhejen (jaise Sangrur, Dhan, 104/2)."
                 )
             )
         return (
-            "AgriStack: No active claim for this registered mobile number. "
+            f"AgriStack: No active claim for {mobile_ref_en}. "
             f"Dial *147# & press 1 to apply. Help: {helpline}."
             if is_ussd
             else (
-                "AgriStack: No active claim for this registered mobile number. "
+                f"AgriStack: No active claim for {mobile_ref_en}. "
                 "Reply District, Crop & Khasra (e.g. Sangrur, Rice, 104/2) to apply."
             )
         )
 
     @staticmethod
-    def _format_plain_text_no_appeal(*, is_ussd: bool, is_hindi: bool, helpline: str) -> str:
-        """Formats compact no-rejected-claim-to-appeal notice."""
+    def _format_plain_text_no_appeal(
+        *,
+        is_ussd: bool,
+        is_hindi: bool,
+        helpline: str,
+        masked_mobile: str | None = None,
+    ) -> str:
+        """Formats compact no-rejected-claim-to-appeal notice with masked mobile suffix."""
+        mobile_ref_hi = f" ({masked_mobile})" if masked_mobile else ""
+        mobile_ref_en = f"mobile {masked_mobile}" if masked_mobile else "this mobile"
         if is_hindi:
             return (
-                "AgriStack: Appeal hetu koi aswikrit dawa nahi mila. "
+                f"AgriStack: Appeal hetu koi aswikrit dawa nahi mila{mobile_ref_hi}. "
                 f"Pehle *147# dial karke 1 se aavedan karen. Help: {helpline}."
                 if is_ussd
                 else (
-                    "AgriStack: Appeal hetu koi aswikrit dawa nahi mila. "
+                    f"AgriStack: Appeal hetu koi aswikrit dawa nahi mila{mobile_ref_hi}. "
                     f"Pehle Zila, Fasal, Khasra/Survey bhejkar aavedan karen. Help: {helpline}."
                 )
             )
         return (
-            "AgriStack: No rejected claim on this mobile to appeal. "
+            f"AgriStack: No rejected claim on {mobile_ref_en} to appeal. "
             f"Dial *147# & press 1 to apply first. Help: {helpline}."
             if is_ussd
             else (
-                "AgriStack: No rejected claim on this mobile to appeal. "
+                f"AgriStack: No rejected claim on {mobile_ref_en} to appeal. "
                 f"Send District, Crop & Khasra/Survey to apply first. Help: {helpline}."
             )
         )
@@ -1421,21 +1467,45 @@ class MultichannelNotificationService:
             )
         return f"*{formatted_inr}*"
 
-    @staticmethod
+    @classmethod
     def _format_farmer_identity_line(
+        cls,
         request: NotificationRequestPayload,
         *,
         is_hindi: bool,
     ) -> str:
-        """Formats masked non-PII AgriStack Farmer ID line on approval/status cards."""
+        """Formats masked non-PII AgriStack Farmer ID & mobile suffix on approval/status cards."""
         if not request.masked_farmer_id:
             return ""
+        wa_mobile = cls._format_whatsapp_masked_mobile(request.masked_mobile_number)
         if is_hindi:
-            return (
-                f"• *किसान पहचान (Farmer ID):* `{request.masked_farmer_id}` "
-                "(पंजीकृत मोबाइल से सत्यापित)\n"
+            mobile_part = (
+                f" (मोबाइल `{wa_mobile}` से सत्यापित)" if wa_mobile else " (पंजीकृत मोबाइल से सत्यापित)"
             )
-        return f"• *AgriStack Farmer ID:* `{request.masked_farmer_id}` (registered mobile)\n"
+            return f"• *किसान पहचान (Farmer ID):* `{request.masked_farmer_id}`{mobile_part}\n"
+        mobile_part_en = f" (mobile `{wa_mobile}`)" if wa_mobile else " (registered mobile)"
+        return f"• *AgriStack Farmer ID:* `{request.masked_farmer_id}`{mobile_part_en}\n"
+
+    @staticmethod
+    def _format_whatsapp_masked_mobile(masked_mobile: str | None) -> str:
+        """Converts GSM-7 'XXXXXX4102' to visual WhatsApp bullets '••••••4102'."""
+        if not masked_mobile or not masked_mobile.strip():
+            return ""
+        cleaned = masked_mobile.strip()
+        if cleaned.startswith("XXXXXX"):
+            return f"••••••{cleaned[6:]}"
+        return cleaned
+
+    @staticmethod
+    def _format_spoken_mobile_tail(masked_mobile: str | None) -> str:
+        """Extracts spaced last 4 spoken digits for IVR TTS (e.g. '4 1 0 2')."""
+        if not masked_mobile:
+            return ""
+        digits = "".join(character for character in masked_mobile if character.isdigit())
+        min_tail = 4
+        if len(digits) < min_tail:
+            return ""
+        return " ".join(digits[-min_tail:])
 
     @staticmethod
     def _format_escalation_reason_line(
@@ -1629,28 +1699,41 @@ class MultichannelNotificationService:
         self,
         *,
         season: str | None,
+        masked_mobile: str | None = None,
         is_hindi: bool,
     ) -> str:
         """Formats localized WhatsApp response when CHECK_STATUS finds no active claim."""
         helpline = get_helpline_number()
         season_hi = self._format_season_label(season, is_hindi=True)
         season_en = self._format_season_label(season, is_hindi=False)
-        season_tag_hi = f" ({season_hi})" if season_hi else ""
-        season_tag_en = f", {season_en}" if season_en else ""
+        wa_mobile = self._format_whatsapp_masked_mobile(masked_mobile)
+        mobile_hi = f"पंजीकृत मोबाइल नंबर `{wa_mobile}`" if wa_mobile else "इस पंजीकृत मोबाइल नंबर"
+        mobile_en = (
+            f"registered mobile number `{wa_mobile}`"
+            if wa_mobile
+            else "this registered mobile number"
+        )
+        mobile_en_plain = (
+            f"registered mobile number {wa_mobile}"
+            if wa_mobile
+            else "this registered mobile number"
+        )
+        season_phrase_hi = f"{season_hi} में " if season_hi else ""
+        season_phrase_en = f" for {season_en}" if season_en else ""
         if is_hindi:
             return (
                 "🔍 *आवेदन स्टेटस (AgriStack Claim Status)*\n\n"
-                "इस पंजीकृत मोबाइल नंबर से जुड़ी किसान पहचान के लिए अभी कोई सक्रिय राहत आवेदन "
-                f"दर्ज नहीं है{season_tag_hi}।\n"
-                "_No active crop loss relief claim was found for this registered mobile number"
-                f"{season_tag_en}._\n\n"
+                f"{mobile_hi} से जुड़ी किसान पहचान के लिए {season_phrase_hi}अभी कोई सक्रिय राहत "
+                "आवेदन दर्ज नहीं है।\n"
+                f"_No active crop loss relief claim was found for {mobile_en_plain}"
+                f"{season_phrase_en}._\n\n"
                 "• नया आवेदन करने के लिए *1* भेजें (या *जिला, फसल व खसरा/सर्वे नंबर* लिखें/बोलें)।\n"
                 f"• किसी अन्य फ़ोन से आवेदन कर रहे हैं? सहायता हेतु *{helpline}* पर कॉल करें।"
             )
         return (
             "🔍 *AgriStack Claim Status*\n\n"
-            "No active crop loss relief claim was found for this registered mobile number "
-            f"(linked Farmer ID{season_tag_en}).\n"
+            f"No active crop loss relief claim was found for {mobile_en} "
+            f"(linked Farmer ID){season_phrase_en}.\n"
             "• Reply *1* (or share your *District, Crop & Khasra/Survey No.*) to apply.\n"
             f"• Applying from another phone? Dial toll-free {helpline} for assisted help."
         )
@@ -1659,28 +1742,39 @@ class MultichannelNotificationService:
         self,
         *,
         season: str | None,
+        masked_mobile: str | None = None,
         is_hindi: bool,
     ) -> str:
         """Formats localized response when option 3 is pressed with no rejected claim."""
         helpline = get_helpline_number()
         season_hi = self._format_season_label(season, is_hindi=True)
         season_en = self._format_season_label(season, is_hindi=False)
-        season_tag_hi = f" ({season_hi})" if season_hi else ""
-        season_tag_en = f", {season_en}" if season_en else ""
+        wa_mobile = self._format_whatsapp_masked_mobile(masked_mobile)
+        mobile_hi = f"पंजीकृत मोबाइल नंबर `{wa_mobile}`" if wa_mobile else "इस पंजीकृत मोबाइल नंबर"
+        mobile_en = (
+            f"registered mobile number `{wa_mobile}`"
+            if wa_mobile
+            else "this registered mobile number"
+        )
+        mobile_en_plain = (
+            f"registered mobile number {wa_mobile}"
+            if wa_mobile
+            else "this registered mobile number"
+        )
+        season_phrase_hi = f"{season_hi} में " if season_hi else ""
+        season_phrase_en = f" for {season_en}" if season_en else ""
         if is_hindi:
             return (
                 "ℹ️ *अपील हेतु कोई अस्वीकृत दावा नहीं (No Claim to Appeal)*\n\n"
-                "इस पंजीकृत मोबाइल नंबर पर अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला"
-                f"{season_tag_hi}।\n"
-                "_No rejected claim was found for this registered mobile number"
-                f"{season_tag_en}._\n\n"
+                f"{mobile_hi} पर {season_phrase_hi}अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n"
+                f"_No rejected claim was found for {mobile_en_plain}{season_phrase_en}._\n\n"
                 "• नया आवेदन करने के लिए *1* भेजें, स्टेटस के लिए *2* भेजें, "
                 f"या *{helpline}* पर कॉल करें।"
             )
         return (
             "ℹ️ *AgriStack Appeal Check*\n\n"
-            "No rejected claim was found for this registered mobile number "
-            f"(linked Farmer ID{season_tag_en}).\n"
+            f"No rejected claim was found for {mobile_en} "
+            f"(linked Farmer ID){season_phrase_en}.\n"
             f"• Reply *1* to submit a new claim, *2* to check status, or dial {helpline}."
         )
 

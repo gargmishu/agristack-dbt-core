@@ -121,6 +121,12 @@ class NotificationRequestPayload(StrictBaseModel):
         max_length=32,
         description="Non-PII masked AgriStack Farmer ID suffix derived from HMAC token",
     )
+    masked_mobile_number: str | None = Field(
+        default=None,
+        min_length=4,
+        max_length=24,
+        description="Non-PII masked citizen mobile suffix derived transiently in RAM (XXXXXX1234)",
+    )
     verified_district: str | None = Field(
         default=None,
         min_length=1,
