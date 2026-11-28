@@ -295,6 +295,24 @@ PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
 PYTHONPATH=. .venv/bin/uvicorn src.public_agent.public_agent_http_server:create_public_agent_http_app --factory --host 127.0.0.1 --port 8000
 ```
 
+#### Optional: Air-Gapped Live Local SLM Demo (Zero External Egress)
+`scripts/run_e2e_webapp.py` defaults to offline `MOCK` mode and automatically switches `LiveSlmExtractor` to `LIVE` with `SOVEREIGN_LOOPBACK` (zero external egress) when pointed at any local OpenAI-compatible server that enforces strict `json_schema` decoding (such as Ollama or `llama-server`):
+
+```bash
+# 1. Start a local OpenAI-compatible server with strict json_schema support (or use daemon-free llama-server)
+ollama pull qwen2.5:7b && ollama serve
+
+# 2. Launch the E2E sandbox against localhost (Wi-Fi can be turned off for a fully air-gapped demo)
+SLM_API_ENDPOINT="http://127.0.0.1:11434/v1/chat/completions" \
+SLM_API_KEY="local-airgapped-token" \
+SLM_MODEL_NAME="qwen2.5:7b" \
+PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py --slm-timeout 15
+
+# 3. Open http://127.0.0.1:8000/sandbox (localhost also enables browser mic & IVR TTS playback)
+```
+
+For NIC/MeghRaj `vLLM` GPU cluster configurations and opt-in allowlisted external API recipes, see [docs/pilot_deployment_runbook.md](./docs/pilot_deployment_runbook.md#7-connecting-a-live-inference-backend-slm--bhashini).
+
 ### Static Analysis & Testing
 ```bash
 # Run pytest test suite
