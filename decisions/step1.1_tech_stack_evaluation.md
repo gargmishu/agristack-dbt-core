@@ -30,7 +30,7 @@ The orchestrator must handle high-concurrency webhook ingestion while simultaneo
 
 **Decision: Python (FastAPI + Pydantic v2)**
 
-While Node.js excels at raw I/O, this project is primarily an **AI orchestration and policy-governance pipeline**. Python offers the most mature ecosystem for interacting with local SLMs (Ollama / vLLM) and building robust data pipelines. FastAPI's async capabilities are more than sufficient for the expected webhook load, and Pydantic v2 provides the strict runtime validation required for DPI payloads.
+While Node.js excels at raw I/O, this project is primarily an **AI orchestration and policy-governance pipeline**. Python offers the most mature ecosystem for interacting with sovereign OpenAI-compatible SLM runtimes (`vLLM`, `SGLang`, `Ollama`, `MLX`, `llama.cpp`) and building robust data pipelines. FastAPI's async capabilities are more than sufficient for the expected webhook load, and Pydantic v2 provides the strict runtime validation required for DPI payloads.
 
 ---
 
@@ -65,21 +65,33 @@ The AI stack is split into two concerns: **Speech processing** (ASR + NMT + TTS)
 | **Deterministic Offline Mock (`ENVIRONMENT=development\|testing`)** | Hermetic local development and CI testing | **Development/testing default.** Eliminates external commercial cloud proxies (such as Groq Whisper) so zero citizen or test audio is ever transmitted outside sovereign/local boundaries, while guaranteeing sub-millisecond hermetic CI runs (see [step3.6_speech_and_translation_evaluation.md](step3.6_speech_and_translation_evaluation.md)). |
 
 > [!WARNING]
-> **Production Rule:** Commercial third-party cloud speech proxies are strictly prohibited. Production deployments (`ENVIRONMENT=production`) must route exclusively through the sovereign Bhashini ULCA pipeline (`BHASHINI_API_URL`, `BHASHINI_API_KEY`, `BHASHINI_USER_ID`), and the service factory fails fast at startup if credentials are omitted.
+> **Production Rule:** Commercial third-party cloud speech proxies are strictly prohibited. Production deployments (`ENVIRONMENT=production`) must route exclusively through the sovereign Bhashini ULCA pipeline (`BHASHINI_API_ENDPOINT`, `BHASHINI_API_KEY`), and the service factory fails fast at startup if credentials are omitted.
 
-### 4.2 Structured Entity Extraction Framework
+### 4.2 Structured Entity Extraction Framework (Protocol, Runtime Tiers & Model Criteria)
 
-To perform structured entity extraction (e.g., parsing `district`, `crop_name`, and `survey_number` from text), we need an inference framework.
+To perform structured entity extraction (e.g., parsing `district`, `crop_name`, and `survey_number` from text) while preserving **DPGA Indicator 4 (Platform Independence)**, we separate the **wire protocol** from both the **inference runtime** and the **underlying model weights**.
 
 | Option | Description | Pros | Cons |
 | :--- | :--- | :--- | :--- |
-| **Cloud APIs (Groq / OpenAI / Gemini)** | Off-device, managed LLM inference endpoints. | Fast inference and zero local hardware requirements. | Routes sensitive user queries to external cloud providers, directly violating DPDP Act sovereign data requirements for public infrastructure. |
-| **Hugging Face `transformers`** | Native Python library for loading and running models locally via PyTorch. | Deeply integrated with Python; maximal control over the generation loop and tokenization. | Extremely inefficient for concurrent inference. No built-in batching or REST API. High VRAM overhead. |
-| **vLLM / Ollama over Pooled `httpx.AsyncClient`** | Local/sovereign inference engine (Ollama GGUF on local/edge nodes or vLLM on sovereign GPU nodes) accessed via an asynchronous connection-pooled HTTP client. | Zero heavy ML framework bloat inside the FastAPI gateway container; supports strict JSON schema enforcement (`temperature=0.0`) and seamless switching between local Ollama and sovereign vLLM endpoints. | Requires a running local/sovereign inference server in `ENVIRONMENT=production`. |
+| **Vendor-Specific Cloud SDKs** | Direct coupling to proprietary commercial LLM client libraries. | Fast initial setup; zero local hardware requirements. | Vendor lock-in; routes citizen text to external cloud endpoints by default, conflicting with DPDP Act sovereign data-residency expectations. |
+| **In-Process Hugging Face `transformers`** | Native Python library loading model weights inside the FastAPI process via PyTorch. | Direct control over tokenization and generation loops. | Poor concurrent throughput (no continuous batching), heavy container image bloat, and high VRAM coupling with the HTTP gateway. |
+| **Stateless OpenAI-Compatible HTTP Client (`httpx.AsyncClient`)** | Gateway speaks the standard OpenAI-compatible `POST /v1/chat/completions` strict JSON-schema contract (or dedicated `/v1/extract` RPC) over a pooled async HTTP client. | Zero ML framework bloat or vendor SDK lock-in in the gateway; swaps seamlessly across sovereign GPU clusters, air-gapped local servers, or allowlisted test endpoints via env vars (`SLM_API_ENDPOINT`, `SLM_API_KEY`, `SLM_MODEL_NAME`). | Requires an external or local inference server process when running live extraction. |
 
-**Decision: Sovereign Local SLM (Ollama / vLLM) via Pooled `httpx.AsyncClient` (Prod), Deterministic Heuristic Extractor (Dev/Test)**
+**Decision 1 — Protocol & Sovereign Residency Gate:**
+Use a stateless, connection-pooled `httpx.AsyncClient` speaking the vendor-neutral OpenAI-compatible `/v1/chat/completions` strict JSON-schema contract (with `/v1/extract` RPC support when `SLM_MODEL_NAME` is unset). Outbound calls enforce fail-closed **sovereign residency by default** (`ALLOW_EXTERNAL_LLM_EGRESS=false` permits only `.gov.in`, `.nic.in`, `.internal`, `.local`, and loopback hosts) plus an in-memory **pre-egress Zero-PII audit** (`PiiPurgeGuard.assert_zero_pii_outbound_payload`) before every HTTP dispatch.
 
-To guarantee that citizen data never leaves the sovereign boundary, we reject external commercial Cloud APIs. In production, the orchestrator communicates with a sovereign 8B-parameter quantized SLM endpoint (such as **Ollama** or **vLLM** running `LLaMA-3-8B-Instruct` at `temperature=0.0`) over a shared, connection-pooled `httpx.AsyncClient` without coupling the gateway to vendor-specific SDKs. In development and automated test suites (`ENVIRONMENT=development|testing`), a deterministic offline entity extractor provides reproducible, zero-latency extraction.
+**Decision 2 — Tiered Runtime Selection (by Deployment Environment):**
+- **Production (NIC / MeghRaj / State Data Centre GPU Clusters):** High-concurrency OpenAI-compatible GPU serving engines (**`vLLM`**, **`SGLang`**, or **`TGI`**) hosted inside `.gov.in` / `.nic.in` / `.internal` networks with `ALLOW_EXTERNAL_LLM_EGRESS=false`.
+- **Air-Gapped Local Development & Stakeholder Demos:** Lightweight single-user local servers (**`Ollama`**, Apple **`MLX`** (`mlx_lm.server`), **`llama.cpp`** (`llama-server`), or **LM Studio**) bound to `127.0.0.1` so the entire pipeline runs with zero internet access or external egress.
+- **Opt-In Hosted Dev/Staging Testing:** Any OpenAI-compatible external inference endpoint explicitly authorized via `ALLOW_EXTERNAL_LLM_EGRESS=true` and a strict `SLM_ALLOWED_HOSTS` allowlist (still protected by pre-egress PII scrubbing).
+- **Automated CI & Hermetic Offline Testing (`ENVIRONMENT=development|testing`):** Deterministic offline `MockSlmExtractor` (`VernacularEntityParser`) requiring zero credentials or GPU hardware.
+
+**Decision 3 — Model-Agnostic Selection Criteria (No Hardcoded Model Lock-In):**
+Rather than pinning this ADR to a single model release, deploying states configure any compliant model via `SLM_MODEL_NAME` provided it satisfies:
+1. **Open-Weights & Sovereign-Hostable:** 7B–9B parameter class (or larger sovereign cluster model) deployable on-premises without proprietary API lock-in.
+2. **Indic Multilingual Fidelity:** Reliable entity extraction across Devanagari Hindi, Romanized Hinglish, English, and target state regional languages.
+3. **Strict Structured Output & Determinism:** Supports `temperature=0.0` and strict JSON Schema adherence matching `ExtractedEntityPayload` (`additionalProperties: false`).
+4. **Confidence Calibration & Latency SLA:** Confidence scores calibrated around Gate 3's `>= 0.85` HITL escalation boundary (see [live_llm_production_hardening.md](../docs/live_llm_production_hardening.md)) with `< 2.0s` p95 extraction latency inside carrier webhook timeouts.
 
 ---
 
@@ -92,7 +104,7 @@ To guarantee that citizen data never leaves the sovereign boundary, we reject ex
 | State Machine & Governance | **Deterministic Native Python + Pydantic v2 Truth Tables** | Dev + Test + Prod |
 | ASR / NMT / TTS (Prod) | **Digital India Bhashini ULCA API (`httpx.AsyncClient`)** | Prod (`ENVIRONMENT=production`) |
 | ASR / NMT / TTS (Dev/Test) | **Deterministic Offline Speech Mock** | Dev + Test |
-| Entity Extraction (Prod) | **Sovereign Local SLM (Ollama / vLLM, 8B 4-bit via `httpx.AsyncClient`)** | Prod (`ENVIRONMENT=production`) |
-| Entity Extraction (Dev/Test) | **Deterministic Offline Heuristic Extractor** | Dev + Test |
+| Entity Extraction (Prod) | **Sovereign OpenAI-Compatible SLM (`vLLM` / `SGLang` / `TGI` over `httpx.AsyncClient`, model-agnostic via `SLM_MODEL_NAME`)** | Prod (`ENVIRONMENT=production`) |
+| Entity Extraction (Local / Dev / Test) | **Air-Gapped Local SLM (`Ollama` / `MLX` / `llama.cpp`) or Deterministic Offline Extractor** | Dev + Test |
 | Database Persistence | **SQLAlchemy 2.0 Core + PostgreSQL (`psycopg[binary]`) / SQLite** | Dev + Test + Prod |
 

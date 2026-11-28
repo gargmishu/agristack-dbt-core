@@ -176,3 +176,50 @@ psql "$DATABASE_URL" -c "\copy (SELECT * FROM citizen_journey_funnel ORDER BY se
 # Statutory Zero-PII spot check (must return 0 rows matching raw +91 phones or 12-digit Aadhaar)
 psql "$DATABASE_URL" -c "SELECT count(*) AS cleartext_pii_rows FROM session_extraction_details WHERE raw_unstructured_text ~ '(\\+91[6-9][0-9]{9}|[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4})';"
 ```
+
+---
+
+## 7. Connecting a Live Inference Backend (SLM & BHASHINI)
+
+`LiveSlmExtractor` is model- and runtime-agnostic: it speaks the standard OpenAI-compatible `POST /v1/chat/completions` strict JSON-schema contract (or dedicated `/v1/extract` RPC when `SLM_MODEL_NAME` is omitted), enforces an in-memory **pre-egress Zero-PII audit** on every outbound request, and defaults to **sovereign-only hosts** (`ALLOW_EXTERNAL_LLM_EGRESS=false` allows only `.gov.in`, `.nic.in`, `.internal`, `.local`, and loopback).
+
+Because each AI and DPI service factory resolves independently, you can activate a live SLM and/or live BHASHINI ULCA gateway with zero code changes while keeping government registries on deterministic fixtures during pre-MoU demos.
+
+### 7.1 Production NIC / MeghRaj Sovereign GPU Cluster (`vLLM` / `SGLang` / `TGI`)
+
+```bash
+ENVIRONMENT=production
+ALLOW_EXTERNAL_LLM_EGRESS=false
+SLM_API_ENDPOINT=https://slm.state-agri.nic.in/v1
+SLM_API_KEY=<vault-managed-sovereign-key>
+SLM_MODEL_NAME=<state-approved-indic-slm>
+BHASHINI_API_ENDPOINT=https://dhruva-api.bhashini.gov.in/services/inference/pipeline
+BHASHINI_API_KEY=<meity-bhashini-ulca-key>
+```
+
+### 7.2 Air-Gapped Local Workstation Demo (`Ollama` / Apple `MLX` / `llama.cpp`)
+
+Loopback hosts (`127.0.0.1`, `localhost`, `::1`) are treated as sovereign without enabling external egress, enabling fully offline demos with Wi-Fi disabled:
+
+```bash
+# Example targeting any local OpenAI-compatible server (e.g. Ollama :11434, mlx_lm.server :8080, llama-server :8080)
+SLM_API_ENDPOINT="http://127.0.0.1:11434/v1/chat/completions" \
+SLM_API_KEY="local-airgapped-token" \
+SLM_MODEL_NAME="<local-open-weights-model>" \
+PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
+```
+
+### 7.3 Opt-In Allowlisted External API (Dev / Staging Testing Only)
+
+To test live structured extraction without a local GPU, explicitly enable external egress and lock `SLM_ALLOWED_HOSTS` to the exact provider hostname (Layer 2 PII scrubbing and pre-egress Zero-PII assertions remain mandatory):
+
+```bash
+ALLOW_EXTERNAL_LLM_EGRESS=true \
+SLM_ALLOWED_HOSTS="<provider-api-hostname>" \
+SLM_API_ENDPOINT="https://<provider-api-hostname>/<openai-compatible-path>/chat/completions" \
+SLM_API_KEY="<provider-api-key>" \
+SLM_MODEL_NAME="<model-id>" \
+PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
+```
+
+See [live_llm_production_hardening.md](./live_llm_production_hardening.md) for pre-cutover confidence calibration (`LLM-03`) and multi-turn pending-slot prompt enrichment (`LLM-02`) checklists.
