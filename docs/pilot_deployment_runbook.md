@@ -13,7 +13,6 @@ When `ENVIRONMENT=production` is set, the orchestrator **fails closed at startup
 | `ENVIRONMENT` | Yes | Set to `production` to enforce fail-closed startup validation and disable mock fallbacks. |
 | `ENABLE_SANDBOX_UI` | Yes (`false`) | Must be `false` (or unset, which defaults to `false` in production); `true` aborts startup. |
 | `AGRISTACK_PEPPER_SECRET` | Yes | 256-bit+ high-entropy HMAC-SHA256 tokenization pepper. Must **not** equal the development default. |
-| `G2P_CONNECT_SIGNING_SECRET` | Yes | Shared HMAC-SHA256 signing secret for G2P Connect (DCI) v1.0.0 `on-search` / `on-disburse` webhooks. |
 | `WHATSAPP_APP_SECRET` | Yes | Meta / BSP HMAC-SHA256 signing secret for `X-Hub-Signature-256` verification on WhatsApp webhooks. |
 | `CARRIER_BEARER_TOKEN` | Yes | Timing-safe Bearer token protecting IVR, USSD, SMS, and payment settlement callback webhooks. |
 | `CASEWORKER_API_TOKEN` | Yes | Timing-safe Bearer token protecting district officer caseworker queue & review endpoints. |

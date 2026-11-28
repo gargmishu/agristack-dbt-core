@@ -2,7 +2,7 @@
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="AgriStack DBT Core" \
-      org.opencontainers.image.description="Zero-Trust Sovereign DPI Orchestrator & G2P Connect (DCI) v1.0.0 Reference Implementation (DPGA GID0094462)" \
+      org.opencontainers.image.description="Zero-Trust Sovereign DPI Orchestrator for India AgriStack UFSI/DCS, NPCI APBS/PFMS & W3C VC Rails (DPGA GID0094462)" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/gargmishu/agristack-dbt-core"
 

@@ -37,16 +37,7 @@ from src.data_models.common import (
     UnprocessedInputContent,
     UtcTimestamp,
 )
-from src.data_models.disbursement import (
-    DisbursementCallbackPayload,
-    G2pConnectAction,
-    G2pConnectDisbursementEnvelope,
-    G2pConnectDisbursementInstruction,
-    G2pConnectHeader,
-    G2pConnectOnDisbursePayload,
-    G2pConnectOnSearchPayload,
-    G2pConnectRegistrySearchEnvelope,
-)
+from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.dpi import (
     SelectiveDisclosurePredicate,
     SelectiveDisclosureProofPayload,
@@ -96,13 +87,6 @@ __all__ = [
     "EscalationReasonCode",
     "ExtractedEntityPayload",
     "ExtractionPayloadId",
-    "G2pConnectAction",
-    "G2pConnectDisbursementEnvelope",
-    "G2pConnectDisbursementInstruction",
-    "G2pConnectHeader",
-    "G2pConnectOnDisbursePayload",
-    "G2pConnectOnSearchPayload",
-    "G2pConnectRegistrySearchEnvelope",
     "GovernanceAction",
     "GovernanceOutcomePayload",
     "HmacCitizenToken",

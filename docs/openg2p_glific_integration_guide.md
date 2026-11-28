@@ -1,8 +1,11 @@
-# OpenG2P, Glific & G2P Connect (DCI) v1.0.0 Integration Guide
+# OpenG2P, Glific & India Sovereign DPI (AgriStack UFSI/DCS + NPCI APBS/PFMS) Integration Guide
 
 **Solution Name:** AgriStack Direct Benefits (`agristack-dbt-core`)  
 **DPGA Nomination ID:** `GID0094462`  
-**Standards Supported:** G2P Connect (DCI) v1.0.0, AgriStack `UFSI` / `OpenG2P crop-sown-registry` (`FARMER_SEASON_SUMMARY`), `WINDS` / IMD Weather Triggers, CDPI 2026 DPI-AI Architecture, RFC 7807 Problem Details  
+**Standards Supported on `main`:** AgriStack `UFSI` / `OpenG2P crop-sown-registry` (`FARMER_SEASON_SUMMARY`), `WINDS` / IMD Weather Triggers, NPCI APBS / PFMS Asynchronous Clearing Rails, W3C Verifiable Credentials (`VC Data Model v2.0` / `SD-JWT VC` / MOSIP Inji / India Stack IDIF), CDPI 2026 DPI-AI Architecture, RFC 7807 Problem Details  
+
+> [!NOTE]
+> The `main` branch focuses strictly on India-native **AgriStack `UFSI`/`DCS` + NPCI APBS/PFMS + W3C Verifiable Credential** rails and the OpenG2P / OpenSPP caseworker queue. Optional international **G2P Connect (DCI) v1.0.0** `on-search` and `on-disburse` envelope adapters are preserved separately on branch `feat/g2p-connect`.
 
 ---
 
@@ -12,7 +15,7 @@ This integration guide provides ecosystem maintainers (**OpenG2P**, **OpenSPP**,
 
 **AgriStack DBT Core** bridges two critical layers of the Digital Public Infrastructure (DPI) stack:
 1. **Upstream Citizen Engagement & Real-Time Telephony Channels (Glific / WhatsApp Cloud API, Self-Hosted `8kHz` SIP/PSTN Voice Runtimes such as `VoicEra`, USSD `*99#` / `*147#`, and Transactional SMS):** Ingests vernacular citizen voice (`8000 Hz` narrowband PSTN/GSM and `16000 Hz` wideband PCM) and text claims from Layer 1 carrier/telephony runtimes, enforces volatile RAM-only SHA-256 HMAC identity tokenization and synchronous adversarial prompt-injection filtering (< 5 ms) in Layer 2, and invokes stateless Layer 3 **Bhashini** speech/translation models (`ASR`, `NMT`, `TTS`) and constrained Small Language Model entity extraction in Gate 1.
-2. **Downstream Sovereign Agriculture, Social Protection & Payment Rails (AgriStack `11 Crore+ Farmer IDs`, Digital Crop Survey `DCS` via `UFSI` / `OpenG2P crop-sown-registry`, `WINDS` / IMD Weather Triggers, OpenG2P / OpenSPP, and G2P Connect v1.0.0 Payment Bridges):** Enforces a deterministic 3-Gate Governance Pipeline (0% generative AI involvement in financial eligibility), defaults Gate-2 crop verification exclusively to open sovereign `DCS` (`UFSI` / `FARMER_SEASON_SUMMARY`) and optional inline block weather triggers (with zero built-in remote-sensing code or proprietary API dependencies), and exchanges cryptographically signed **G2P Connect (DCI) v1.0.0** envelopes (`search`, `on-search`, `disburse`, `on-disburse`).
+2. **Downstream Sovereign Agriculture, Social Protection & Treasury Payment Rails (AgriStack `11 Crore+ Farmer IDs`, Digital Crop Survey `DCS` via `UFSI` / `OpenG2P crop-sown-registry`, `WINDS` / IMD Weather Triggers, Optional W3C VC Selective-Disclosure Proofs, OpenG2P / OpenSPP Caseworker Queue, and NPCI APBS / PFMS Rails):** Enforces a deterministic 3-Gate Governance Pipeline (0% generative AI involvement in financial eligibility), defaults Gate-2 crop verification exclusively to open sovereign `DCS` (`UFSI` / `FARMER_SEASON_SUMMARY`) and optional inline block weather triggers (with zero built-in remote-sensing code or proprietary API dependencies), and reconciles asynchronous **NPCI APBS / PFMS** treasury settlement callbacks.
 
 ---
 
@@ -24,11 +27,11 @@ flowchart TD
     B["Layer 2: Perimeter Security<br/>RAM-Only HMAC Tokenization<br/>and Prompt Firewall"]
     R["Deterministic Rejection or<br/>Caseworker Staging<br/>Zero Financial Execution"]
     C["Layer 3: Public Agent Intake<br/>Gate 1: Bhashini ASR/NMT<br/>and SLM Entity Extraction"]
-    D1["Layer 4: Sovereign Registry Check<br/>AgriStack DCS (UFSI), WINDS/IMD,<br/>Cadastral Plot, Policy Matrix"]
+    D1["Layer 4: Sovereign Registry Check<br/>AgriStack DCS (UFSI), WINDS/IMD,<br/>Cadastral Plot / Opt-In W3C VC"]
     D{"Gate 3<br/>Outcome?"}
-    E["G2P Connect v1.0.0 Mapper<br/>Signed search / disburse"]
+    E["NPCI APBS / PFMS Dispatch<br/>Tokenized Treasury Instruction"]
     F["OpenG2P / OpenSPP Queue<br/>Officer HITL Escalation"]
-    G["Payment Bridge / NPCI APBS<br/>Async on-disburse Callback"]
+    G["NPCI APBS / PFMS Rail<br/>Async Settlement Callback"]
     H["Immutable Relational Ledger<br/>Zero-PII Audit and Provenance"]
 
     A --> B
@@ -75,7 +78,7 @@ docker compose up -d agristack-api
 curl -s http://localhost:8000/healthz
 # Expected Response: {"status":"healthy","service":"agristack-dbt-core"}
 
-# 3. (Optional) Run the self-contained 4-scenario Single-District Pilot Simulation & G2P Connect trace
+# 3. (Optional) Run the self-contained 4-scenario Single-District Pilot Simulation (AgriStack DCS + PFMS)
 docker compose --profile simulation run --rm pilot-simulation
 ```
 
@@ -176,33 +179,23 @@ curl -s -X POST http://localhost:8000/v1/caseworker/cases/<ESCALATION_CASE_ID>/r
 
 ---
 
-### 4.4 G2P Connect (DCI) v1.0.0 Payment Settlement Webhook (`POST /v1/webhooks/g2p-connect/on-disburse`)
+### 4.4 NPCI APBS / PFMS Asynchronous Payment Settlement Webhook (`POST /v1/webhooks/payments/callback`)
 
-Downstream OpenG2P / PBMS payment bridges and NPCI APBS clearing rails notify **AgriStack DBT Core** of asynchronous settlement completion by posting a signed **G2P Connect (DCI) v1.0.0** `on-disburse` envelope.
-
-The G2P Connect Envelope Mapper verifies the 64-character hexadecimal HMAC-SHA256 `signature` over the canonical domain string (`version|message_id|message_timestamp|action|sender_id|receiver_id|transaction_id|bank_reference_id:disbursement_status`) using timing-safe comparison before reconciling the transaction in the relational governance ledger.
+India's domestic **NPCI APBS / PFMS** treasury clearing rails notify **AgriStack DBT Core** of asynchronous settlement completion by posting a Bearer-authenticated settlement callback (`CARRIER_BEARER_TOKEN`):
 
 ```bash
-# Example signed G2P Connect v1.0.0 on-disburse envelope structure
-{
-  "signature": "<64-char-hex-hmac-sha256-envelope-signature>",
-  "header": {
-    "version": "1.0.0",
-    "message_id": "g2p-ondisb-2026-001",
-    "message_timestamp": "2026-10-24T07:15:00Z",
-    "action": "on-disburse",
-    "sender_id": "payment-bridge.openg2p.gov.in",
-    "receiver_id": "agristack-dbt-core.gov.in",
-    "total_count": 1
-  },
-  "transaction_id": "PFMS-2026-901234",
-  "bank_reference_id": "NPCI-UTR-88442211",
-  "disbursement_status": "SUCCESS",
-  "cleared_at": "2026-10-24T07:15:00Z"
-}
+curl -s -X POST http://localhost:8000/v1/webhooks/payments/callback \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${CARRIER_BEARER_TOKEN}" \
+  -d '{
+    "disbursement_txn_id": "PFMS-2026-901234",
+    "bank_reference_id": "NPCI-UTR-88442211",
+    "disbursement_status": "SUCCESS",
+    "cleared_at": "2026-10-24T07:15:00Z"
+  }'
 ```
 
-Any envelope with a forged or mismatched signature is deterministically rejected with an **RFC 7807** `401 Unauthorized` response (`https://api.agristack.gov.in/errors/unauthorized-webhook`).
+Missing or invalid Bearer credentials are rejected with an **RFC 7807** `401 Unauthorized` response (`https://api.agristack.gov.in/errors/unauthorized-webhook`), and out-of-order terminal state regressions return `409 Conflict`. Deployments requiring international **G2P Connect (DCI) v1.0.0** signed `on-search` / `on-disburse` webhooks can check out the dedicated `feat/g2p-connect` branch.
 
 ---
 

@@ -81,7 +81,7 @@ flowchart TD
     G2["Gate 2: Sovereign Verification<br/>Farmer Registry, Cadastral Plot,<br/>AgriStack DCS (UFSI), WINDS/IMD"]
     RS["Optional Pluggable<br/>Remote-Sensing Adapter<br/>(Disabled by Default)"]
     G3{"Gate 3: Policy<br/>Decision?"}
-    A["AUTO_APPROVE<br/>G2P Connect / PFMS Payout"]
+    A["AUTO_APPROVE<br/>NPCI APBS / PFMS Payout"]
     R["ROUTE_FOR_MANUAL_REVIEW<br/>District Agricultural Officer"]
     X["AUTO_REJECT<br/>Statutory Reason Code"]
 
@@ -152,7 +152,7 @@ This repository serves as an executable reference architecture for the three cor
 | **5. Documentation** | End-to-end sequence blueprints ([`docs/end_to_end_code_flow.md`](./docs/end_to_end_code_flow.md)), OpenG2P/Glific integration recipes ([`docs/openg2p_glific_integration_guide.md`](./docs/openg2p_glific_integration_guide.md)), government pilot proposal ([`docs/government_pilot_proposal.md`](./docs/government_pilot_proposal.md)), and 24 Architecture Decision Records. |
 | **6. Non-PII Data Extraction** | Stores pseudonymized records in ANSI SQL tables (`session_telemetry_log`, `session_extraction_details`, `application_governance_ledger`, `application_governance_ledger_history`) with non-PII `crop_verification_source` provenance and exports open JSON via `GET /v1/audit/funnel`, `GET /v1/audit/history/{claim_id}`, and `GET /v1/caseworker/cases`. |
 | **7. Privacy & Applicable Laws** | Enforces India DPDP Act 2023 data minimization via **One-Way SHA-256 HMAC Pseudonymization** in volatile RAM, strict Zero-PII storage/logging guards, and opt-in **W3C Verifiable Credential selective-disclosure boolean proofs** (`is_verified_adult_farmer`, `is_entitled_to_land_parcel`) that prevent full names, caste, or 7/12 land titles from entering AI or SQL layers. |
-| **8. Open Standards & Best Practices** | Implements the **CDPI 2026 DPI-AI Framework** canonical YAML specifications ([`workflow.yaml`](./design-specs/step4-dpi-workflow/workflow.yaml), [`public_agent.yaml`](./design-specs/step5-public-agent/public_agent.yaml)), **W3C Verifiable Credentials (`VC Data Model v2.0` / `SD-JWT VC`)** selective-disclosure proof verification compatible with **MOSIP Inji** and **India Stack IDIF**, **G2P Connect (DCI) v1.0.0** signed asynchronous envelopes (`search`, `on-search`, `disburse`, `on-disburse` via `POST /v1/webhooks/g2p-connect/on-disburse`) with timing-safe HMAC-SHA256 verification, **AgriStack `UFSI` Farmer & Digital Crop Survey (`DCS`)** schemas interoperable with **`OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`**, **`WINDS`/IMD** weather triggers, OpenSPP/OpenG2P social protection workflows, **RFC 7807** error contracts, and automated GitHub Actions CI ([`ci.yml`](./.github/workflows/ci.yml)). |
+| **8. Open Standards & Best Practices** | Implements the **CDPI 2026 DPI-AI Framework** canonical YAML specifications ([`workflow.yaml`](./design-specs/step4-dpi-workflow/workflow.yaml), [`public_agent.yaml`](./design-specs/step5-public-agent/public_agent.yaml)), **W3C Verifiable Credentials (`VC Data Model v2.0` / `SD-JWT VC`)** selective-disclosure proof verification compatible with **MOSIP Inji** and **India Stack IDIF**, **AgriStack `UFSI` Farmer & Digital Crop Survey (`DCS`)** schemas interoperable with **`OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`**, **`WINDS`/IMD** weather triggers, **NPCI APBS / PFMS** asynchronous settlement callbacks (`POST /v1/webhooks/payments/callback`), OpenSPP/OpenG2P social protection caseworker workflows, **RFC 7807** error contracts, and automated GitHub Actions CI ([`ci.yml`](./.github/workflows/ci.yml)). Optional **G2P Connect (DCI) v1.0.0** adapters are maintained separately on branch `feat/g2p-connect`. |
 | **9. Do No Harm by Design (9A / 9B / 9C)** | **9A Security:** In-memory PII Purge Sentinel and append-only SQL audit triggers blocking `UPDATE`/`DELETE` tampering on `application_governance_ledger_history`.<br/>**9B Content Safety:** Perimeter Adversarial Prompt Firewall neutralizing injection/override payloads.<br/>**9C Protection & Recourse:** Deterministic policy matrix (no LLM financial decisions), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and mandatory Human-in-the-Loop caseworker escalation for `< 0.85` confidence or pending/disputed `DCS` records. |
 
 ---
@@ -245,7 +245,7 @@ agristack-dbt-core/
 # Launch the hardened rootless ASGI HTTP Server on http://localhost:8000
 docker compose up -d agristack-api
 
-# Run the self-contained 4-scenario Single-District Pilot Simulation & G2P Connect v1.0.0 trace
+# Run the self-contained 4-scenario Single-District Pilot Simulation (AgriStack DCS + PFMS audit trace)
 docker compose --profile simulation run --rm pilot-simulation
 ```
 

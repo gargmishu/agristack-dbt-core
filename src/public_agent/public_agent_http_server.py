@@ -54,11 +54,7 @@ from src.data_models.common import (
     GovernanceAction,
     LanguageLocale,
 )
-from src.data_models.disbursement import (
-    DisbursementCallbackPayload,
-    G2pConnectOnDisbursePayload,
-    G2pConnectOnSearchPayload,
-)
+from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.raw_ingress import (
     IvrIngressPayload,
     SmsIngressPayload,
@@ -77,7 +73,6 @@ from src.services.ai.bhashini_service import (
     MockBhashiniService,
     create_bhashini_service,
 )
-from src.services.dpi import G2pConnectMapperService
 from src.services.notification.multichannel_notification_service import (
     MultichannelNotificationService,
 )
@@ -102,8 +97,6 @@ _IVR_WEBHOOK_PATH: Final[str] = "/v1/webhooks/ivr"
 _USSD_WEBHOOK_PATH: Final[str] = "/v1/webhooks/ussd"
 _SMS_WEBHOOK_PATH: Final[str] = "/v1/webhooks/sms"
 _PAYMENT_CALLBACK_WEBHOOK_PATH: Final[str] = "/v1/webhooks/payments/callback"
-_G2P_ON_SEARCH_WEBHOOK_PATH: Final[str] = "/v1/webhooks/g2p-connect/on-search"
-_G2P_ON_DISBURSE_WEBHOOK_PATH: Final[str] = "/v1/webhooks/g2p-connect/on-disburse"
 _CASEWORKER_LIST_PATH: Final[str] = "/v1/caseworker/cases"
 _CASEWORKER_REVIEW_PATH: Final[str] = "/v1/caseworker/cases/{escalation_case_id}/review"
 _AUDIT_FUNNEL_PATH: Final[str] = "/v1/audit/funnel"
@@ -145,7 +138,7 @@ _PREINITIALIZED_WEBHOOK_ENDPOINTS: Final[tuple[str, ...]] = (
 
 _TAG_SYSTEM_READINESS: Final[str] = "System Readiness"
 _TAG_MULTICHANNEL_WEBHOOKS: Final[str] = "Layer 1: Multichannel Citizen Webhooks"
-_TAG_DISBURSEMENT_CALLBACKS: Final[str] = "Disbursement & G2P Connect v1.0.0 Webhooks"
+_TAG_DISBURSEMENT_CALLBACKS: Final[str] = "NPCI APBS / PFMS Disbursement Callbacks"
 _TAG_CASEWORKER_AND_AUDIT: Final[str] = "Layer 4: Caseworker HITL & CAG Audit Trail"
 
 _OPENAPI_TAGS_METADATA: Final[list[dict[str, Any]]] = [
@@ -163,8 +156,7 @@ _OPENAPI_TAGS_METADATA: Final[list[dict[str, Any]]] = [
     {
         "name": _TAG_DISBURSEMENT_CALLBACKS,
         "description": (
-            "Asynchronous farmer registry and payment settlement callbacks for NPCI APBS / PFMS "
-            "and HMAC-SHA256 signed G2P Connect (DCI) v1.0.0 on-search & on-disburse envelopes."
+            "Asynchronous treasury payment settlement callbacks for India's NPCI APBS / PFMS rails."
         ),
     },
     {
@@ -217,42 +209,6 @@ _PAYMENT_CALLBACK_OPENAPI_EXAMPLE: Final[dict[str, object]] = {
     "cleared_at": "2026-10-24T07:10:00Z",
 }
 
-_G2P_ON_SEARCH_OPENAPI_EXAMPLE: Final[dict[str, object]] = {
-    "signature": "b" * 64,
-    "header": {
-        "version": "1.0.0",
-        "message_id": "g2p-onsearch-2026-001",
-        "message_timestamp": "2026-10-24T07:12:00Z",
-        "action": "on-search",
-        "sender_id": "farmer-registry.agristack.gov.in",
-        "receiver_id": "agristack-dbt-core.gov.in",
-        "total_count": 1,
-    },
-    "transaction_id": "sess-glific-wa-101",
-    "tokenized_citizen_id": "c" * 64,
-    "land_record_id": "124/2A",
-    "crop_season": "KHARIF-2026",
-    "eligibility_status": "ELIGIBLE",
-    "verified_at": "2026-10-24T07:12:00Z",
-}
-
-_G2P_ON_DISBURSE_OPENAPI_EXAMPLE: Final[dict[str, object]] = {
-    "signature": "a" * 64,
-    "header": {
-        "version": "1.0.0",
-        "message_id": "g2p-ondisb-2026-001",
-        "message_timestamp": "2026-10-24T07:15:00Z",
-        "action": "on-disburse",
-        "sender_id": "payment-bridge.openg2p.gov.in",
-        "receiver_id": "agristack-dbt-core.gov.in",
-        "total_count": 1,
-    },
-    "transaction_id": "PFMS-2026-901234",
-    "bank_reference_id": "NPCI-UTR-88442211",
-    "disbursement_status": "SUCCESS",
-    "cleared_at": "2026-10-24T07:15:00Z",
-}
-
 _CASEWORKER_REVIEW_OPENAPI_EXAMPLE: Final[dict[str, object]] = {
     "escalation_case_id": "SPP-CASE-2026-100001",
     "reviewer_id": "OFFICER-KARNAL-101",
@@ -278,7 +234,6 @@ class PublicAgentHttpServer:
         ivr_connector: IvrConnector | None = None,
         ussd_connector: UssdConnector | None = None,
         sms_connector: SmsConnector | None = None,
-        g2p_connect_mapper: G2pConnectMapperService | None = None,
         sandbox_renderer: PublicAgentSandboxRenderer | None = None,
         whatsapp_app_secret: str | None = None,
         carrier_bearer_token: str | None = None,
@@ -323,7 +278,6 @@ class PublicAgentHttpServer:
         self._ivr_connector = ivr_connector or IvrConnector()
         self._ussd_connector = ussd_connector or UssdConnector()
         self._sms_connector = sms_connector or SmsConnector()
-        self._g2p_connect_mapper = g2p_connect_mapper or G2pConnectMapperService.from_env()
         self._sandbox_renderer = sandbox_renderer or PublicAgentSandboxRenderer()
         self._whatsapp_app_secret = security_settings.whatsapp_app_secret
         self._carrier_bearer_token = security_settings.carrier_bearer_token
@@ -606,38 +560,6 @@ class PublicAgentHttpServer:
         callback_payload = DisbursementCallbackPayload.model_validate(payload_mapping)
         return self._reconcile_and_build_callback_response(callback_payload)
 
-    async def handle_g2p_on_search_webhook(self, incoming_request: Request) -> JSONResponse:
-        """Processes signed G2P Connect (DCI) v1.0.0 `on-search` farmer registry callbacks."""
-        payload_mapping = await self._parse_json_mapping(incoming_request)
-        g2p_envelope = G2pConnectOnSearchPayload.model_validate(payload_mapping)
-        try:
-            verified_envelope = self._g2p_connect_mapper.verify_on_search_callback(g2p_envelope)
-        except ValueError as signature_error:
-            return self._build_unauthorized_response(str(signature_error))
-
-        return JSONResponse(
-            status_code=HTTPStatus.OK,
-            content={
-                "transaction_id": verified_envelope.transaction_id,
-                "tokenized_citizen_id": verified_envelope.tokenized_citizen_id,
-                "land_record_id": verified_envelope.land_record_id,
-                "crop_season": verified_envelope.crop_season,
-                "eligibility_status": verified_envelope.eligibility_status,
-                "verified": True,
-            },
-        )
-
-    async def handle_g2p_on_disburse_webhook(self, incoming_request: Request) -> JSONResponse:
-        """Processes signed G2P Connect (DCI) v1.0.0 `on-disburse` payment clearing callbacks."""
-        payload_mapping = await self._parse_json_mapping(incoming_request)
-        g2p_envelope = G2pConnectOnDisbursePayload.model_validate(payload_mapping)
-        try:
-            callback_payload = self._g2p_connect_mapper.parse_on_disburse_callback(g2p_envelope)
-        except ValueError as signature_error:
-            return self._build_unauthorized_response(str(signature_error))
-
-        return self._reconcile_and_build_callback_response(callback_payload)
-
     async def handle_audit_funnel(self, incoming_request: Request) -> JSONResponse:
         """Returns the window-deduplicated Citizen Journey Funnel analytical rows."""
         auth_error_response = self._verify_endpoint_bearer_token(
@@ -682,7 +604,7 @@ class PublicAgentHttpServer:
             title="AgriStack DBT Core — Sovereign Zero-Trust DPI Orchestrator",
             description=(
                 "Zero-Trust Direct Benefit Transfer (DBT) intake, 3-Gate deterministic "
-                "governance, and G2P Connect (DCI) v1.0.0 interoperability engine "
+                "governance, AgriStack UFSI/DCS & NPCI APBS/PFMS orchestration engine "
                 "(DPGA Nomination GID0094462)."
             ),
             version="0.1.0",
@@ -801,28 +723,6 @@ class PublicAgentHttpServer:
             openapi_extra=self._build_request_body_openapi_extra(
                 schema=DisbursementCallbackPayload.model_json_schema(),
                 example=_PAYMENT_CALLBACK_OPENAPI_EXAMPLE,
-            ),
-        )
-        fastapi_app.add_api_route(
-            _G2P_ON_SEARCH_WEBHOOK_PATH,
-            self.handle_g2p_on_search_webhook,
-            methods=["POST"],
-            tags=[_TAG_DISBURSEMENT_CALLBACKS],
-            summary="Verify signed G2P Connect (DCI) v1.0.0 on-search farmer registry callback",
-            openapi_extra=self._build_request_body_openapi_extra(
-                schema=G2pConnectOnSearchPayload.model_json_schema(),
-                example=_G2P_ON_SEARCH_OPENAPI_EXAMPLE,
-            ),
-        )
-        fastapi_app.add_api_route(
-            _G2P_ON_DISBURSE_WEBHOOK_PATH,
-            self.handle_g2p_on_disburse_webhook,
-            methods=["POST"],
-            tags=[_TAG_DISBURSEMENT_CALLBACKS],
-            summary="Verify & reconcile signed G2P Connect (DCI) v1.0.0 on-disburse envelope",
-            openapi_extra=self._build_request_body_openapi_extra(
-                schema=G2pConnectOnDisbursePayload.model_json_schema(),
-                example=_G2P_ON_DISBURSE_OPENAPI_EXAMPLE,
             ),
         )
         fastapi_app.add_api_route(

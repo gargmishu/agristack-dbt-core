@@ -12,12 +12,6 @@ from src.services.dpi.crop_verification_service import (
     MockCropVerificationService,
     create_crop_verification_service,
 )
-from src.services.dpi.g2p_connect_mapper_service import (
-    DEFAULT_G2P_PAYMENT_RECEIVER_ID,
-    DEFAULT_G2P_REGISTRY_RECEIVER_ID,
-    DEFAULT_G2P_SENDER_ID,
-    G2pConnectMapperService,
-)
 from src.services.dpi.identity_verification_service import (
     IdentityVerificationService,
     LiveIdentityVerificationService,
@@ -52,12 +46,8 @@ from src.services.dpi.verifiable_credential_verifier import (
 )
 
 __all__ = [
-    "DEFAULT_G2P_PAYMENT_RECEIVER_ID",
-    "DEFAULT_G2P_REGISTRY_RECEIVER_ID",
-    "DEFAULT_G2P_SENDER_ID",
     "BeneficiaryRegistryService",
     "CropVerificationService",
-    "G2pConnectMapperService",
     "IdentityVerificationService",
     "LandRegistryService",
     "LiveBeneficiaryRegistryService",
