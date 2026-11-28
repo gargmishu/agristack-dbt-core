@@ -5,6 +5,7 @@ from pydantic import Field, model_validator
 from src.data_models.common import (
     ChannelType,
     CropSeason,
+    DisbursementStatus,
     DisbursementTxnId,
     DomainEntityKey,
     EscalationCaseId,
@@ -41,6 +42,10 @@ class NotificationRequestPayload(StrictBaseModel):
     disbursement_txn_id: DisbursementTxnId | None = Field(
         default=None,
         description="Populated for automated or manual approvals",
+    )
+    disbursement_status: DisbursementStatus | None = Field(
+        default=None,
+        description="Current NPCI APBS / PFMS settlement status (PENDING, SUCCESS, FAILED)",
     )
     escalation_case_id: EscalationCaseId | None = Field(
         default=None,

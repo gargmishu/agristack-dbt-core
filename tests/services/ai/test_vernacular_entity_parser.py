@@ -2,6 +2,8 @@
 
 from typing import Final
 
+import pytest
+
 from src.data_models.common import ApplicationIntent, DomainEntityKey
 from src.services.ai import VernacularEntityParser
 
@@ -139,3 +141,26 @@ def test_unrecognized_or_misspelled_crops_are_rejected_for_clarification() -> No
     )
     assert parsed_typo_sentence is not None
     assert parsed_typo_sentence.domain_entities == {DomainEntityKey.DISTRICT: "Sangrur"}
+
+
+@pytest.mark.parametrize(
+    "polite_phrase",
+    [
+        "good morning",
+        "thanks",
+        "thank you",
+        "dhanyawad",
+        "शुक्रिया",
+        "धन्यवाद",
+        "ok",
+        "bye",
+    ],
+)
+def test_vernacular_parser_treats_polite_greetings_as_inquiry_not_district(
+    polite_phrase: str,
+) -> None:
+    parsed = VernacularEntityParser.parse_citizen_text(polite_phrase)
+    assert parsed is not None
+    assert parsed.application_intent == ApplicationIntent.SCHEME_INQUIRY
+    assert parsed.domain_entities == {}
+    assert VernacularEntityParser.is_bare_nominal_reply(polite_phrase) is False

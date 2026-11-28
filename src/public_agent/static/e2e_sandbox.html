@@ -1406,7 +1406,7 @@
       auditHistoryPrefix: "/v1/audit/history/"
     };
 
-    const USSD_CROP_LABELS = { "1": "Wheat", "2": "Rice", "3": "Sugarcane", "4": "Cotton" };
+    const USSD_CROP_LABELS = { "1": "Rice / Paddy", "2": "Wheat", "3": "Sugarcane", "4": "Cotton" };
 
     const state = {
       mode: "whatsapp",
@@ -1465,6 +1465,7 @@
     function formatWhatsAppMarkdown(text) {
       return escapeHtml(text)
         .replace(/\*([^*]+)\*/g, "<strong>$1</strong>")
+        .replace(/(^|[\s(>])_([^_\n]+)_(?=[\s.,!?:;)<]|$)/g, "$1<em>$2</em>")
         .replace(/`([^`]+)`/g, "<code style='background:rgba(0,0,0,0.07);padding:1px 4px;border-radius:4px;font-family:monospace;'>$1</code>")
         .replace(/\n/g, "<br/>");
     }
@@ -2065,8 +2066,8 @@
       } else if (state.ussdStage === "MENU_CROP") {
         body.textContent =
           "Select Damaged Crop:\n" +
-          "1. Wheat (Gehu)\n" +
-          "2. Rice / Paddy (Chawal)\n" +
+          "1. Rice / Paddy (Chawal)\n" +
+          "2. Wheat (Gehu)\n" +
           "3. Sugarcane (Ganna)\n" +
           "4. Cotton (Kapas)\n" +
           "0. Back";
@@ -2077,7 +2078,7 @@
         body.textContent =
           `Crop: ${cropLabel}\n` +
           "Enter Land Survey / Parcel No\n" +
-          "(e.g. 101 for verified parcel):";
+          "(101/204 Karnal, 104 Sangrur, 124 Pune; 306 ineligible):";
         leftHint.textContent = "SUBMIT";
         rightHint.textContent = "CANCEL";
       } else if (state.ussdStage === "RESULT") {

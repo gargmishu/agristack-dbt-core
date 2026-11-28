@@ -459,18 +459,49 @@ _NON_ENTITY_STOPWORDS: Final[frozenset[str]] = frozenset(
 _GREETING_KEYWORDS: Final[tuple[str, ...]] = (
     "namaste",
     "namaskar",
+    "pranam",
     "sat sri akal",
     "ram ram",
+    "good morning",
+    "good afternoon",
+    "good evening",
     "hello",
     "help me",
     "madad",
+    "thank you",
+    "dhanyawad",
+    "dhanyavaad",
+    "shukriya",
+    "theek hai",
+    "thik hai",
     "नमस्ते",
     "नमस्कार",
+    "प्रणाम",
+    "राम राम",
+    "सत श्री अकाल",
     "मदद",
+    "धन्यवाद",
+    "शुक्रिया",
+    "ठीक है",
 )
 
 _EXACT_SHORT_GREETINGS: Final[frozenset[str]] = frozenset(
-    {"hi", "hey", "hello", "help", "हेलो", "हाय"}
+    {
+        "hi",
+        "hey",
+        "hello",
+        "help",
+        "thanks",
+        "thx",
+        "ok",
+        "okay",
+        "bye",
+        "goodbye",
+        "ji",
+        "हेलो",
+        "हाय",
+        "जी",
+    }
 )
 
 _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS: Final[tuple[str, ...]] = (

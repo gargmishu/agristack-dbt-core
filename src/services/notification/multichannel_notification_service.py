@@ -22,6 +22,7 @@ from src.connectors import (
 )
 from src.data_models.common import (
     ChannelType,
+    DisbursementStatus,
     DomainEntityKey,
     NotificationDeliveryStatus,
 )
@@ -198,14 +199,17 @@ class MultichannelNotificationService:
         if request.governance_action.is_approval:
             hindi_line = "आपका फसल राहत आवेदन *स्वीकृत (APPROVED)* हो गया है।\n" if is_hindi else ""
             dpi_summary_block = self._format_dpi_verification_block(request)
+            settlement_footer = self._format_whatsapp_settlement_footer(
+                disbursement_status=request.disbursement_status,
+                is_hindi=is_hindi,
+            )
             return (
                 "🌾 *AgriStack Sovereign Relief Confirmation*\n\n"
                 f"{hindi_line}"
                 "Your crop loss subsidy claim has been *APPROVED*.\n\n"
                 f"{dpi_summary_block}"
                 f"• *Transaction ID:* `{request.disbursement_txn_id}`\n"
-                "• *Status:* Direct Benefit Transfer (DBT) clearing initiated.\n\n"
-                "The funds will be credited directly to your Aadhaar-linked bank account."
+                f"{settlement_footer}"
             )
         if request.governance_action.is_review:
             hindi_line = "आपका आवेदन कृषि अधिकारी के पास जांच के लिए भेजा गया है।\n" if is_hindi else ""
@@ -328,9 +332,10 @@ class MultichannelNotificationService:
                 and request.verified_survey_number
                 else ""
             )
+            dbt_suffix = self._format_plain_text_settlement_suffix(request.disbursement_status)
             message = (
                 f"AgriStack: Claim Approved{parcel_tag}. "
-                f"Txn: {request.disbursement_txn_id}. DBT initiated."
+                f"Txn: {request.disbursement_txn_id}. {dbt_suffix}"
             )
         elif request.governance_action.is_review:
             message = (
@@ -377,6 +382,50 @@ class MultichannelNotificationService:
             "• Reply *2* to check your claim status\n"
             "• Reply *3* to file an appeal"
         )
+
+    @staticmethod
+    def _format_whatsapp_settlement_footer(
+        *,
+        disbursement_status: DisbursementStatus | None,
+        is_hindi: bool,
+    ) -> str:
+        """Formats NPCI APBS / PFMS disbursement status line for WhatsApp approval cards."""
+        if disbursement_status == DisbursementStatus.SUCCESS:
+            hindi_note = (
+                "राहत राशि आपके आधार-लिंक्ड बैंक खाते में सफलतापूर्वक जमा हो गई है।\n" if is_hindi else ""
+            )
+            return (
+                "• *Status:* Direct Benefit Transfer (DBT) *SETTLED (SUCCESS)*.\n\n"
+                f"{hindi_note}"
+                "Funds have been credited directly to your Aadhaar-linked bank account."
+            )
+        if disbursement_status == DisbursementStatus.FAILED:
+            helpline = get_helpline_number()
+            hindi_note = (
+                "बैंक खाता आधार से लिंक (NPCI seeded) न होने के कारण भुगतान विफल रहा।\n"
+                if is_hindi
+                else ""
+            )
+            return (
+                "• *Status:* Direct Benefit Transfer (DBT) *FAILED*.\n\n"
+                f"{hindi_note}"
+                f"Please verify Aadhaar-bank NPCI seeding at your bank branch or dial {helpline}."
+            )
+        return (
+            "• *Status:* Direct Benefit Transfer (DBT) clearing initiated.\n\n"
+            "The funds will be credited directly to your Aadhaar-linked bank account."
+        )
+
+    @staticmethod
+    def _format_plain_text_settlement_suffix(
+        disbursement_status: DisbursementStatus | None,
+    ) -> str:
+        """Formats compact NPCI settlement suffix for 160-char SMS and USSD receipts."""
+        if disbursement_status == DisbursementStatus.SUCCESS:
+            return "DBT settled (SUCCESS)."
+        if disbursement_status == DisbursementStatus.FAILED:
+            return "DBT FAILED. Check bank Aadhaar link."
+        return "DBT initiated."
 
     @staticmethod
     def _format_dpi_verification_block(request: NotificationRequestPayload) -> str:

@@ -637,7 +637,7 @@ def test_postgresql_dialect_initializes_postgres_ddl_and_executes_compatible_que
                 },
             }
         ],
-        "ORDER BY evaluated_at DESC, claim_id DESC": [
+        "WHERE tokenized_identity_hash = :tokenized_identity_hash": [
             {
                 "claim_id": "claim-pg-001",
                 "session_id": "sess-pg-001",
@@ -805,3 +805,72 @@ def test_check_readiness_uses_postgres_information_schema_queries(
         assert any("information_schema.triggers" in sql for sql in executed_sql)
     finally:
         service.dispose()
+
+
+def test_fetch_latest_citizen_claim_prioritizes_approved_over_duplicate_rejection() -> None:
+    """Verifies status lookup keeps an APPROVED claim visible after a rejected duplicate attempt."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        persistence_service.record_session_telemetry(
+            session_id="sess-approved-001",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="COMPLETED",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-approved-001",
+            session_id="sess-approved-001",
+            attempt_id=1,
+            raw_unstructured_text="Sangrur rice 104/2",
+            extraction_confidence=0.94,
+            processing_state="COMMITTED",
+        )
+        persistence_service.record_governance_decision(
+            claim_id="claim-approved-001",
+            session_id="sess-approved-001",
+            payload_id="ext-approved-001",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status="APPROVED",
+            claimant_eligibility_status="ELIGIBLE",
+            governance_action="AUTO_APPROVE",
+            evaluated_at="2026-10-24T10:00:00+00:00",
+            disbursement_status="SUCCESS",
+            governance_metadata={
+                "disbursement_txn_id": "TXN-2026-111111",
+                "approval_amount": 15000.0,
+            },
+        )
+
+        persistence_service.record_session_telemetry(
+            session_id="sess-duplicate-002",
+            tokenized_phone_hash=VALID_PILOT_CITIZEN_HMAC,
+            ingress_channel="WHATSAPP",
+            session_status="COMPLETED",
+        )
+        persistence_service.record_extraction_attempt(
+            payload_id="ext-duplicate-002",
+            session_id="sess-duplicate-002",
+            attempt_id=1,
+            raw_unstructured_text="Karnal wheat 45/1B",
+            extraction_confidence=0.94,
+            processing_state="COMMITTED",
+        )
+        persistence_service.record_governance_decision(
+            claim_id="claim-duplicate-002",
+            session_id="sess-duplicate-002",
+            payload_id="ext-duplicate-002",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status="REJECTED",
+            claimant_eligibility_status="INELIGIBLE",
+            governance_action="AUTO_REJECT",
+            evaluated_at="2026-10-24T10:05:00+00:00",
+            governance_metadata={"rejection_reason": "DUPLICATE_CLAIM_ACTIVE_SEASON"},
+        )
+
+        latest = persistence_service.fetch_latest_citizen_claim(VALID_PILOT_CITIZEN_HMAC)
+        assert latest is not None
+        assert latest["claim_id"] == "claim-approved-001"
+        assert latest["application_status"] == "APPROVED"
+        assert latest["disbursement_status"] == "SUCCESS"
+    finally:
+        persistence_service.dispose()

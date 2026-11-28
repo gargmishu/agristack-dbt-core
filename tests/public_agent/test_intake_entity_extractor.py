@@ -68,6 +68,42 @@ async def test_intake_entity_extractor_dynamic_structured_menu_combinations() ->
     assert extracted.domain_entities[DomainEntityKey.CROP_NAME] == "Rice"
     assert extracted.domain_entities[DomainEntityKey.SURVEY_NUMBER] == "LAND-REC-3006"
 
+    sangrur_cotton_intake = PublicAgentStandardizedIntakePayload(
+        session_id="sess_ussd_bypass_3",
+        tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+        channel_type=ChannelType.USSD,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.DTMF_SELECTION,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="1*4*104",
+        received_at=datetime.now(UTC),
+    )
+    cotton_extracted = await extractor.extract_entities(sangrur_cotton_intake)
+    assert cotton_extracted.domain_entities[DomainEntityKey.DISTRICT] == "Sangrur"
+    assert cotton_extracted.domain_entities[DomainEntityKey.CROP_NAME] == "Cotton"
+    assert cotton_extracted.domain_entities[DomainEntityKey.SURVEY_NUMBER] == "LAND-REC-4008"
+
+
+@pytest.mark.asyncio
+async def test_intake_entity_extractor_strict_ussd_preserves_unregistered_parcel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    extractor = IntakeEntityExtractor()
+    unregistered_intake = PublicAgentStandardizedIntakePayload(
+        session_id="sess_ussd_strict_445",
+        tokenized_citizen_id=MOCK_CITIZEN_TOKEN,
+        channel_type=ChannelType.USSD,
+        payload_type=PayloadType.TEXT,
+        structure_level=StructureLevel.DTMF_SELECTION,
+        language_locale=LanguageLocale.HINDI,
+        unprocessed_input_content="1*1*445",
+        received_at=datetime.now(UTC),
+    )
+
+    extracted = await extractor.extract_entities(unregistered_intake)
+    assert extracted.domain_entities[DomainEntityKey.SURVEY_NUMBER] == "445"
+
 
 @pytest.mark.asyncio
 async def test_intake_entity_extractor_audio_transcription() -> None:

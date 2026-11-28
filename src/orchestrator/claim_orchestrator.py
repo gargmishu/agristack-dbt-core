@@ -218,12 +218,20 @@ class ClaimOrchestrator:
                 missing_entities=missing_entities,
                 active_season=resolved_season,
             )
-            self._persist_orchestration_turn(
-                intake=intake,
-                attempt_count=attempt_count,
-                orchestration_result=reprompt_result,
-                active_season=resolved_season,
+            is_opening_menu_selection = (
+                attempt_count == 1
+                and not effective_entities.domain_entities
+                and raw_input_text.strip() in {"1", "१"}
             )
+            if is_opening_menu_selection:
+                self._persist_greeting_inquiry_turn(intake=intake)
+            else:
+                self._persist_orchestration_turn(
+                    intake=intake,
+                    attempt_count=attempt_count,
+                    orchestration_result=reprompt_result,
+                    active_season=resolved_season,
+                )
             return reprompt_result
 
         # Gate 3: Deterministic Policy Adjudication Matrix
@@ -405,11 +413,7 @@ class ClaimOrchestrator:
                 extracted_entities=extracted_entities,
                 active_season=default_season,
             )
-            self._persist_read_only_turn(
-                intake=intake,
-                attempt_count=attempt_count,
-                orchestration_result=no_claim_result,
-            )
+            self._persist_greeting_inquiry_turn(intake=intake)
             return no_claim_result
 
         status_outcome = self._build_status_outcome_from_ledger_row(

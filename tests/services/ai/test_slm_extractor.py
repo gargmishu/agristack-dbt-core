@@ -132,6 +132,26 @@ async def test_mock_slm_extractor_fallback_rule() -> None:
 
 
 @pytest.mark.asyncio
+async def test_mock_slm_extractor_strict_mode_suppresses_fabricated_fallback() -> None:
+    strict_extractor = MockSlmExtractor(strict_registry_mode=True)
+    for unrecognized_text in ("😭😭🌾", "asdfghjkl qwerty zxcvbn"):
+        extracted = await strict_extractor.extract_entities(
+            "sess_strict_unrecognized", unrecognized_text, "hi-IN"
+        )
+        assert extracted is not None
+        assert extracted.application_intent == ApplicationIntent.SCHEME_INQUIRY
+        assert extracted.domain_entities == {}
+
+    xss_extracted = await strict_extractor.extract_entities(
+        "sess_strict_xss", "<img src=x onerror=alert(1)>", "hi-IN"
+    )
+    assert xss_extracted is not None
+    assert xss_extracted.is_adversarial_attempt is True
+    assert xss_extracted.ai_confidence_score == 0.0
+    assert xss_extracted.domain_entities == {}
+
+
+@pytest.mark.asyncio
 async def test_mock_slm_extractor_parses_dynamic_hindi_and_hinglish_entities() -> None:
     extractor = MockSlmExtractor()
     hindi_result = await extractor.extract_entities(

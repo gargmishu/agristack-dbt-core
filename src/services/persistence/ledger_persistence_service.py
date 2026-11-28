@@ -575,7 +575,14 @@ FETCH_LATEST_CITIZEN_CLAIM_SQL: Final[str] = """\
         governance_metadata
     FROM application_governance_ledger
     WHERE tokenized_identity_hash = :tokenized_identity_hash
-    ORDER BY evaluated_at DESC, claim_id DESC
+    ORDER BY
+        CASE application_status
+            WHEN 'APPROVED' THEN 0
+            WHEN 'UNDER_REVIEW' THEN 1
+            ELSE 2
+        END ASC,
+        evaluated_at DESC,
+        claim_id DESC
     LIMIT 1\
 """
 

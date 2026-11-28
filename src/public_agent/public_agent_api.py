@@ -215,6 +215,7 @@ class PublicAgentApi:
             governance_action=outcome.governance_action,
             language_locale=intake.language_locale,
             disbursement_txn_id=outcome.disbursement_txn_id,
+            disbursement_status=outcome.disbursement_status,
             escalation_case_id=outcome.escalation_case_id,
             rejection_reason=outcome.rejection_reason,
             missing_entity=missing_entity,

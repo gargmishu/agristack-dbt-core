@@ -15,7 +15,10 @@ from typing import Final
 
 from httpx import AsyncClient
 
-from src.config.service_settings import get_max_audio_payload_bytes
+from src.config.service_settings import (
+    get_max_audio_payload_bytes,
+    get_sandbox_strict_registry_mode,
+)
 from src.data_models.common import (
     ApplicationIntent,
     DomainEntities,
@@ -52,10 +55,13 @@ _STRUCTURED_CROP_MAP: Final[dict[str, str]] = {
     "1": "Rice",
     "2": "Wheat",
     "3": "Sugarcane",
+    "4": "Cotton",
 }
 
 _STRUCTURED_PARCEL_MAP: Final[dict[str, tuple[str, str]]] = {
-    "101": ("Karnal", "LAND-REC-1002"),
+    "101": ("Karnal", "LAND-REC-2004"),
+    "104": ("Sangrur", "LAND-REC-4008"),
+    "124": ("Pune", "LAND-REC-1002"),
     "204": ("Karnal", "LAND-REC-2004"),
     "306": ("Nashik", "LAND-REC-3006"),
     "000": ("Karnal", "000/0"),
@@ -230,9 +236,9 @@ class IntakeEntityExtractor:
         Menu sequence format: '<intent_code>*<crop_code>*<parcel_code>'
         - intent_code: '1' -> APPLY_SUBSIDY, '2' -> CHECK_STATUS, '3' -> SUBMIT_APPEAL,
           '4' -> SCHEME_INQUIRY
-        - crop_code: '1' -> Rice, '2' -> Wheat, '3' -> Sugarcane
-        - parcel_code: '101' -> (Karnal, LAND-REC-1002), '204' -> (Karnal, LAND-REC-2004),
-          '306' -> (Nashik, LAND-REC-3006), '000' -> (Karnal, 000/0)
+        - crop_code: '1' -> Rice, '2' -> Wheat, '3' -> Sugarcane, '4' -> Cotton
+        - parcel_code: '101'/'204' -> (Karnal, LAND-REC-2004), '104' -> (Sangrur, LAND-REC-4008),
+          '124' -> (Pune, LAND-REC-1002), '306' -> (Nashik, LAND-REC-3006), '000' -> (Karnal, 000/0)
         """
         normalized_menu_text = raw_menu_input.strip().rstrip("#")
         menu_segments = [
@@ -250,8 +256,13 @@ class IntakeEntityExtractor:
 
         resolved_intent = _STRUCTURED_INTENT_MAP.get(intent_code, ApplicationIntent.APPLY_SUBSIDY)
         resolved_crop = _STRUCTURED_CROP_MAP.get(crop_code, "Wheat")
+        default_parcel = (
+            ("Karnal", parcel_code)
+            if get_sandbox_strict_registry_mode()
+            else ("Karnal", "LAND-REC-2004")
+        )
         resolved_district, resolved_survey_number = _STRUCTURED_PARCEL_MAP.get(
-            parcel_code, ("Karnal", "LAND-REC-1002")
+            parcel_code, default_parcel
         )
 
         entities: DomainEntities = {

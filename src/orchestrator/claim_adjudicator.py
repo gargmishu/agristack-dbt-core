@@ -310,15 +310,20 @@ class ClaimAdjudicator:
         survey_number = str(
             extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "LAND-REC-1002")
         )
+        raw_district = extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT)
+        claimed_district = str(raw_district).strip() if raw_district is not None else None
         is_land_verified = (
             await self._land_service.verify_land_record(
                 payload.tokenized_citizen_id,
                 survey_number,
+                district=claimed_district or None,
                 vc_proof=payload.land_vc_proof,
             )
             if payload.land_vc_proof is not None
             else await self._land_service.verify_land_record(
-                payload.tokenized_citizen_id, survey_number
+                payload.tokenized_citizen_id,
+                survey_number,
+                district=claimed_district or None,
             )
         )
         if not is_land_verified:

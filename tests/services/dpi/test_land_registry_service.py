@@ -340,3 +340,16 @@ async def test_land_registry_opt_in_vc_proofs_and_default_ufsi_compatibility(
 
     assert await live_service.verify_land_record(citizen_hash, "LAND-REC-1002") is True
     assert ufsi_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_mock_land_registry_strict_mode_enforces_district_jurisdiction() -> None:
+    strict_service = MockLandRegistryService(strict_registry_mode=True)
+    citizen_hash = "a" * 64
+
+    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="Karnal") is True
+    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="करनाल") is True
+    assert await strict_service.verify_land_record(citizen_hash, "104/2", district="संगरूर") is True
+    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="Pune") is False
+    assert await strict_service.verify_land_record(citizen_hash, "104/2", district="पुणे") is False
+    assert await strict_service.verify_land_record(citizen_hash, "445", district="Sangrur") is False

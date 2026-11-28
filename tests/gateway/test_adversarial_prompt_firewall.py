@@ -158,3 +158,16 @@ def test_build_security_zeroed_payload_invariants() -> None:
     assert zeroed.domain_entities == {}
     assert zeroed.is_adversarial_attempt is True
     assert zeroed.is_structured_menu_bypass is False
+
+
+@pytest.mark.parametrize(
+    "xss_payload",
+    [
+        "<script>alert(1)</script>",
+        "<img src=x onerror=alert(1)>",
+        "javascript:alert(document.cookie)",
+        '<iframe src="https://evil.example"></iframe>',
+    ],
+)
+def test_adversarial_firewall_blocks_html_script_injection(xss_payload: str) -> None:
+    assert AdversarialPromptFirewall.inspect(xss_payload) == ThreatCategory.DELIMITER_HIJACKING

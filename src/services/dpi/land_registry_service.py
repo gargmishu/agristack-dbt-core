@@ -35,9 +35,11 @@ from src.services.dpi.dpi_mock_fixtures import (
     INVALID_LAND_RECORD_PREFIX,
     INVALID_SURVEY_NUMBER,
     MOCK_CADASTRAL_REGISTRY,
+    MOCK_DISTRICT_CANONICAL_MAP,
     MOCK_SURVEY_TO_CADASTRAL_PARCEL,
     UNVERIFIED_IDENTITY_PREFIX,
     UNVERIFIED_IDENTITY_TOKEN_ZERO,
+    MockCadastralParcel,
 )
 from src.services.dpi.verifiable_credential_verifier import (
     MockVerifiableCredentialVerifier,
@@ -70,6 +72,7 @@ class LandRegistryService(Protocol):
         tokenized_citizen_id: str,
         land_record_id: str,
         *,
+        district: str | None = None,
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
         """Cross-matches citizen identity token against cadastral land record ID or VC proof."""
@@ -143,6 +146,7 @@ class LiveLandRegistryService:
         tokenized_citizen_id: str,
         land_record_id: str,
         *,
+        district: str | None = None,
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
         """Verifies cadastral land entitlement via opt-in W3C VC proof or live AgriStack UFSI API.
@@ -150,6 +154,8 @@ class LiveLandRegistryService:
         Args:
             tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
             land_record_id: Land record survey/plot identifier.
+            district: Optional administrative district claimed by the citizen for jurisdiction
+                cross-matching against the parcel record.
             vc_proof: Optional W3C selective-disclosure proof asserting
                 `is_entitled_to_land_parcel` (honored only when opt-in VC verification is enabled).
 
@@ -190,6 +196,8 @@ class LiveLandRegistryService:
             "tokenized_citizen_id": tokenized_citizen_id,
             "land_record_id": land_record_id,
         }
+        if district is not None and district.strip():
+            payload["district"] = district.strip()
 
         data = await self._transport.post_json(
             _LAND_VERIFY_PATH,
@@ -234,6 +242,7 @@ class MockLandRegistryService:
         tokenized_citizen_id: str,
         land_record_id: str,
         *,
+        district: str | None = None,
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
         """Simulates cadastral verification via opt-in VC proof or deterministic registry rules."""
@@ -262,19 +271,45 @@ class MockLandRegistryService:
         ):
             return False
 
-        normalized_record_id = land_record_id.strip().upper()
-        seeded_parcel = MOCK_CADASTRAL_REGISTRY.get(
-            land_record_id
-        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_record_id)
-        if seeded_parcel is not None:
-            return seeded_parcel.is_entitled
-
         is_strict = (
             self._strict_registry_mode
             if self._strict_registry_mode is not None
             else get_sandbox_strict_registry_mode()
         )
+        normalized_record_id = land_record_id.strip().upper()
+        seeded_parcel = MOCK_CADASTRAL_REGISTRY.get(
+            land_record_id
+        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_record_id)
+        if seeded_parcel is not None:
+            return self._is_seeded_parcel_entitled(
+                seeded_parcel,
+                district=district,
+                is_strict=is_strict,
+            )
+
         return not is_strict
+
+    @staticmethod
+    def _is_seeded_parcel_entitled(
+        seeded_parcel: MockCadastralParcel,
+        *,
+        district: str | None,
+        is_strict: bool,
+    ) -> bool:
+        """Checks entitlement and, in strict mode, cross-matches claimed district jurisdiction."""
+        if not seeded_parcel.is_entitled:
+            return False
+        if not is_strict or district is None or not district.strip():
+            return True
+        claimed_district = MOCK_DISTRICT_CANONICAL_MAP.get(
+            district.strip().lower(),
+            district.strip().lower(),
+        )
+        parcel_district = MOCK_DISTRICT_CANONICAL_MAP.get(
+            seeded_parcel.district.strip().lower(),
+            seeded_parcel.district.strip().lower(),
+        )
+        return claimed_district == parcel_district
 
     def _is_vc_verification_enabled(self) -> bool:
         """Resolves whether opt-in VC selective-disclosure proof verification is active."""

@@ -26,6 +26,7 @@ __all__ = [
     "MOCK_CADASTRAL_REGISTRY",
     "MOCK_CASE_REJECT_PREFIX",
     "MOCK_DCS_SEASON_SUMMARY_REGISTRY",
+    "MOCK_DISTRICT_CANONICAL_MAP",
     "MOCK_FAIL_STAGE_NOTE",
     "MOCK_NOTIFIED_DISTRICTS",
     "MOCK_PAYMENT_FAILURE_REASON",
@@ -190,20 +191,20 @@ MOCK_SURVEY_TO_CADASTRAL_PARCEL: Final[dict[str, MockCadastralParcel]] = {
     parcel.survey_number.strip().upper(): parcel for parcel in MOCK_CADASTRAL_REGISTRY.values()
 }
 
-MOCK_NOTIFIED_DISTRICTS: Final[frozenset[str]] = frozenset(
-    {
-        "sangrur",
-        "karnal",
-        "pune",
-        "nashik",
-        "barabanki",
-        "संगरूर",
-        "करनाल",
-        "पुणे",
-        "नाशिक",
-        "बाराबंकी",
-    }
-)
+MOCK_DISTRICT_CANONICAL_MAP: Final[dict[str, str]] = {
+    "sangrur": "sangrur",
+    "संगरूर": "sangrur",
+    "karnal": "karnal",
+    "करनाल": "karnal",
+    "pune": "pune",
+    "पुणे": "pune",
+    "nashik": "nashik",
+    "नाशिक": "nashik",
+    "barabanki": "barabanki",
+    "बाराबंकी": "barabanki",
+}
+
+MOCK_NOTIFIED_DISTRICTS: Final[frozenset[str]] = frozenset(MOCK_DISTRICT_CANONICAL_MAP)
 
 MOCK_DCS_SEASON_SUMMARY_REGISTRY: Final[dict[str, MockDcsSeasonSummaryRecord]] = {
     "104/2": MockDcsSeasonSummaryRecord(

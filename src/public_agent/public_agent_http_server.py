@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import ValidationError
 
 from src.config import (
+    get_active_crop_season,
     get_audit_api_token,
     get_carrier_bearer_token,
     get_caseworker_api_token,
@@ -50,6 +51,7 @@ from src.data_models.caseworker import (
 )
 from src.data_models.common import (
     ApplicationStatus,
+    DomainEntityKey,
     EligibilityStatus,
     GovernanceAction,
     LanguageLocale,
@@ -618,6 +620,14 @@ class PublicAgentHttpServer:
             ValidationError,
             validation_exception_handler,  # type: ignore[arg-type]
         )
+        fastapi_app.add_exception_handler(
+            json.JSONDecodeError,
+            self._handle_malformed_json_exception,
+        )
+        fastapi_app.add_exception_handler(
+            UnicodeDecodeError,
+            self._handle_malformed_json_exception,
+        )
 
         fastapi_app.middleware("http")(self._request_observability_middleware)
 
@@ -997,7 +1007,17 @@ class PublicAgentHttpServer:
             "reviewer_id": review_outcome.reviewer_id,
             "escalation_case_id": review_outcome.escalation_case_id,
             "review_notes": review_outcome.review_notes,
+            "active_season": get_active_crop_season(review_outcome.reviewed_at),
         }
+        entity_metadata_map = (
+            (DomainEntityKey.DISTRICT, "verified_district"),
+            (DomainEntityKey.CROP_NAME, "verified_crop_name"),
+            (DomainEntityKey.SURVEY_NUMBER, "verified_survey_number"),
+        )
+        for entity_key, metadata_key in entity_metadata_map:
+            raw_entity = staged_case.extracted_entities.get(entity_key)
+            if raw_entity is not None and str(raw_entity).strip():
+                metadata[metadata_key] = str(raw_entity).strip()
         if disbursement_txn_id is not None:
             metadata["disbursement_txn_id"] = disbursement_txn_id
         if review_outcome.approved_amount is not None:
@@ -1018,6 +1038,20 @@ class PublicAgentHttpServer:
             governance_metadata=metadata,
         )
         return disbursement_txn_id
+
+    @classmethod
+    def _handle_malformed_json_exception(
+        cls,
+        _incoming_request: Request,
+        _decode_error: Exception,
+    ) -> JSONResponse:
+        """Returns RFC 7807 HTTP 400 Bad Request for syntactically invalid JSON payloads."""
+        return cls._build_problem_response(
+            http_status=HTTPStatus.BAD_REQUEST,
+            error_type="https://api.agristack.gov.in/errors/malformed-json",
+            title="Malformed JSON Payload",
+            detail="Request body must be valid UTF-8 encoded JSON.",
+        )
 
     @staticmethod
     async def _parse_json_mapping(incoming_request: Request) -> Mapping[str, object]:

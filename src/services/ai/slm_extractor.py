@@ -29,6 +29,7 @@ from httpx import AsyncClient
 from src.config.service_settings import (
     DEFAULT_SLM_TIMEOUT_SECONDS,
     get_allow_external_llm_egress,
+    get_sandbox_strict_registry_mode,
     get_slm_allowed_hosts,
     get_slm_api_key,
     get_slm_endpoint,
@@ -50,6 +51,7 @@ from src.services.ai.ai_mock_fixtures import (
     MOCK_SLM_RULES,
     STATUS_CHECK_KEYWORDS,
     SUBSIDY_CLAIM_KEYWORDS,
+    MockExtractionRule,
 )
 from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.http_transport import (
@@ -77,6 +79,12 @@ _MOCK_KEY_PREFIX: Final[str] = "mock_"
 _PM_KISAN_FIXTURE_KEYWORD: Final[str] = "pm kisan"
 _UNTRUSTED_CONTENT_TRUST_LEVEL: Final[str] = "untrusted_citizen_data"
 _BARE_REPLY_CONFIDENCE_SCORE: Final[float] = 0.91
+_STRICT_UNRECOGNIZED_CONFIDENCE_SCORE: Final[float] = 0.40
+_STRICT_UNRECOGNIZED_RULE: Final[MockExtractionRule] = MockExtractionRule(
+    intent=ApplicationIntent.SCHEME_INQUIRY,
+    entities={},
+    confidence_score=_STRICT_UNRECOGNIZED_CONFIDENCE_SCORE,
+)
 _MIN_FENCED_BLOCK_LINES: Final[int] = 2
 _SOVEREIGN_EXACT_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
 _SOVEREIGN_HOST_SUFFIXES: Final[tuple[str, ...]] = (".gov.in", ".nic.in", ".internal", ".local")
@@ -457,11 +465,15 @@ class LiveSlmExtractor:
 class MockSlmExtractor:
     """Deterministic local simulation of sovereign SLM extraction for offline testing."""
 
+    def __init__(self, *, strict_registry_mode: bool | None = None) -> None:
+        """Initializes offline SLM simulator with optional fail-closed strict sandbox mode."""
+        self._strict_registry_mode = strict_registry_mode
+
     async def extract_entities(
         self, session_id: str, unprocessed_content: str, language_locale: str
     ) -> ExtractedEntityPayload | None:
         """Parses real vernacular entities dynamically behind the unified prompt firewall."""
-        if not unprocessed_content.strip() or "error" in unprocessed_content.lower():
+        if not unprocessed_content.strip():
             return None
 
         detected_threat = AdversarialPromptFirewall.inspect(unprocessed_content)
@@ -474,6 +486,9 @@ class MockSlmExtractor:
             return AdversarialPromptFirewall.build_security_zeroed_payload()
 
         content_lower = unprocessed_content.lower()
+        if "error" in content_lower:
+            return None
+
         resolved_payload = self._resolve_non_adversarial_payload(unprocessed_content, content_lower)
         if (
             AdversarialPromptFirewall.inspect_extracted_entities(resolved_payload.domain_entities)
@@ -486,8 +501,14 @@ class MockSlmExtractor:
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
 
-    @staticmethod
+    def _is_strict_registry_mode(self) -> bool:
+        """Returns whether strict sandbox mode is active (suppresses fabricated fallback claims)."""
+        if self._strict_registry_mode is not None:
+            return self._strict_registry_mode
+        return get_sandbox_strict_registry_mode()
+
     def _resolve_non_adversarial_payload(
+        self,
         unprocessed_content: str,
         content_lower: str,
     ) -> ExtractedEntityPayload:
@@ -541,6 +562,8 @@ class MockSlmExtractor:
             rule = MOCK_SLM_RULES["subsidy_claim"]
         elif any(keyword in content_lower for keyword in STATUS_CHECK_KEYWORDS):
             rule = MOCK_SLM_RULES["status_check"]
+        elif self._is_strict_registry_mode():
+            rule = _STRICT_UNRECOGNIZED_RULE
         else:
             rule = MOCK_SLM_RULES["default_fallback"]
 

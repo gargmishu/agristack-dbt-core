@@ -1609,3 +1609,219 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             assert approved_txn in followup_text
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_strict_sandbox_blocks_emoji_xss_cross_district_and_unregistered_ussd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Cycle-1 stress-test fixes for strict mode across WhatsApp and USSD."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. Emoji/gibberish returns menu (never fabricated payout); XSS routes to HITL
+            emoji_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-emoji-005",
+                    "originating_phone_number": "+919812099446",
+                    "channel_message_id": "wamid.strict.emoji1",
+                    "payload_type": "text",
+                    "text_body": "😭😭🌾",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert emoji_response.status_code == HTTPStatus.OK
+            emoji_body = emoji_response.json()
+            assert emoji_body["requires_reprompt"] is True
+            assert emoji_body["governance_outcome"]["disbursement_txn_id"] is None
+
+            xss_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-xss-006",
+                    "originating_phone_number": "+919812099447",
+                    "channel_message_id": "wamid.strict.xss1",
+                    "payload_type": "text",
+                    "text_body": "<script>alert(1)</script>",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert xss_response.status_code == HTTPStatus.OK
+            xss_body = xss_response.json()
+            assert xss_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.ROUTE_FOR_MANUAL_REVIEW
+            )
+            assert xss_body["governance_outcome"]["ai_confidence_score"] == 0.0
+
+            # 2. Cross-district mismatch (Pune + Karnal survey 45/1B) -> AUTO_REJECT
+            cross_district_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-xdist-007",
+                    "originating_phone_number": "+919812099448",
+                    "channel_message_id": "wamid.strict.xdist1",
+                    "payload_type": "text",
+                    "text_body": "District Pune, Wheat crop damaged, survey 45/1B",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert cross_district_response.status_code == HTTPStatus.OK
+            cross_district_body = cross_district_response.json()
+            assert cross_district_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_REJECT
+            )
+            assert cross_district_body["governance_outcome"]["rejection_reason"] == (
+                "LAND_RECORD_NOT_FOUND"
+            )
+
+            # 3. Menu '1' does not consume an attempt -> '1' -> 'sangrur' -> 'whwat' still reprompts
+            menu_session = "sess-strict-menu1-008"
+            menu_phone = "+919812099449"
+            for turn_index, turn_text in enumerate(("1", "sangrur", "whwat"), start=1):
+                turn_response = await client.post(
+                    "/v1/webhooks/whatsapp",
+                    json={
+                        "session_id": menu_session,
+                        "originating_phone_number": menu_phone,
+                        "channel_message_id": f"wamid.strict.menu1.{turn_index}",
+                        "payload_type": "text",
+                        "text_body": turn_text,
+                        "received_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+                assert turn_response.status_code == HTTPStatus.OK
+                assert turn_response.json()["requires_reprompt"] is True
+
+            # 4. Strict USSD rejects unregistered parcel '445' and approves aligned '1*2*101'
+            ussd_unregistered = await client.post(
+                "/v1/webhooks/ussd",
+                json={
+                    "session_id": "sess-strict-ussd-445",
+                    "originating_phone_number": "+919812099450",
+                    "ussd_service_code": "*147#",
+                    "ussd_user_digit_selection": "1*1*445",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert ussd_unregistered.status_code == HTTPStatus.OK
+            assert ussd_unregistered.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_REJECT
+            )
+
+            ussd_verified = await client.post(
+                "/v1/webhooks/ussd",
+                json={
+                    "session_id": "sess-strict-ussd-101",
+                    "originating_phone_number": "+919812099450",
+                    "ussd_service_code": "*147#",
+                    "ussd_user_digit_selection": "1*2*101",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert ussd_verified.status_code == HTTPStatus.OK
+            assert ussd_verified.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_malformed_json_returns_400_and_officer_approval_preserves_parcel_and_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Cycle-2 fixes: bad JSON -> RFC 7807 400 and HITL + NPCI status hydration."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. Syntactically invalid JSON returns RFC 7807 HTTP 400 (never HTTP 500)
+            malformed_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                content=b"{not valid json",
+                headers={"Content-Type": "application/json"},
+            )
+            assert malformed_response.status_code == HTTPStatus.BAD_REQUEST
+            assert malformed_response.json()["title"] == "Malformed JSON Payload"
+
+            # 2. Pending DCS plot -> Officer MANUAL_APPROVE -> NPCI SUCCESS -> Status '2'
+            farmer_phone = "+919812099451"
+            pending_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-hitl-meta-001",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.hitl.meta1",
+                    "payload_type": "text",
+                    "text_body": "District Karnal, Paddy crop damaged, survey DCS-PLOT-PENDING-202",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert pending_response.status_code == HTTPStatus.OK
+            case_id = pending_response.json()["governance_outcome"]["escalation_case_id"]
+            assert case_id is not None
+
+            review_response = await client.post(
+                f"/v1/caseworker/cases/{case_id}/review",
+                json={
+                    "escalation_case_id": case_id,
+                    "reviewer_id": "OFFICER-KARNAL-01",
+                    "governance_action": "MANUAL_APPROVE",
+                    "approved_amount": 12500.0,
+                    "review_notes": "Verified patwari survey and 7/12 ownership.",
+                    "reviewed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert review_response.status_code == HTTPStatus.OK
+            approved_txn = review_response.json()["disbursement_txn_id"]
+            assert approved_txn is not None
+
+            callback_response = await client.post(
+                "/v1/webhooks/payments/callback",
+                json={
+                    "disbursement_txn_id": approved_txn,
+                    "disbursement_status": "SUCCESS",
+                    "bank_reference_id": "UTR-HITL-SETTLED-01",
+                    "cleared_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert callback_response.status_code == HTTPStatus.OK
+
+            status_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-hitl-status-002",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.hitl.status1",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert status_response.status_code == HTTPStatus.OK
+            status_body = status_response.json()
+            assert status_body["extracted_entities"]["domain_entities"] == {
+                "district": "Karnal",
+                "crop_name": "Paddy",
+                "survey_number": "DCS-PLOT-PENDING-202",
+            }
+            status_message = status_body["outbound_notification"]["formatted_message"]
+            assert approved_txn in status_message
+            assert "SETTLED (SUCCESS)" in status_message
+            assert "DCS-PLOT-PENDING-202" in status_message
+    finally:
+        persistence_service.dispose()
