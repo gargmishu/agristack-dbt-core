@@ -1831,3 +1831,262 @@ async def test_e2e_malformed_json_returns_400_and_officer_approval_preserves_par
             assert "DCS-PLOT-PENDING-202" in status_message
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_targeted_single_field_correction_after_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies replying only the wrong Khasra, crop, or district reuses saved fields."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. Wrong Khasra '444' -> reply only '104/2' -> carries Sangrur+Rice & AUTO_APPROVEs
+            phone_khasra = "+919812099501"
+            rej_khasra = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-khasra-1",
+                    "originating_phone_number": phone_khasra,
+                    "channel_message_id": "wamid.fix.k1",
+                    "payload_type": "text",
+                    "text_body": "District Sangrur, Rice crop damaged, survey 444",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert rej_khasra.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_REJECT
+            )
+            assert "नया" in rej_khasra.json()["outbound_notification"]["formatted_message"]
+
+            fix_khasra = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-khasra-2",
+                    "originating_phone_number": phone_khasra,
+                    "channel_message_id": "wamid.fix.k2",
+                    "payload_type": "text",
+                    "text_body": "104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            fix_khasra_body = fix_khasra.json()
+            assert fix_khasra_body["requires_reprompt"] is False
+            assert fix_khasra_body["extracted_entities"]["domain_entities"] == {
+                "district": "Sangrur",
+                "crop_name": "Rice",
+                "survey_number": "104/2",
+            }
+            assert fix_khasra_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+
+            # 2. Wrong Crop 'Cotton' -> reply only 'rice' -> carries Sangrur+104/2 & AUTO_APPROVEs
+            phone_crop = "+919812099502"
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-crop-1",
+                    "originating_phone_number": phone_crop,
+                    "channel_message_id": "wamid.fix.c1",
+                    "payload_type": "text",
+                    "text_body": "District Sangrur, Cotton crop damaged, survey 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            fix_crop = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-crop-2",
+                    "originating_phone_number": phone_crop,
+                    "channel_message_id": "wamid.fix.c2",
+                    "payload_type": "text",
+                    "text_body": "rice",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert fix_crop.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+
+            # 3. Wrong District 'Pune' -> reply only 'Sangrur' -> carries Rice+104/2 & AUTO_APPROVEs
+            phone_dist = "+919812099503"
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-dist-1",
+                    "originating_phone_number": phone_dist,
+                    "channel_message_id": "wamid.fix.d1",
+                    "payload_type": "text",
+                    "text_body": "District Pune, Rice crop damaged, survey 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            fix_dist = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-fix-dist-2",
+                    "originating_phone_number": phone_dist,
+                    "channel_message_id": "wamid.fix.d2",
+                    "payload_type": "text",
+                    "text_body": "Sangrur",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert fix_dist.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_start_from_scratch_clears_saved_slots_mid_flow_and_after_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies 'restart' / 'नया' / '1' clears prior entities mid-session and post-rejection."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        phone = "+919812099504"
+        sess = "sess-midflow-restart-1"
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # Start with Barnala -> wheat -> user says 'नया' to restart mid-conversation!
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": sess,
+                    "originating_phone_number": phone,
+                    "channel_message_id": "wamid.rst.1",
+                    "payload_type": "text",
+                    "text_body": "1",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": sess,
+                    "originating_phone_number": phone,
+                    "channel_message_id": "wamid.rst.2",
+                    "payload_type": "text",
+                    "text_body": "barnala",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            mid_restart = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": sess,
+                    "originating_phone_number": phone,
+                    "channel_message_id": "wamid.rst.3",
+                    "payload_type": "text",
+                    "text_body": "नया",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert mid_restart.json()["requires_reprompt"] is True
+            assert mid_restart.json()["extracted_entities"]["domain_entities"] == {}
+            assert "जिला" in mid_restart.json()["outbound_notification"]["formatted_message"]
+
+            # Now complete fresh Sangrur -> rice -> 104/2 in the SAME session!
+            for idx, reply in enumerate(("sangrur", "rice", "104/2"), start=4):
+                last_resp = await client.post(
+                    "/v1/webhooks/whatsapp",
+                    json={
+                        "session_id": sess,
+                        "originating_phone_number": phone,
+                        "channel_message_id": f"wamid.rst.{idx}",
+                        "payload_type": "text",
+                        "text_body": reply,
+                        "received_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+            assert last_resp.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            assert last_resp.json()["extracted_entities"]["domain_entities"] == {
+                "district": "Sangrur",
+                "crop_name": "Rice",
+                "survey_number": "104/2",
+            }
+
+            # Post-rejection '1' -> 'sangrur' must NOT resurrect old rejected Wheat/444!
+            post_rej_phone = "+919812099505"
+            rej_resp = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-postrej-1",
+                    "originating_phone_number": post_rej_phone,
+                    "channel_message_id": "wamid.postrej.1",
+                    "payload_type": "text",
+                    "text_body": "District Barnala, Wheat crop damaged, survey 444",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert rej_resp.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_REJECT
+            )
+
+            fresh_sess = "sess-postrej-2"
+            restart_after_rej = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": fresh_sess,
+                    "originating_phone_number": post_rej_phone,
+                    "channel_message_id": "wamid.postrej.2",
+                    "payload_type": "text",
+                    "text_body": "1",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert restart_after_rej.json()["requires_reprompt"] is True
+            assert restart_after_rej.json()["extracted_entities"]["domain_entities"] == {}
+
+            fresh_district = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": fresh_sess,
+                    "originating_phone_number": post_rej_phone,
+                    "channel_message_id": "wamid.postrej.3",
+                    "payload_type": "text",
+                    "text_body": "sangrur",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            fresh_district_body = fresh_district.json()
+            assert fresh_district_body["requires_reprompt"] is True
+            assert fresh_district_body["extracted_entities"]["domain_entities"] == {
+                "district": "Sangrur",
+            }
+
+            for idx, reply in enumerate(("rice", "104/2"), start=4):
+                post_rej_final = await client.post(
+                    "/v1/webhooks/whatsapp",
+                    json={
+                        "session_id": fresh_sess,
+                        "originating_phone_number": post_rej_phone,
+                        "channel_message_id": f"wamid.postrej.{idx}",
+                        "payload_type": "text",
+                        "text_body": reply,
+                        "received_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+            assert post_rej_final.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+    finally:
+        persistence_service.dispose()

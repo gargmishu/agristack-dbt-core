@@ -520,6 +520,29 @@ _EXACT_POLITE_CLOSINGS: Final[frozenset[str]] = frozenset(
     {"thanks", "thx", "ok", "okay", "bye", "goodbye", "ji", "जी"}
 )
 
+_EXACT_RESTART_COMMANDS: Final[frozenset[str]] = frozenset(
+    {
+        "1",
+        "restart",
+        "reset",
+        "start over",
+        "start fresh",
+        "new",
+        "new claim",
+        "new application",
+        "naya",
+        "naya aavedan",
+        "shuru se",
+        "phir se",
+        "fir se",
+        "नया",
+        "नया आवेदन",
+        "शुरू से",
+        "फिर से",
+        "दोबारा शुरू",
+    }
+)
+
 _DAMAGE_OR_APPLICATION_ACTION_KEYWORDS: Final[tuple[str, ...]] = (
     "kharab",
     "nuksan",
@@ -841,6 +864,14 @@ class VernacularEntityParser:
             keyword in normalized_lower for keyword in _POLITE_CLOSING_KEYWORDS
         )
 
+    @staticmethod
+    def is_restart_application_reply(unprocessed_content: str) -> bool:
+        """Returns True when the citizen explicitly asks to start a fresh claim from scratch."""
+        normalized_lower = (
+            unprocessed_content.translate(_DEVANAGARI_DIGIT_TRANSLATION).lower().strip(".,!?। ")
+        )
+        return normalized_lower in _EXACT_RESTART_COMMANDS
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
@@ -1025,7 +1056,8 @@ class VernacularEntityParser:
             return ApplicationIntent.CHECK_STATUS
 
         has_subsidy_cue = (
-            has_damage_or_apply_cue
+            content_lower in _EXACT_RESTART_COMMANDS
+            or has_damage_or_apply_cue
             or any(keyword in content_lower for keyword in _SUBSIDY_NOUN_KEYWORDS)
             or any(keyword in content_lower for keyword in _UNKNOWN_ENTITY_REPLY_KEYWORDS)
         )

@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool
 
 from src.config.service_settings import get_active_crop_season, get_database_url
 from src.data_models.disbursement import DisbursementCallbackPayload
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 
 __all__ = [
     "DatabaseDialect",
@@ -557,7 +558,8 @@ FETCH_SESSION_EXTRACTED_ENTITIES_SQL: Final[str] = """\
         extracted_district,
         extracted_crop_type,
         extracted_survey_number,
-        extraction_confidence
+        extraction_confidence,
+        raw_unstructured_text
     FROM session_extraction_details
     WHERE session_id = :session_id
     ORDER BY attempt_id ASC\
@@ -947,6 +949,10 @@ class LedgerPersistenceService:
                 raw_confidence = row_mapping["extraction_confidence"]
                 if raw_confidence is not None and float(raw_confidence) == 0.0:
                     return {}
+                raw_text = str(row_mapping["raw_unstructured_text"] or "")
+                if raw_text and VernacularEntityParser.is_restart_application_reply(raw_text):
+                    accumulated_entities.clear()
+                    continue
                 raw_district = row_mapping["extracted_district"]
                 if raw_district is not None and str(raw_district).strip():
                     accumulated_entities["district"] = str(raw_district).strip()
@@ -957,6 +963,20 @@ class LedgerPersistenceService:
                 if raw_survey is not None and str(raw_survey).strip():
                     accumulated_entities["survey_number"] = str(raw_survey).strip()
         return accumulated_entities
+
+    def fetch_attempts_since_last_restart(self, session_id: str) -> int:
+        """Returns the 1-indexed attempt count since the most recent mid-session restart."""
+        extraction_query = text(FETCH_SESSION_EXTRACTED_ENTITIES_SQL)
+        prior_turns_since_restart = 0
+        with self.database_engine.connect() as database_connection:
+            query_result = database_connection.execute(extraction_query, {"session_id": session_id})
+            for row_mapping in query_result.mappings():
+                raw_text = str(row_mapping["raw_unstructured_text"] or "")
+                if raw_text and VernacularEntityParser.is_restart_application_reply(raw_text):
+                    prior_turns_since_restart = 0
+                    continue
+                prior_turns_since_restart += 1
+        return prior_turns_since_restart + 1
 
     def fetch_latest_citizen_claim(self, tokenized_identity_hash: str) -> dict[str, object] | None:
         """Fetches the most recent governance claim record for a tokenized citizen identity.

@@ -592,23 +592,22 @@ class MultichannelNotificationService:
         reason_code = request.rejection_reason or RejectionReasonCode.OTHER
         parcel_line = self._format_partial_parcel_line(request, is_hindi=is_hindi)
 
+        parcel_term_hi = self._parcel_term_for_district(request.verified_district, is_hindi=True)
+        parcel_term_en = self._parcel_term_for_district(request.verified_district, is_hindi=False)
+        parcel_phrase_hi = parcel_term_hi if "नंबर" in parcel_term_hi else f"{parcel_term_hi} नंबर"
+
         if is_hindi:
             hindi_reason = self._format_localized_rejection_reason(
                 reason_code,
                 district=request.verified_district,
                 is_hindi=True,
             )
-            if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
-                next_step = (
-                    "• अपने स्वीकृत भुगतान का स्टेटस देखने हेतु *2* भेजें।\n"
-                    "• यदि साझा फ़ोन से किसी अन्य परिवार सदस्य का आवेदन करना है, "
-                    f"तो *{helpline}* पर कॉल करें।"
-                )
-            else:
-                next_step = (
-                    "• सही विवरण के साथ दोबारा आवेदन हेतु *1* भेजें या अपील हेतु *3* भेजें।\n"
-                    f"• सहायता के लिए टोल-फ्री *{helpline}* पर कॉल करें।"
-                )
+            next_step = self._format_whatsapp_rejection_cta(
+                reason_code=reason_code,
+                parcel_label=parcel_phrase_hi,
+                helpline=helpline,
+                is_hindi=True,
+            )
             return (
                 "❌ *आवेदन स्वीकृत नहीं हो सका (Claim Not Approved)*\n\n"
                 f"{parcel_line}"
@@ -621,21 +620,77 @@ class MultichannelNotificationService:
             district=request.verified_district,
             is_hindi=False,
         )
-        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
-            next_step_en = (
-                "• Reply *2* to view your approved payout, or call "
-                f"{helpline} if applying for another family member on a shared phone."
-            )
-        else:
-            next_step_en = (
-                f"• Reply *1* to re-enter details, *3* to file an appeal, or call {helpline}."
-            )
+        next_step_en = self._format_whatsapp_rejection_cta(
+            reason_code=reason_code,
+            parcel_label=parcel_term_en,
+            helpline=helpline,
+            is_hindi=False,
+        )
         return (
             "❌ *AgriStack — Claim Not Approved*\n\n"
             "Your relief application could not be approved at this time.\n\n"
             f"{parcel_line}"
             f"• *Reason:* {english_reason}\n\n"
             f"{next_step_en}"
+        )
+
+    @staticmethod
+    def _format_whatsapp_rejection_cta(
+        *,
+        reason_code: RejectionReasonCode,
+        parcel_label: str,
+        helpline: str,
+        is_hindi: bool,
+    ) -> str:
+        """Builds targeted single-field retry + start-over CTAs tailored to rejection reason."""
+        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+            if is_hindi:
+                return (
+                    "• अपने स्वीकृत भुगतान का स्टेटस देखने हेतु *2* भेजें।\n"
+                    "• यदि साझा फ़ोन से किसी अन्य परिवार सदस्य का आवेदन करना है, "
+                    f"तो *{helpline}* पर कॉल करें।"
+                )
+            return (
+                "• Reply *2* to view your approved payout, or call "
+                f"{helpline} if applying for another family member on a shared phone."
+            )
+
+        if is_hindi:
+            if reason_code == RejectionReasonCode.LAND_RECORD_NOT_FOUND:
+                fix_line = f"• केवल सही *{parcel_label}* या सही *जिला* भेजें — बाकी विवरण सुरक्षित है।\n"
+            elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
+                fix_line = f"• केवल सही *फसल का नाम* भेजें — आपका जिला व {parcel_label} सुरक्षित है।\n"
+            elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
+                fix_line = "• केवल सही *जिला* या *फसल का नाम* भेजें — बाकी विवरण सुरक्षित है।\n"
+            else:
+                fix_line = ""
+            return (
+                f"{fix_line}"
+                "• शुरू से नया आवेदन हेतु *1* (या *नया*) भेजें · अपील हेतु *3* भेजें।\n"
+                f"• सहायता के लिए टोल-फ्री *{helpline}* पर कॉल करें।"
+            )
+
+        if reason_code == RejectionReasonCode.LAND_RECORD_NOT_FOUND:
+            fix_en = (
+                f"• Reply with just the corrected *{parcel_label}* or *District* — "
+                "your other details are saved.\n"
+            )
+        elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
+            fix_en = (
+                f"• Reply with just the corrected *crop name* — "
+                f"your district & {parcel_label} are saved.\n"
+            )
+        elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
+            fix_en = (
+                "• Reply with just the corrected *District* or *crop name* — "
+                "your other details are saved.\n"
+            )
+        else:
+            fix_en = ""
+        return (
+            f"{fix_en}"
+            f"• Reply *1* (or *restart*) to start over from scratch, *3* to appeal, "
+            f"or call {helpline}."
         )
 
     def _format_whatsapp_inquiry_or_reprompt(
@@ -689,6 +744,12 @@ class MultichannelNotificationService:
         )
         captured_line = self._format_partial_parcel_line(request, is_hindi=is_hindi)
         captured_block = f"{captured_line}\n" if captured_line else ""
+        restart_tip_hi = (
+            "\n_(शुरू से नया आवेदन करने हेतु *नया* या *restart* लिखें।)_" if captured_line else ""
+        )
+        restart_tip_en = (
+            "\n_(Reply *restart* anytime to start over from scratch.)_" if captured_line else ""
+        )
         if is_hindi:
             header_hi = (
                 "ℹ️ *अतिरिक्त जानकारी आवश्यक (Details Needed)*\n\n"
@@ -702,6 +763,7 @@ class MultichannelNotificationService:
                 f"_{retry_prefix_en}Please share your {entity_label}._\n\n"
                 f"{clarification_hint}"
                 "कृपया नीचे लिखकर या 🎤 वॉइस नोट बोलकर उत्तर भेजें।"
+                f"{restart_tip_hi}"
             )
         header_en = (
             "ℹ️ *AgriStack Clarification Needed*\n\n"
@@ -714,6 +776,7 @@ class MultichannelNotificationService:
             f"{retry_prefix_en}Please provide your *{entity_label}* to proceed with your claim.\n\n"
             f"{clarification_hint}"
             "Reply directly by text or 🎤 voice note with the requested details."
+            f"{restart_tip_en}"
         )
 
     # -------------------------------------------------------------------------
@@ -853,14 +916,23 @@ class MultichannelNotificationService:
                 district=request.verified_district,
                 is_hindi=True,
             )
-            voice_next_step = (
-                "अपने स्वीकृत भुगतान का स्टेटस सुनने के लिए 'स्टेटस' बोलें।"
-                if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON
-                else (
-                    f"कृपया सही जिला और {parcel_term_hi} दोबारा बोलें, "
+            if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+                voice_next_step = "अपने स्वीकृत भुगतान का स्टेटस सुनने के लिए 'स्टेटस' बोलें।"
+            elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
+                voice_next_step = (
+                    "केवल सही फसल का नाम बोलें, शुरू से शुरू करने हेतु 'नया आवेदन' बोलें, "
                     "या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
                 )
-            )
+            elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
+                voice_next_step = (
+                    "केवल सही जिला या फसल का नाम बोलें, शुरू से शुरू करने हेतु 'नया आवेदन' बोलें, "
+                    "या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
+                )
+            else:
+                voice_next_step = (
+                    f"केवल सही {parcel_term_hi} या जिला बोलें, शुरू से शुरू करने हेतु 'नया आवेदन' बोलें, "
+                    "या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
+                )
             return (
                 f"{readback}माफ़ कीजिए, आपका आवेदन अभी मंजूर नहीं हो सका, "
                 f"क्योंकि {hindi_reason} {voice_next_step}"
@@ -878,12 +950,23 @@ class MultichannelNotificationService:
             district=request.verified_district,
             is_hindi=False,
         )
-        voice_next_step_en = (
-            "Say 'status' to hear details of your approved payout."
-            if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON
-            else f"Please speak your correct district and {parcel_term_en} again, or say 'appeal' "
-            "to request District Agricultural Officer review."
-        )
+        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+            voice_next_step_en = "Say 'status' to hear details of your approved payout."
+        elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
+            voice_next_step_en = (
+                "Please speak just the corrected crop name, say 'start over' for a fresh "
+                "application, or say 'appeal' for District Agricultural Officer review."
+            )
+        elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
+            voice_next_step_en = (
+                "Please speak just the corrected district or crop name, say 'start over' for a "
+                "fresh application, or say 'appeal' for District Agricultural Officer review."
+            )
+        else:
+            voice_next_step_en = (
+                f"Please speak just the corrected {parcel_term_en} or district, say 'start over' "
+                "for a fresh application, or say 'appeal' for District Agricultural Officer review."
+            )
         return (
             f"{readback_en}Your application could not be approved at this time. "
             f"{english_reason} {voice_next_step_en}"
@@ -1095,18 +1178,14 @@ class MultichannelNotificationService:
                 reason_code,
                 _REJECTION_REASON_COMPACT_HINGLISH[RejectionReasonCode.OTHER],
             )
-            if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
-                cta_hi = (
-                    f"*147# dial karke 2 dabayen. Saajha phone/help: {helpline}."
-                    if is_ussd
-                    else f"Status hetu STATUS bhejen. Saajha phone/help: {helpline}."
-                )
-                return f"AgriStack: Manzur nahi - {short_reason_hi}. {cta_hi}"
-            cta_hi = (
-                f"*147# dial karke 1 dubara ya 3 appeal. Help: {helpline}."
-                if is_ussd
-                else f"Sahi vivaran dubara bhejen ya APPEAL likhen. Help: {helpline}."
+            cta_hi = self._format_plain_text_rejection_cta(
+                reason_code=reason_code,
+                helpline=helpline,
+                is_ussd=is_ussd,
+                is_hindi=True,
             )
+            if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+                return f"AgriStack: Manzur nahi - {short_reason_hi}. {cta_hi}"
             candidate_hi = f"AgriStack: Manzur nahi{echo_tag} - {short_reason_hi}. {cta_hi}"
             if len(candidate_hi) <= MAX_USSD_CHARACTERS:
                 return candidate_hi
@@ -1116,22 +1195,77 @@ class MultichannelNotificationService:
             reason_code,
             _REJECTION_REASON_COMPACT[RejectionReasonCode.OTHER],
         )
-        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
-            cta_en = (
-                f"Dial *147# & press 2. Shared phone/help: {helpline}."
-                if is_ussd
-                else f"Reply STATUS. Shared phone/help: {helpline}."
-            )
-            return f"AgriStack: Not approved - {short_reason}. {cta_en}"
-        cta_en = (
-            f"Dial *147# & press 1 to retry or 3 to appeal. Help: {helpline}."
-            if is_ussd
-            else f"Send correct details to retry or reply APPEAL. Help: {helpline}."
+        cta_en = self._format_plain_text_rejection_cta(
+            reason_code=reason_code,
+            helpline=helpline,
+            is_ussd=is_ussd,
+            is_hindi=False,
         )
+        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+            return f"AgriStack: Not approved - {short_reason}. {cta_en}"
         candidate = f"AgriStack: Not approved{echo_tag} - {short_reason}. {cta_en}"
         if len(candidate) <= MAX_USSD_CHARACTERS:
             return candidate
         return f"AgriStack: Not approved - {short_reason}. {cta_en}"
+
+    @staticmethod
+    def _format_plain_text_rejection_cta(
+        *,
+        reason_code: RejectionReasonCode,
+        helpline: str,
+        is_ussd: bool,
+        is_hindi: bool,
+    ) -> str:
+        """Builds compact GSM-7 rejection retry/start-over CTA for SMS or USSD."""
+        if reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON:
+            if is_hindi:
+                return (
+                    f"*147# dial karke 2 dabayen. Saajha phone/help: {helpline}."
+                    if is_ussd
+                    else f"Status hetu STATUS bhejen. Saajha phone/help: {helpline}."
+                )
+            return (
+                f"Dial *147# & press 2. Shared phone/help: {helpline}."
+                if is_ussd
+                else f"Reply STATUS. Shared phone/help: {helpline}."
+            )
+        if is_ussd:
+            return (
+                f"*147# dial karke 1 dubara ya 3 appeal. Help: {helpline}."
+                if is_hindi
+                else f"Dial *147# & press 1 to retry or 3 to appeal. Help: {helpline}."
+            )
+        sms_templates: dict[RejectionReasonCode, str] = (
+            {
+                RejectionReasonCode.INELIGIBLE_CROP_TYPE: (
+                    "Sahi fasal bhejen (shuru se: 'naya'), ya APPEAL."
+                ),
+                RejectionReasonCode.LAND_RECORD_NOT_FOUND: (
+                    "Sahi Khasra/Zila bhejen (ya 'naya'), ya APPEAL."
+                ),
+                RejectionReasonCode.POLICY_EXCLUSION: (
+                    "Sahi Zila/fasal bhejen (ya 'naya'), ya APPEAL."
+                ),
+            }
+            if is_hindi
+            else {
+                RejectionReasonCode.INELIGIBLE_CROP_TYPE: (
+                    "Send corrected crop (or 'restart'), or APPEAL."
+                ),
+                RejectionReasonCode.LAND_RECORD_NOT_FOUND: (
+                    "Send corrected Khasra/District (or 'restart'), or APPEAL."
+                ),
+                RejectionReasonCode.POLICY_EXCLUSION: (
+                    "Send corrected District/crop (or 'restart'), or APPEAL."
+                ),
+            }
+        )
+        default_sms = (
+            "Sahi vivaran dubara bhejen ya APPEAL likhen."
+            if is_hindi
+            else "Send correct details to retry or reply APPEAL."
+        )
+        return f"{sms_templates.get(reason_code, default_sms)} Help: {helpline}."
 
     def _format_plain_text_inquiry_or_reprompt(
         self,

@@ -70,6 +70,11 @@ _MAX_REPROMPT_ATTEMPTS: Final[int] = 3
 _MERGED_TURN_CONFIDENCE_FLOOR: Final[float] = 0.91
 _AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = 0.85
 _DEFAULT_APPROVAL_AMOUNT_INR: Final[float] = 15000.0
+_CORRECTABLE_REJECTION_FAILED_SLOTS: Final[dict[str, frozenset[DomainEntityKey]]] = {
+    "LAND_RECORD_NOT_FOUND": frozenset({DomainEntityKey.DISTRICT, DomainEntityKey.SURVEY_NUMBER}),
+    "INELIGIBLE_CROP_TYPE": frozenset({DomainEntityKey.CROP_NAME}),
+    "POLICY_EXCLUSION": frozenset({DomainEntityKey.DISTRICT, DomainEntityKey.CROP_NAME}),
+}
 
 
 @dataclass(frozen=True)
@@ -192,13 +197,18 @@ class ClaimOrchestrator:
             str(session_id)
         )
         raw_input_text = intake.unprocessed_input_content if intake.payload_type.is_text else ""
+        is_restart_command = bool(raw_input_text) and (
+            VernacularEntityParser.is_restart_application_reply(raw_input_text)
+        )
 
         effective_entities, made_entity_progress = self._merge_prior_session_entities(
             session_id=str(session_id),
+            tokenized_citizen_id=intake.tokenized_citizen_id,
             extracted_entities=extracted_entities,
             attempt_count=attempt_count,
             raw_input_text=raw_input_text,
             session_is_tainted=session_is_tainted,
+            is_restart_command=is_restart_command,
         )
 
         if not effective_entities.is_adversarial_attempt and not session_is_tainted:
@@ -216,11 +226,20 @@ class ClaimOrchestrator:
         citizen_stated_unknown = bool(raw_input_text) and (
             VernacularEntityParser.is_unknown_entity_reply(raw_input_text)
         )
+        effective_attempt_count = (
+            1
+            if is_restart_command
+            else (
+                self._persistence.fetch_attempts_since_last_restart(str(session_id))
+                if self._persistence is not None and attempt_count > 1
+                else attempt_count
+            )
+        )
 
         # Gate 2: Intake Completeness & Reprompt Validation
         missing_entities = self._check_claim_completeness(
             effective_entities,
-            attempt_count=attempt_count,
+            attempt_count=effective_attempt_count,
             made_entity_progress=made_entity_progress,
             citizen_stated_unknown=citizen_stated_unknown,
             session_is_tainted=session_is_tainted,
@@ -232,22 +251,18 @@ class ClaimOrchestrator:
                 extracted_entities=effective_entities,
                 missing_entities=missing_entities,
                 active_season=resolved_season,
-                previous_input_unrecognized=(attempt_count > 1 and not made_entity_progress),
+                previous_input_unrecognized=(
+                    effective_attempt_count > 1
+                    and not made_entity_progress
+                    and not is_restart_command
+                ),
             )
-            is_opening_menu_selection = (
-                attempt_count == 1
-                and not effective_entities.domain_entities
-                and raw_input_text.strip() in {"1", "१"}
+            self._persist_orchestration_turn(
+                intake=intake,
+                attempt_count=attempt_count,
+                orchestration_result=reprompt_result,
+                active_season=resolved_season,
             )
-            if is_opening_menu_selection:
-                self._persist_greeting_inquiry_turn(intake=intake)
-            else:
-                self._persist_orchestration_turn(
-                    intake=intake,
-                    attempt_count=attempt_count,
-                    orchestration_result=reprompt_result,
-                    active_season=resolved_season,
-                )
             return reprompt_result
 
         is_appeal_submission = (
@@ -331,24 +346,48 @@ class ClaimOrchestrator:
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
 
-    def _merge_prior_session_entities(
+    def _merge_prior_session_entities(  # noqa: PLR0913
         self,
         *,
         session_id: str,
+        tokenized_citizen_id: str,
         extracted_entities: ExtractedEntityPayload,
         attempt_count: int,
         raw_input_text: str,
         session_is_tainted: bool,
+        is_restart_command: bool = False,
     ) -> tuple[ExtractedEntityPayload, bool]:
-        """Merges prior session entities, fills bare pending slots, and tracks progress."""
+        """Merges prior session or rejected-claim entities, handling restarts and bare slots."""
         if extracted_entities.is_adversarial_attempt or session_is_tainted:
             return extracted_entities, False
+
+        if is_restart_command and not extracted_entities.is_structured_menu_bypass:
+            fresh_payload = ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=max(
+                    extracted_entities.ai_confidence_score,
+                    _MERGED_TURN_CONFIDENCE_FLOOR,
+                ),
+                domain_entities={},
+                is_adversarial_attempt=False,
+                is_structured_menu_bypass=False,
+            )
+            return fresh_payload, False
+
+        has_stateful_history = attempt_count > 1 and self._persistence is not None
+        if not has_stateful_history and not extracted_entities.is_structured_menu_bypass:
+            corrected_payload = self._merge_rejected_claim_correction(
+                tokenized_citizen_id=tokenized_citizen_id,
+                extracted_entities=extracted_entities,
+                raw_input_text=raw_input_text,
+            )
+            if corrected_payload is not None:
+                return corrected_payload, True
 
         has_current_mandatory_entity = any(
             bool(str(extracted_entities.domain_entities.get(key, "")).strip())
             for key in _MANDATORY_SUBSIDY_ENTITIES
         )
-        has_stateful_history = attempt_count > 1 and self._persistence is not None
         prior_entities = (
             self._persistence.fetch_prior_session_entities(session_id)
             if has_stateful_history and self._persistence is not None
@@ -403,6 +442,143 @@ class ClaimOrchestrator:
             is_structured_menu_bypass=extracted_entities.is_structured_menu_bypass,
         )
         return merged_payload, made_entity_progress
+
+    def _merge_rejected_claim_correction(
+        self,
+        *,
+        tokenized_citizen_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        raw_input_text: str,
+    ) -> ExtractedEntityPayload | None:
+        """Carries forward valid fields from a citizen's latest rejected claim on partial retry."""
+        if self._persistence is None or extracted_entities.application_intent not in (
+            ApplicationIntent.APPLY_SUBSIDY,
+            ApplicationIntent.UNKNOWN,
+            ApplicationIntent.UPDATE_CROP_DETAILS,
+        ):
+            return None
+
+        latest_claim = self._persistence.fetch_latest_citizen_claim(tokenized_citizen_id)
+        if (
+            latest_claim is None
+            or str(latest_claim.get("application_status", "")).upper() != "REJECTED"
+        ):
+            return None
+
+        raw_metadata = latest_claim.get("governance_metadata")
+        if not isinstance(raw_metadata, dict):
+            return None
+        rejection_reason = str(raw_metadata.get("rejection_reason", "")).strip().upper()
+        failed_slots = _CORRECTABLE_REJECTION_FAILED_SLOTS.get(rejection_reason)
+        if failed_slots is None:
+            return None
+
+        prior_slots: DomainEntities = {}
+        for metadata_key, entity_key in (
+            ("verified_district", DomainEntityKey.DISTRICT),
+            ("verified_crop_name", DomainEntityKey.CROP_NAME),
+            ("verified_survey_number", DomainEntityKey.SURVEY_NUMBER),
+        ):
+            stored_val = raw_metadata.get(metadata_key)
+            if stored_val is not None and str(stored_val).strip():
+                prior_slots[entity_key] = str(stored_val).strip()
+        if not prior_slots:
+            return None
+
+        return self._build_corrected_claim_payload(
+            extracted_entities=extracted_entities,
+            prior_slots=prior_slots,
+            failed_slots=failed_slots,
+            raw_input_text=raw_input_text,
+        )
+
+    @classmethod
+    def _build_corrected_claim_payload(
+        cls,
+        *,
+        extracted_entities: ExtractedEntityPayload,
+        prior_slots: DomainEntities,
+        failed_slots: frozenset[DomainEntityKey],
+        raw_input_text: str,
+    ) -> ExtractedEntityPayload | None:
+        """Combines targeted single/two-field citizen corrections with saved rejected-claim data."""
+        supplied: DomainEntities = {
+            key: str(extracted_entities.domain_entities[key]).strip()
+            for key in _MANDATORY_SUBSIDY_ENTITIES
+            if key in extracted_entities.domain_entities
+            and str(extracted_entities.domain_entities[key]).strip()
+        }
+        if not supplied and raw_input_text:
+            if (
+                VernacularEntityParser.is_unknown_entity_reply(raw_input_text)
+                and DomainEntityKey.SURVEY_NUMBER in failed_slots
+            ):
+                preserved: DomainEntities = {
+                    key: value
+                    for key, value in prior_slots.items()
+                    if key != DomainEntityKey.SURVEY_NUMBER
+                }
+                if preserved:
+                    return ExtractedEntityPayload(
+                        application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                        ai_confidence_score=_MERGED_TURN_CONFIDENCE_FLOOR,
+                        domain_entities=preserved,
+                        is_adversarial_attempt=False,
+                        is_structured_menu_bypass=False,
+                    )
+            bare_slot = cls._resolve_bare_correction_slot(
+                raw_input_text=raw_input_text,
+                failed_slots=failed_slots,
+            )
+            if bare_slot is not None:
+                supplied[bare_slot[0]] = bare_slot[1]
+
+        if not supplied or len(supplied) >= len(_MANDATORY_SUBSIDY_ENTITIES):
+            return None
+
+        merged_entities: DomainEntities = dict(extracted_entities.domain_entities)
+        merged_entities.update(supplied)
+        carry_failed_slots = len(supplied) == 1
+        for key, prior_value in prior_slots.items():
+            if key in merged_entities:
+                continue
+            if carry_failed_slots or key not in failed_slots:
+                merged_entities[key] = prior_value
+
+        return ExtractedEntityPayload(
+            application_intent=ApplicationIntent.APPLY_SUBSIDY,
+            ai_confidence_score=max(
+                extracted_entities.ai_confidence_score,
+                _MERGED_TURN_CONFIDENCE_FLOOR,
+            ),
+            domain_entities=merged_entities,
+            is_adversarial_attempt=False,
+            is_structured_menu_bypass=False,
+        )
+
+    @staticmethod
+    def _resolve_bare_correction_slot(
+        *,
+        raw_input_text: str,
+        failed_slots: frozenset[DomainEntityKey],
+    ) -> tuple[DomainEntityKey, str] | None:
+        """Resolves a bare 1-2 word reply (e.g. '104/2', 'rice', 'Sangrur') to its target slot."""
+        if not VernacularEntityParser.is_bare_nominal_reply(raw_input_text):
+            return None
+        candidate_order: list[DomainEntityKey] = [
+            DomainEntityKey.SURVEY_NUMBER,
+            DomainEntityKey.CROP_NAME,
+        ]
+        if DomainEntityKey.DISTRICT in failed_slots:
+            candidate_order.append(DomainEntityKey.DISTRICT)
+        for target_key in candidate_order:
+            resolved = VernacularEntityParser.resolve_pending_slot_reply(
+                raw_input_text,
+                expected_entity=target_key,
+            )
+            if resolved is not None:
+                return target_key, resolved
+        return None
 
     @staticmethod
     def _apply_pending_slot_reply(
