@@ -1499,6 +1499,7 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             assert status_body["requires_reprompt"] is False
             status_text = status_body["outbound_notification"]["formatted_message"]
             assert "No active crop loss subsidy claim was found" in status_text
+            assert "registered mobile number" in status_text
             assert "Please provide your *district*" not in status_text
 
             # 2. Misspelled crop 'whwat' is NOT accepted -> re-prompts for crop name with examples

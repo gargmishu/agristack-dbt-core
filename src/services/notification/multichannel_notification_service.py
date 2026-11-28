@@ -307,11 +307,12 @@ class MultichannelNotificationService:
             )
         if request.is_no_active_claim_status:
             return (
-                "Aapke kisan pahchan token ke liye abhi koi sakriya aavedan darj nahi hai. "
-                "Naya aavedan karne ke liye ek dabaiye ya apna zila, fasal aur khasra bolein."
+                "Is panjikrit mobile number se jude kisan khate ke liye abhi koi sakriya "
+                "aavedan darj nahi hai. Naya aavedan karne ke liye ek dabaiye ya apna zila, "
+                "fasal aur khasra bolein."
                 if is_hindi
-                else "No active crop loss subsidy claim was found for your Farmer ID. "
-                "Press 1 or speak your district, crop name, and survey number to apply."
+                else "No active crop loss subsidy claim was found for this registered mobile "
+                "number. Press 1 or speak your district, crop name, and survey number to apply."
             )
         # REQUEST_MORE_INFO
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=is_hindi)
@@ -352,7 +353,7 @@ class MultichannelNotificationService:
             )
         elif request.is_no_active_claim_status:
             message = (
-                "AgriStack: No active claim found for your Farmer ID. "
+                "AgriStack: No active claim found for this registered mobile number. "
                 "Reply 1 (or District, Crop & Khasra) to apply."
             )
         else:
@@ -471,14 +472,17 @@ class MultichannelNotificationService:
     ) -> str:
         """Formats the bilingual WhatsApp response when CHECK_STATUS finds no active claim."""
         helpline = get_helpline_number()
-        season_tag = f" (`{season}`)" if season else ""
+        season_tag = f", `{season}`" if season else ""
         hindi_line = (
-            "आपके किसान पहचान टोकन के लिए अभी कोई सक्रिय सब्सिडी आवेदन दर्ज नहीं है।\n" if is_hindi else ""
+            "इस पंजीकृत मोबाइल नंबर (लिंक्ड किसान पहचान) के लिए अभी कोई सक्रिय सब्सिडी आवेदन दर्ज नहीं है।\n"
+            if is_hindi
+            else ""
         )
         return (
             "🔍 *AgriStack Claim Status*\n\n"
             f"{hindi_line}"
-            f"No active crop loss subsidy claim was found for your Farmer ID{season_tag}.\n\n"
+            "No active crop loss subsidy claim was found for this registered mobile number "
+            f"(linked Farmer ID{season_tag}).\n\n"
             "• Reply *1* (or share your *District, Crop & Khasra/Survey No.*) "
             "to submit a new claim.\n"
             f"• Dial toll-free {helpline} for assisted help."

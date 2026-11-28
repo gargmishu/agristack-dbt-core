@@ -710,7 +710,8 @@ class ClaimOrchestrator:
         """Constructs a read-only status-check response when no claim exists in the ledger."""
         resolved_season = get_active_crop_season() if active_season is None else active_season
         status_message = (
-            f"No active crop loss subsidy claim found for your Farmer ID ({resolved_season}). "
+            "No active crop loss subsidy claim found for this registered mobile number "
+            f"(linked Farmer ID, {resolved_season}). "
             "Reply 1 (or share your District, Crop & Khasra No.) to submit a new claim."
         )
         status_outcome = GovernanceOutcomePayload(
