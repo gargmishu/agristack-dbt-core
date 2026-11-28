@@ -298,6 +298,14 @@ class ClaimAdjudicator:
                 rejection_reason=RejectionReasonCode.IDENTITY_NOT_VERIFIED
             )
 
+        if self._has_missing_mandatory_subsidy_entities(extracted_payload):
+            logger.info(
+                "Skipping cadastral/DCS lookup for incomplete subsidy claim session=%s; "
+                "escalating for officer record lookup",
+                payload.session_id,
+            )
+            return _RegistryEntitlementOutcome(requires_officer_escalation=True)
+
         # 4. Cadastral Plot Ownership Verification (with optional selective-disclosure VC proof)
         survey_number = str(
             extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "LAND-REC-1002")

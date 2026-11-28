@@ -79,6 +79,8 @@ class OrchestrationExecutionResult:
         caseworker_ticket_id: Escalation ticket ID (`SPP-CASE-YYYY-XXXXXX`) if staged for review.
         is_greeting_menu: True when responding to an initial greeting/menu inquiry without
             consuming a claim-clarification attempt.
+        is_no_active_claim_status: True when a read-only CHECK_STATUS inquiry finds no
+            existing claim for the citizen in the governance ledger.
         active_season: Active scheme season evaluated during adjudication.
 
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 2.1)
@@ -91,6 +93,7 @@ class OrchestrationExecutionResult:
     disbursement_callback: DisbursementCallbackPayload | None = None
     caseworker_ticket_id: str | None = None
     is_greeting_menu: bool = False
+    is_no_active_claim_status: bool = False
     active_season: CropSeason = field(default_factory=get_active_crop_season)
 
     @property
@@ -396,19 +399,18 @@ class ClaimOrchestrator:
             else None
         )
         if latest_claim is None:
-            missing_claim_result = self._build_reprompt_result(
+            no_claim_result = self._build_no_active_claim_result(
                 session_id=intake.session_id,
                 payload_id=payload_id,
                 extracted_entities=extracted_entities,
-                missing_entities=[key.value for key in _MANDATORY_SUBSIDY_ENTITIES],
                 active_season=default_season,
             )
             self._persist_read_only_turn(
                 intake=intake,
                 attempt_count=attempt_count,
-                orchestration_result=missing_claim_result,
+                orchestration_result=no_claim_result,
             )
-            return missing_claim_result
+            return no_claim_result
 
         status_outcome = self._build_status_outcome_from_ledger_row(
             session_id=intake.session_id,
@@ -690,6 +692,38 @@ class ClaimOrchestrator:
             requires_reprompt=True,
             reprompt_message=greeting_message,
             is_greeting_menu=True,
+            active_season=resolved_season,
+        )
+
+    @staticmethod
+    def _build_no_active_claim_result(
+        *,
+        session_id: str,
+        payload_id: str,
+        extracted_entities: ExtractedEntityPayload,
+        active_season: CropSeason | None = None,
+    ) -> OrchestrationExecutionResult:
+        """Constructs a read-only status-check response when no claim exists in the ledger."""
+        resolved_season = get_active_crop_season() if active_season is None else active_season
+        status_message = (
+            f"No active crop loss subsidy claim found for your Farmer ID ({resolved_season}). "
+            "Reply 1 (or share your District, Crop & Khasra No.) to submit a new claim."
+        )
+        status_outcome = GovernanceOutcomePayload(
+            session_id=session_id,
+            payload_id=payload_id,
+            ai_confidence_score=extracted_entities.ai_confidence_score,
+            eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
+            governance_action=GovernanceAction.REQUEST_MORE_INFO,
+            escalation_case_id=f"SPP-CASE-2026-{secrets.randbelow(900000) + 100000:06d}",
+            evaluated_at=datetime.now(UTC),
+        )
+        return OrchestrationExecutionResult(
+            governance_outcome=status_outcome,
+            extracted_entities=extracted_entities,
+            requires_reprompt=False,
+            reprompt_message=status_message,
+            is_no_active_claim_status=True,
             active_season=resolved_season,
         )
 

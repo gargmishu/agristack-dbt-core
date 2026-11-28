@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 
+from src.config.service_settings import get_sandbox_strict_registry_mode
 from src.public_agent import create_public_agent_http_app
 from src.services.ai.slm_extractor import SlmRuntimePreflight, inspect_slm_runtime_preflight
 
@@ -77,16 +78,29 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip the startup TCP reachability probe when live SLM mode is configured.",
     )
+    parser.add_argument(
+        "--permissive-mock-registry",
+        action="store_true",
+        help="Disable strict seeded AgriStack mock registry mode and allow arbitrary survey IDs.",
+    )
     return parser
 
 
-def _configure_sandbox_environment(*, slm_timeout: float | None = None) -> None:
+def _configure_sandbox_environment(
+    *,
+    slm_timeout: float | None = None,
+    permissive_mock_registry: bool = False,
+) -> None:
     """Configures local sandbox environment defaults when variables are not already set."""
     os.environ.setdefault("AGRISTACK_PEPPER_SECRET", SANDBOX_PEPPER_SECRET)
     os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "120")
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "40")
     os.environ.setdefault("ENVIRONMENT", "development")
     os.environ.setdefault("SERVICE_RUNTIME_MODE", "MOCK")
+    if permissive_mock_registry:
+        os.environ["SANDBOX_STRICT_REGISTRY_MODE"] = "false"
+    else:
+        os.environ.setdefault("SANDBOX_STRICT_REGISTRY_MODE", "true")
     if slm_timeout is not None:
         os.environ["SLM_TIMEOUT_SECONDS"] = str(slm_timeout)
 
@@ -131,6 +145,12 @@ def _print_startup_banner(
     print(f"  Swagger OpenAPI Reference  : {base_url}/docs")
     print(f"  Container Readiness Probe  : {base_url}/readyz  (liveness: {base_url}/healthz)")
     print(f"  Relational Audit Ledger    : {database_url}")
+    registry_mode_label = (
+        "STRICT SEEDED (104/2, 45/1B, 124/2A; unregistered plots fail-closed)"
+        if get_sandbox_strict_registry_mode()
+        else "PERMISSIVE (all non-INVALID survey IDs pass mock verification)"
+    )
+    print(f"  AgriStack Demo Registry    : {registry_mode_label}")
     if slm_preflight.mode == "LIVE":
         model_label = slm_preflight.model_name or "rpc-default"
         print(
@@ -155,7 +175,10 @@ def launch_e2e_webapp() -> None:
     argument_parser = _build_argument_parser()
     parsed_arguments = argument_parser.parse_args()
 
-    _configure_sandbox_environment(slm_timeout=parsed_arguments.slm_timeout)
+    _configure_sandbox_environment(
+        slm_timeout=parsed_arguments.slm_timeout,
+        permissive_mock_registry=parsed_arguments.permissive_mock_registry,
+    )
     slm_preflight = inspect_slm_runtime_preflight()
     slm_connectivity_status: str | None = None
     if slm_preflight.mode == "LIVE" and slm_preflight.endpoint_url:

@@ -29,15 +29,18 @@ from src.config.service_settings import (
     get_active_crop_season,
     get_agristack_dcs_api_key,
     get_agristack_dcs_endpoint,
+    get_sandbox_strict_registry_mode,
     is_production,
 )
 from src.data_models.common import CropVerificationSource, CropVerificationStatus
 from src.data_models.governance import CropVerificationResult
 from src.errors.service_errors import ServiceResponsePayloadError
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi.dpi_mock_fixtures import (
     INELIGIBLE_CROP_PREFIX,
     INVALID_LAND_RECORD_PREFIX,
     INVALID_SURVEY_NUMBER,
+    MOCK_CADASTRAL_REGISTRY,
     MOCK_DCS_SEASON_SUMMARY_REGISTRY,
     UNMET_WINDS_BLOCK_PREFIX,
     UNVERIFIED_IDENTITY_PREFIX,
@@ -395,6 +398,10 @@ class LiveCropVerificationService:
 class MockCropVerificationService:
     """Deterministic offline simulation of AgriStack DCS (UFSI) + WINDS/IMD weather triggers."""
 
+    def __init__(self, *, strict_registry_mode: bool | None = None) -> None:
+        """Initializes offline DCS simulator with optional fail-closed strict registry mode."""
+        self._strict_registry_mode = strict_registry_mode
+
     async def verify_crop_cultivation(
         self,
         tokenized_citizen_id: str,
@@ -450,9 +457,10 @@ class MockCropVerificationService:
             )
 
         winds_triggered = True if normalized_block else None
-        if normalized_plot in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
+        registered_plot_key = self._resolve_registered_dcs_plot_key(normalized_plot)
+        if registered_plot_key is not None:
             return self._evaluate_registered_mock_plot(
-                plot_id=normalized_plot,
+                plot_id=registered_plot_key,
                 crop_name=crop_name.strip(),
                 normalized_season=normalized_season,
                 winds_triggered=winds_triggered,
@@ -463,6 +471,24 @@ class MockCropVerificationService:
             if winds_triggered is not None
             else CropVerificationSource.AGRISTACK_DCS
         )
+        is_strict = (
+            self._strict_registry_mode
+            if self._strict_registry_mode is not None
+            else get_sandbox_strict_registry_mode()
+        )
+        if is_strict:
+            return CropVerificationResult(
+                is_crop_verified=False,
+                survey_status=CropVerificationStatus.PENDING_SURVEY,
+                verification_confidence=_PENDING_SURVEY_CONFIDENCE,
+                verification_source=source,
+                land_record_id=normalized_plot,
+                crop_code_or_name=crop_name.strip(),
+                season=normalized_season,
+                dcs_farmer_season_summary_id=f"UFSI-DCS-UNENUMERATED-{normalized_plot}",
+                winds_weather_trigger_met=winds_triggered,
+            )
+
         return CropVerificationResult(
             is_crop_verified=True,
             survey_status=CropVerificationStatus.VERIFIED,
@@ -478,6 +504,21 @@ class MockCropVerificationService:
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_registered_dcs_plot_key(normalized_plot: str) -> str | None:
+        """Resolves a direct DCS plot key or mapped cadastral survey number if seeded."""
+        if normalized_plot in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
+            return normalized_plot
+        upper_plot = normalized_plot.upper()
+        if upper_plot in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
+            return upper_plot
+        cadastral_parcel = MOCK_CADASTRAL_REGISTRY.get(normalized_plot)
+        if cadastral_parcel is not None:
+            survey_key = cadastral_parcel.survey_number.strip().upper()
+            if survey_key in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
+                return survey_key
+        return None
 
     @staticmethod
     def _is_explicit_invalid_input(
@@ -523,7 +564,14 @@ class MockCropVerificationService:
                 winds_weather_trigger_met=winds_triggered,
             )
 
-        if crop_name.upper() not in record.sown_crops:
+        canonical_claimed_crop = VernacularEntityParser.canonicalize_crop_key(crop_name)
+        canonical_sown_crops = {
+            VernacularEntityParser.canonicalize_crop_key(entry) for entry in record.sown_crops
+        }
+        if (
+            crop_name.upper() not in record.sown_crops
+            and canonical_claimed_crop not in canonical_sown_crops
+        ):
             return CropVerificationResult(
                 is_crop_verified=False,
                 survey_status=CropVerificationStatus.CROP_MISMATCH,

@@ -27,6 +27,7 @@ from src.config.service_settings import (
     get_max_audio_payload_bytes,
     get_openspp_endpoint,
     get_payment_endpoint,
+    get_sandbox_strict_registry_mode,
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
     get_slm_allowed_hosts,
@@ -418,3 +419,20 @@ def test_get_slm_timeout_seconds_default_override_and_validation(
         monkeypatch.setenv("SLM_TIMEOUT_SECONDS", invalid_timeout)
         with pytest.raises(ServiceConfigurationError, match="SLM_TIMEOUT_SECONDS"):
             get_slm_timeout_seconds()
+
+
+def test_get_sandbox_strict_registry_mode_defaults_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SANDBOX_STRICT_REGISTRY_MODE", raising=False)
+    assert get_sandbox_strict_registry_mode() is False
+
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    assert get_sandbox_strict_registry_mode() is True
+
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "false")
+    assert get_sandbox_strict_registry_mode() is False
+
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "maybe")
+    with pytest.raises(ServiceConfigurationError, match="SANDBOX_STRICT_REGISTRY_MODE"):
+        get_sandbox_strict_registry_mode()

@@ -27,8 +27,10 @@ __all__ = [
     "MOCK_CASE_REJECT_PREFIX",
     "MOCK_DCS_SEASON_SUMMARY_REGISTRY",
     "MOCK_FAIL_STAGE_NOTE",
+    "MOCK_NOTIFIED_DISTRICTS",
     "MOCK_PAYMENT_FAILURE_REASON",
     "MOCK_PAYMENT_FAIL_TRIGGER",
+    "MOCK_SURVEY_TO_CADASTRAL_PARCEL",
     "MOCK_VC_REVOKED_CREDENTIAL_IDS",
     "MOCK_VC_REVOKED_STATUS_LIST_MARKER",
     "MOCK_VC_SIGNING_SECRET",
@@ -142,9 +144,86 @@ MOCK_CADASTRAL_REGISTRY: Final[dict[str, MockCadastralParcel]] = {
         owner_hmac_prefix="c9d8e7f6",
         is_entitled=False,
     ),
+    "LAND-REC-4008": MockCadastralParcel(
+        survey_number="104/2",
+        district="Sangrur",
+        taluka="Sunam",
+        village="Chhajli",
+        owner_hmac_prefix="b4d2e901",
+        is_entitled=True,
+    ),
+    "DCS-PLOT-PADDY-101": MockCadastralParcel(
+        survey_number="DCS-PLOT-PADDY-101",
+        district="Karnal",
+        taluka="Nilokheri",
+        village="Sultanpur",
+        owner_hmac_prefix="e5f60718",
+        is_entitled=True,
+    ),
+    "DCS-PLOT-PENDING-202": MockCadastralParcel(
+        survey_number="DCS-PLOT-PENDING-202",
+        district="Karnal",
+        taluka="Nilokheri",
+        village="Sultanpur",
+        owner_hmac_prefix="e5f60718",
+        is_entitled=True,
+    ),
+    "DCS-PLOT-DISPUTED-303": MockCadastralParcel(
+        survey_number="DCS-PLOT-DISPUTED-303",
+        district="Pune",
+        taluka="Haveli",
+        village="Hadoli",
+        owner_hmac_prefix="a1b2c3d4",
+        is_entitled=True,
+    ),
+    "DCS-PLOT-LOWCONF-404": MockCadastralParcel(
+        survey_number="DCS-PLOT-LOWCONF-404",
+        district="Sangrur",
+        taluka="Sunam",
+        village="Chhajli",
+        owner_hmac_prefix="b4d2e901",
+        is_entitled=True,
+    ),
 }
 
+MOCK_SURVEY_TO_CADASTRAL_PARCEL: Final[dict[str, MockCadastralParcel]] = {
+    parcel.survey_number.strip().upper(): parcel for parcel in MOCK_CADASTRAL_REGISTRY.values()
+}
+
+MOCK_NOTIFIED_DISTRICTS: Final[frozenset[str]] = frozenset(
+    {
+        "sangrur",
+        "karnal",
+        "pune",
+        "nashik",
+        "barabanki",
+        "संगरूर",
+        "करनाल",
+        "पुणे",
+        "नाशिक",
+        "बाराबंकी",
+    }
+)
+
 MOCK_DCS_SEASON_SUMMARY_REGISTRY: Final[dict[str, MockDcsSeasonSummaryRecord]] = {
+    "104/2": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-SANGRUR-104-2",
+        sown_crops=("RICE", "PADDY", "WHEAT", "0101"),
+        survey_status=CropVerificationStatus.VERIFIED,
+        verification_confidence=0.96,
+    ),
+    "45/1B": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-KARNAL-45-1B",
+        sown_crops=("WHEAT", "RICE", "PADDY", "0101"),
+        survey_status=CropVerificationStatus.VERIFIED,
+        verification_confidence=0.96,
+    ),
+    "124/2A": MockDcsSeasonSummaryRecord(
+        summary_id="UFSI-FSS-2026-PUNE-124-2A",
+        sown_crops=("WHEAT", "RICE", "PADDY", "ONION", "SUGARCANE", "0101", "0701"),
+        survey_status=CropVerificationStatus.VERIFIED,
+        verification_confidence=0.96,
+    ),
     "DCS-PLOT-PADDY-101": MockDcsSeasonSummaryRecord(
         summary_id="UFSI-FSS-2026-PADDY-101",
         sown_crops=("PADDY", "RICE", "0101"),

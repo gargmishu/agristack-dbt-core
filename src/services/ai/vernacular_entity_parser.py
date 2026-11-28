@@ -35,6 +35,163 @@ _MAX_BARE_NOMINAL_TOKENS: Final[int] = 2
 
 _DEVANAGARI_DIGIT_TRANSLATION: Final[dict[int, int]] = str.maketrans("०१२३४५६७८९", "0123456789")
 
+# Canonical Indian agricultural crop catalog across English, Romanized Hinglish, and Devanagari.
+# Prevents misspelled or gibberish tokens (e.g. 'whwat') from passing Gate 2 as verified crops
+# while supporting multilingual Kharif, Rabi, Zaid, horticulture, and regional crops.
+_RECOGNIZED_INDIAN_CROP_ALIASES: Final[dict[str, str]] = {
+    "wheat": "WHEAT",
+    "gehun": "WHEAT",
+    "gehu": "WHEAT",
+    "gehoon": "WHEAT",
+    "kanak": "WHEAT",
+    "gahu": "WHEAT",
+    "गेहूं": "WHEAT",
+    "गेहूँ": "WHEAT",
+    "गेंहू": "WHEAT",
+    "कनक": "WHEAT",
+    "rice": "RICE",
+    "paddy": "RICE",
+    "chawal": "RICE",
+    "chaval": "RICE",
+    "dhan": "RICE",
+    "dhaan": "RICE",
+    "basmati": "RICE",
+    "चावल": "RICE",
+    "धान": "RICE",
+    "बासमती": "RICE",
+    "cotton": "COTTON",
+    "kapas": "COTTON",
+    "kapaas": "COTTON",
+    "narma": "COTTON",
+    "कपास": "COTTON",
+    "नरमा": "COTTON",
+    "onion": "ONION",
+    "pyaz": "ONION",
+    "pyaaz": "ONION",
+    "kanda": "ONION",
+    "प्याज": "ONION",
+    "प्याज़": "ONION",
+    "कांदा": "ONION",
+    "soybean": "SOYBEAN",
+    "soyabean": "SOYBEAN",
+    "soya": "SOYBEAN",
+    "सोयाबीन": "SOYBEAN",
+    "sugarcane": "SUGARCANE",
+    "ganna": "SUGARCANE",
+    "cane": "SUGARCANE",
+    "गन्ना": "SUGARCANE",
+    "mustard": "MUSTARD",
+    "sarson": "MUSTARD",
+    "sarso": "MUSTARD",
+    "rai": "MUSTARD",
+    "सरसों": "MUSTARD",
+    "राई": "MUSTARD",
+    "maize": "MAIZE",
+    "corn": "MAIZE",
+    "makka": "MAIZE",
+    "makki": "MAIZE",
+    "मक्का": "MAIZE",
+    "मक्की": "MAIZE",
+    "bajra": "BAJRA",
+    "millet": "BAJRA",
+    "बाजरा": "BAJRA",
+    "jowar": "JOWAR",
+    "sorghum": "JOWAR",
+    "ज्वार": "JOWAR",
+    "ragi": "RAGI",
+    "रागी": "RAGI",
+    "gram": "GRAM",
+    "chana": "GRAM",
+    "chickpea": "GRAM",
+    "चना": "GRAM",
+    "groundnut": "GROUNDNUT",
+    "peanut": "GROUNDNUT",
+    "moongfali": "GROUNDNUT",
+    "mungfali": "GROUNDNUT",
+    "मूंगफली": "GROUNDNUT",
+    "makhana": "MAKHANA",
+    "foxnut": "MAKHANA",
+    "मखाना": "MAKHANA",
+    "potato": "POTATO",
+    "aloo": "POTATO",
+    "alu": "POTATO",
+    "आलू": "POTATO",
+    "tomato": "TOMATO",
+    "tamatar": "TOMATO",
+    "टमाटर": "TOMATO",
+    "turmeric": "TURMERIC",
+    "haldi": "TURMERIC",
+    "हल्दी": "TURMERIC",
+    "chilli": "CHILLI",
+    "chili": "CHILLI",
+    "mirch": "CHILLI",
+    "mirchi": "CHILLI",
+    "मिर्च": "CHILLI",
+    "ginger": "GINGER",
+    "adrak": "GINGER",
+    "अदरक": "GINGER",
+    "arhar": "TUR",
+    "tur": "TUR",
+    "toor": "TUR",
+    "pigeonpea": "TUR",
+    "अरहर": "TUR",
+    "तूर": "TUR",
+    "moong": "MOONG",
+    "mung": "MOONG",
+    "मूंग": "MOONG",
+    "urad": "URAD",
+    "उड़द": "URAD",
+    "masoor": "MASOOR",
+    "lentil": "MASOOR",
+    "मसूर": "MASOOR",
+    "sesame": "SESAME",
+    "til": "SESAME",
+    "तिल": "SESAME",
+    "sunflower": "SUNFLOWER",
+    "surajmukhi": "SUNFLOWER",
+    "सूरजमुखी": "SUNFLOWER",
+    "barley": "BARLEY",
+    "jau": "BARLEY",
+    "जौ": "BARLEY",
+    "jute": "JUTE",
+    "patua": "JUTE",
+    "जूट": "JUTE",
+    "banana": "BANANA",
+    "kela": "BANANA",
+    "केला": "BANANA",
+    "mango": "MANGO",
+    "aam": "MANGO",
+    "आम": "MANGO",
+    "grapes": "GRAPES",
+    "grape": "GRAPES",
+    "angoor": "GRAPES",
+    "अंगूर": "GRAPES",
+    "pomegranate": "POMEGRANATE",
+    "anar": "POMEGRANATE",
+    "अनार": "POMEGRANATE",
+    "apple": "APPLE",
+    "seb": "APPLE",
+    "सेब": "APPLE",
+    "guar": "GUAR",
+    "ग्वार": "GUAR",
+    "garlic": "GARLIC",
+    "lahsun": "GARLIC",
+    "लहसुन": "GARLIC",
+    "peas": "PEAS",
+    "matar": "PEAS",
+    "मटर": "PEAS",
+    "castor": "CASTOR",
+    "arandi": "CASTOR",
+    "tea": "TEA",
+    "coffee": "COFFEE",
+    "cardamom": "CARDAMOM",
+    "pepper": "PEPPER",
+    "tobacco": "TOBACCO",
+    "0101": "RICE",
+    "0701": "ONION",
+}
+_TEST_CROP_SENTINEL_PREFIXES: Final[tuple[str, ...]] = ("INELIGIBLE_CROP", "EXCLUDED_POLICY")
+
 # Grammatical function words, generic agrarian nouns, and administrative keywords excluded
 # from open-vocabulary place/crop capture slots so structural frames never misclassify stopwords.
 _NON_ENTITY_STOPWORDS: Final[frozenset[str]] = frozenset(
@@ -564,7 +721,36 @@ class VernacularEntityParser:
 
         if is_survey_token:
             return None
+        if expected_entity == DomainEntityKey.CROP_NAME and not cls.is_recognized_crop(trimmed):
+            return None
         return cls._canonicalize_entity_token(trimmed)
+
+    @classmethod
+    def is_recognized_crop(cls, candidate: str) -> bool:
+        """Returns True when candidate matches a recognized Indian crop or test sentinel."""
+        cleaned = candidate.strip(".,!?-:;। ")
+        if not cleaned:
+            return False
+        upper_cleaned = cleaned.upper()
+        if any(upper_cleaned.startswith(prefix) for prefix in _TEST_CROP_SENTINEL_PREFIXES):
+            return True
+        lower_cleaned = cleaned.lower()
+        if lower_cleaned in _RECOGNIZED_INDIAN_CROP_ALIASES:
+            return True
+        tokens = [part for part in lower_cleaned.split() if part]
+        return any(part in _RECOGNIZED_INDIAN_CROP_ALIASES for part in tokens)
+
+    @classmethod
+    def canonicalize_crop_key(cls, candidate: str) -> str:
+        """Maps English, Hinglish, or Devanagari crop aliases to a canonical uppercase key."""
+        cleaned = candidate.strip(".,!?-:;। ")
+        lower_cleaned = cleaned.lower()
+        if lower_cleaned in _RECOGNIZED_INDIAN_CROP_ALIASES:
+            return _RECOGNIZED_INDIAN_CROP_ALIASES[lower_cleaned]
+        for part in lower_cleaned.split():
+            if part in _RECOGNIZED_INDIAN_CROP_ALIASES:
+                return _RECOGNIZED_INDIAN_CROP_ALIASES[part]
+        return cleaned.upper()
 
     @classmethod
     def is_bare_nominal_reply(cls, unprocessed_content: str) -> bool:
@@ -685,7 +871,7 @@ class VernacularEntityParser:
                 normalized_text,
                 excluded_value=extracted_district,
             )
-            if candidate_crop is not None:
+            if candidate_crop is not None and cls.is_recognized_crop(candidate_crop):
                 return candidate_crop
         return None
 

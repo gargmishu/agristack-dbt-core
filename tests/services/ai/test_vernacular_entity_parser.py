@@ -120,3 +120,22 @@ def test_parse_status_appeal_greeting_menu_shortcuts_and_unknown_replies() -> No
 def test_parse_unrecognized_generic_sentence_returns_none() -> None:
     assert VernacularEntityParser.parse_citizen_text("   ") is None
     assert VernacularEntityParser.parse_citizen_text("Random general farming inquiry text") is None
+
+
+def test_unrecognized_or_misspelled_crops_are_rejected_for_clarification() -> None:
+    assert VernacularEntityParser.is_recognized_crop("whwat") is False
+    assert VernacularEntityParser.is_recognized_crop("Wheat") is True
+    assert VernacularEntityParser.is_recognized_crop("चावल") is True
+    assert VernacularEntityParser.canonicalize_crop_key("चावल") == "RICE"
+    assert VernacularEntityParser.canonicalize_crop_key("गेहूं") == "WHEAT"
+
+    assert (
+        VernacularEntityParser.resolve_pending_slot_reply("whwat", DomainEntityKey.CROP_NAME)
+        is None
+    )
+
+    parsed_typo_sentence = VernacularEntityParser.parse_citizen_text(
+        "Meri whwat ki fasal Sangrur mein kharab ho gayi"
+    )
+    assert parsed_typo_sentence is not None
+    assert parsed_typo_sentence.domain_entities == {DomainEntityKey.DISTRICT: "Sangrur"}

@@ -1646,8 +1646,8 @@
     function seedInitialWhatsAppWelcome() {
       const isHindi = getLanguageLocale() === "hi-IN";
       const welcome = isHindi
-        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*AgriStack Kisan Sahayata* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपनी फसल नुकसान सब्सिडी का आवेदन या स्टेटस जान सकते हैं (जैसे: _\"संगरूर में मेरी चावल की खेती खराब हो गई, खसरा 104/2\"_)।"
-        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for relief or check your claim status.";
+        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*AgriStack Kisan Sahayata* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपनी फसल नुकसान सब्सिडी का आवेदन या स्टेटस जान सकते हैं (जैसे: _\"संगरूर में मेरी चावल की खेती खराब हो गई, खसरा 104/2\"_)।\n\n📋 _सैंडबॉक्स में पंजीकृत AgriStack पार्सल (Strict Mode):_\n• ✅ *स्वीकृत (Verified):* `Sangrur · 104/2 (Rice/Wheat)` · `Karnal · 45/1B (Wheat/Rice)` · `Pune · 124/2A (Onion/Wheat)`\n• ⚖️ *अधिकारी जांच (HITL):* `DCS-PLOT-PENDING-202`\n• ❌ *अस्वीकृत:* `Nashik · 99/4C` या कोई भी अपंजीकृत खसरा"
+        : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for relief or check your claim status.\n\n📋 _Seeded AgriStack Sandbox Parcels (Strict Mode):_\n• ✅ *Verified:* `Sangrur · 104/2 (Rice/Wheat)` · `Karnal · 45/1B (Wheat/Rice)` · `Pune · 124/2A (Onion/Wheat)`\n• ⚖️ *Officer HITL Review:* `DCS-PLOT-PENDING-202`\n• ❌ *Rejected:* `Nashik · 99/4C` or any unregistered Khasra number";
       appendWhatsAppTextBubble(welcome, "incoming");
     }
 

@@ -231,12 +231,17 @@ class MultichannelNotificationService:
             )
         if request.is_greeting_menu:
             return self._format_whatsapp_greeting_menu(is_hindi=is_hindi)
+        if request.is_no_active_claim_status:
+            return self._format_whatsapp_no_active_claim(
+                season=request.verified_season,
+                is_hindi=is_hindi,
+            )
 
         # REQUEST_MORE_INFO / Clarification
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=False)
         hindi_entity_label = self._format_entity_label(request.missing_entity, is_hindi=True)
         hindi_line = f"कृपया आगे बढ़ने के लिए अपना *{hindi_entity_label}* बताएं।\n" if is_hindi else ""
-        survey_hint = self._format_survey_clarification_hint(
+        clarification_hint = self._format_entity_clarification_hint(
             missing_entity=request.missing_entity,
             is_hindi=is_hindi,
         )
@@ -244,7 +249,7 @@ class MultichannelNotificationService:
             "ℹ️ *AgriStack Clarification Needed*\n\n"
             f"{hindi_line}"
             f"Please provide your *{entity_label}* to proceed with your claim.\n\n"
-            f"{survey_hint}"
+            f"{clarification_hint}"
             "Reply directly to this message with the requested details."
         )
 
@@ -296,6 +301,14 @@ class MultichannelNotificationService:
                 else "Welcome to AgriStack Citizen Helpline. Speak your district, crop name, "
                 "and survey number to apply for relief, or ask to check your claim status."
             )
+        if request.is_no_active_claim_status:
+            return (
+                "Aapke kisan pahchan token ke liye abhi koi sakriya aavedan darj nahi hai. "
+                "Naya aavedan karne ke liye ek dabaiye ya apna zila, fasal aur khasra bolein."
+                if is_hindi
+                else "No active crop loss subsidy claim was found for your Farmer ID. "
+                "Press 1 or speak your district, crop name, and survey number to apply."
+            )
         # REQUEST_MORE_INFO
         entity_label = self._format_entity_label(request.missing_entity, is_hindi=is_hindi)
         return (
@@ -331,6 +344,11 @@ class MultichannelNotificationService:
             message = (
                 "AgriStack Helpline: Reply 1 (or District, Crop & Khasra) to apply, "
                 "2 for Status, or 3 for Appeal."
+            )
+        elif request.is_no_active_claim_status:
+            message = (
+                "AgriStack: No active claim found for your Farmer ID. "
+                "Reply 1 (or District, Crop & Khasra) to apply."
             )
         else:
             entity_label = self._format_entity_label(request.missing_entity, is_hindi=False)
@@ -397,21 +415,52 @@ class MultichannelNotificationService:
         return f"• *Stated Claim Details:* `{' · '.join(stated_parts)}`\n"
 
     @staticmethod
-    def _format_survey_clarification_hint(
+    def _format_whatsapp_no_active_claim(
+        *,
+        season: str | None,
+        is_hindi: bool,
+    ) -> str:
+        """Formats the bilingual WhatsApp response when CHECK_STATUS finds no active claim."""
+        helpline = get_helpline_number()
+        season_tag = f" (`{season}`)" if season else ""
+        hindi_line = (
+            "आपके किसान पहचान टोकन के लिए अभी कोई सक्रिय सब्सिडी आवेदन दर्ज नहीं है।\n" if is_hindi else ""
+        )
+        return (
+            "🔍 *AgriStack Claim Status*\n\n"
+            f"{hindi_line}"
+            f"No active crop loss subsidy claim was found for your Farmer ID{season_tag}.\n\n"
+            "• Reply *1* (or share your *District, Crop & Khasra/Survey No.*) "
+            "to submit a new claim.\n"
+            f"• Dial toll-free {helpline} for assisted help."
+        )
+
+    @staticmethod
+    def _format_entity_clarification_hint(
         *,
         missing_entity: DomainEntityKey | None,
         is_hindi: bool,
     ) -> str:
-        """Adds an example and officer-lookup fallback hint when asking for Khasra/survey number."""
+        """Adds contextual examples when asking for crop name or Khasra/survey number."""
+        if missing_entity == DomainEntityKey.CROP_NAME:
+            if is_hindi:
+                return (
+                    "💡 _मान्य फसल उदाहरण: `गेहूं (Wheat)`, `चावल/धान (Rice/Paddy)`, "
+                    "`कपास (Cotton)`, `प्याज (Onion)`, `गन्ना (Sugarcane)`, `सोयाबीन (Soybean)`।_\n\n"
+                )
+            return (
+                "💡 _Recognized crop examples: `Wheat`, `Rice/Paddy`, `Cotton`, `Onion`, "
+                "`Soybean`, or `Sugarcane`._\n\n"
+            )
         if missing_entity != DomainEntityKey.SURVEY_NUMBER:
             return ""
         if is_hindi:
             return (
-                "💡 _उदाहरण: `101/2` या `204`। यदि खसरा नंबर याद नहीं है तो `पता नहीं` "
+                "💡 _उदाहरण: `104/2`, `45/1B` या `124/2A`। यदि खसरा नंबर याद नहीं है तो `पता नहीं` "
                 "(`don't know`) लिखें ताकि कृषि अधिकारी भूमि रिकॉर्ड से जांच कर सकें।_\n\n"
             )
         return (
-            "💡 _Example: `101/2` or `204`. If you don't remember your survey number, "
+            "💡 _Example: `104/2`, `45/1B`, or `124/2A`. If you don't remember your survey number, "
             "reply `don't know` to forward your claim for officer lookup._\n\n"
         )
 

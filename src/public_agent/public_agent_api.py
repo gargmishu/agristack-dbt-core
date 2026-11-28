@@ -194,9 +194,14 @@ class PublicAgentApi:
         """
         outcome = orchestration_result.governance_outcome
         is_greeting_menu = orchestration_result.is_greeting_menu
+        is_no_active_claim_status = orchestration_result.is_no_active_claim_status
         missing_entity: DomainEntityKey | None = None
 
-        if outcome.governance_action == GovernanceAction.REQUEST_MORE_INFO and not is_greeting_menu:
+        if (
+            outcome.governance_action == GovernanceAction.REQUEST_MORE_INFO
+            and not is_greeting_menu
+            and not is_no_active_claim_status
+        ):
             missing_entity = cls._resolve_first_missing_entity(orchestration_result)
 
         domain_entities = orchestration_result.extracted_entities.domain_entities
@@ -214,6 +219,7 @@ class PublicAgentApi:
             rejection_reason=outcome.rejection_reason,
             missing_entity=missing_entity,
             is_greeting_menu=is_greeting_menu,
+            is_no_active_claim_status=is_no_active_claim_status,
             verified_district=str(raw_district).strip() if raw_district else None,
             verified_crop_name=str(raw_crop).strip() if raw_crop else None,
             verified_survey_number=str(raw_survey).strip() if raw_survey else None,

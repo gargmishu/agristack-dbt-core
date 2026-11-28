@@ -22,12 +22,14 @@ from httpx import AsyncClient
 
 from src.config.service_settings import (
     get_active_crop_season,
+    get_sandbox_strict_registry_mode,
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
     is_production,
 )
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import EXCLUDED_POLICY_PREFIX
+from src.services.ai.vernacular_entity_parser import VernacularEntityParser
+from src.services.dpi.dpi_mock_fixtures import EXCLUDED_POLICY_PREFIX, MOCK_NOTIFIED_DISTRICTS
 from src.services.http_transport import (
     ServiceHttpTransport,
     ServiceTransportConfig,
@@ -289,6 +291,10 @@ class LiveSchemePolicyService:
 class MockSchemePolicyService:
     """Deterministic local simulation of harmonized Data DHARA scheme policy coverage rules."""
 
+    def __init__(self, *, strict_registry_mode: bool | None = None) -> None:
+        """Initializes offline scheme policy simulator with optional strict-registry mode."""
+        self._strict_registry_mode = strict_registry_mode
+
     async def verify_scheme_policy_coverage(
         self,
         district: str,
@@ -299,12 +305,27 @@ class MockSchemePolicyService:
         resolved_season = get_active_crop_season() if active_season is None else active_season
         normalized_district = district.strip().upper()
         normalized_crop = crop_name.strip().upper()
-        return bool(
+        base_valid = bool(
             normalized_district
             and normalized_crop
             and resolved_season.strip()
             and not normalized_district.startswith(EXCLUDED_POLICY_PREFIX)
             and not normalized_crop.startswith(EXCLUDED_POLICY_PREFIX)
+        )
+        if not base_valid:
+            return False
+
+        is_strict = (
+            self._strict_registry_mode
+            if self._strict_registry_mode is not None
+            else get_sandbox_strict_registry_mode()
+        )
+        if not is_strict:
+            return True
+
+        return (
+            district.strip().lower() in MOCK_NOTIFIED_DISTRICTS
+            and VernacularEntityParser.is_recognized_crop(crop_name)
         )
 
 

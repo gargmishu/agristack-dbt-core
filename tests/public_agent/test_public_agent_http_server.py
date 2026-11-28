@@ -1463,3 +1463,149 @@ async def test_prometheus_metrics_endpoint_auth_and_telemetry_counters(
         )
         assert 'agristack_webhook_latency_seconds_sum{endpoint="/v1/webhooks/ussd"}' in metrics_text
         assert duplicate_phone not in metrics_text
+
+
+@pytest.mark.asyncio
+async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies menu '2' no-claim reply, 'whwat' rejection, unregistered '445' reject, and 104/2."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        farmer_phone = "+919812099445"
+
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. Menu '2' with no prior claim returns explicit no-active-claim card (not district)
+            status_no_claim = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-status-001",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.status0",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert status_no_claim.status_code == HTTPStatus.OK
+            status_body = status_no_claim.json()
+            assert status_body["requires_reprompt"] is False
+            status_text = status_body["outbound_notification"]["formatted_message"]
+            assert "No active crop loss subsidy claim was found" in status_text
+            assert "Please provide your *district*" not in status_text
+
+            # 2. Misspelled crop 'whwat' is NOT accepted -> re-prompts for crop name with examples
+            typo_session = "sess-strict-typo-002"
+            turn_district = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": typo_session,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.typo1",
+                    "payload_type": "text",
+                    "text_body": "Meri fasal Sangrur mein kharab ho gayi",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_district.status_code == HTTPStatus.OK
+            assert turn_district.json()["requires_reprompt"] is True
+
+            turn_typo_crop = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": typo_session,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.typo2",
+                    "payload_type": "text",
+                    "text_body": "whwat",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_typo_crop.status_code == HTTPStatus.OK
+            typo_body = turn_typo_crop.json()
+            assert typo_body["requires_reprompt"] is True
+            assert "crop_name" not in typo_body["extracted_entities"]["domain_entities"]
+            assert "Wheat" in typo_body["outbound_notification"]["formatted_message"]
+
+            # 3. Valid crop + unregistered Khasra '445' -> AUTO_REJECT (LAND_RECORD_NOT_FOUND)
+            turn_valid_crop = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": typo_session,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.typo3",
+                    "payload_type": "text",
+                    "text_body": "wheat",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_valid_crop.status_code == HTTPStatus.OK
+            assert turn_valid_crop.json()["extracted_entities"]["domain_entities"] == {
+                "district": "Sangrur",
+                "crop_name": "Wheat",
+            }
+
+            turn_unregistered_khasra = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": typo_session,
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.typo4",
+                    "payload_type": "text",
+                    "text_body": "445",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert turn_unregistered_khasra.status_code == HTTPStatus.OK
+            rejected_body = turn_unregistered_khasra.json()
+            assert rejected_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_REJECT
+            )
+            assert rejected_body["governance_outcome"]["rejection_reason"] == (
+                "LAND_RECORD_NOT_FOUND"
+            )
+            assert rejected_body["governance_outcome"]["disbursement_txn_id"] is None
+
+            # 4. Seeded parcel 'Sangrur · चावल · 104/2' -> AUTO_APPROVE + real status on '2'
+            seeded_claim_response = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-seeded-003",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.seeded1",
+                    "payload_type": "text",
+                    "text_body": "संगरूर में मेरी चावल की खेती खराब हो गई, खसरा 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert seeded_claim_response.status_code == HTTPStatus.OK
+            seeded_body = seeded_claim_response.json()
+            assert seeded_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            approved_txn = seeded_body["governance_outcome"]["disbursement_txn_id"]
+            assert approved_txn is not None
+
+            followup_status = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-strict-status-004",
+                    "originating_phone_number": farmer_phone,
+                    "channel_message_id": "wamid.strict.status2",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert followup_status.status_code == HTTPStatus.OK
+            followup_text = followup_status.json()["outbound_notification"]["formatted_message"]
+            assert approved_txn in followup_text
+    finally:
+        persistence_service.dispose()

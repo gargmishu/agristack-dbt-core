@@ -17,14 +17,20 @@ DEFAULT_TEST_PORT: Final[int] = 8000
 CUSTOM_SANDBOX_TIMEOUT: Final[float] = 15.0
 
 
-def test_configure_sandbox_environment_applies_slm_timeout_override(
+def test_configure_sandbox_environment_applies_slm_timeout_and_strict_registry_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("SLM_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("SANDBOX_STRICT_REGISTRY_MODE", raising=False)
 
     _configure_sandbox_environment(slm_timeout=CUSTOM_SANDBOX_TIMEOUT)
 
     assert os.environ["SLM_TIMEOUT_SECONDS"] == "15.0"
+    assert os.environ["SANDBOX_STRICT_REGISTRY_MODE"] == "true"
+
+    _configure_sandbox_environment(permissive_mock_registry=True)
+
+    assert os.environ["SANDBOX_STRICT_REGISTRY_MODE"] == "false"
 
 
 def test_probe_slm_endpoint_reachability_detects_live_and_closed_loopback_ports() -> None:

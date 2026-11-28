@@ -58,6 +58,7 @@ __all__ = [
     "get_openspp_endpoint",
     "get_payment_api_key",
     "get_payment_endpoint",
+    "get_sandbox_strict_registry_mode",
     "get_scheme_policy_api_key",
     "get_scheme_policy_endpoint",
     "get_slm_allowed_hosts",
@@ -379,6 +380,34 @@ def get_max_audio_payload_bytes() -> int:
             service_name="bhashini",
         )
     return parsed_limit
+
+
+def get_sandbox_strict_registry_mode() -> bool:
+    """Returns whether offline mock DPI registries fail closed on unseeded parcels and crops.
+
+    Reads the optional 'SANDBOX_STRICT_REGISTRY_MODE' boolean environment variable and defaults
+    to False for backward compatibility with unit tests and synthetic replay benchmarks. The
+    interactive sandbox launcher enables strict mode by default so unregistered parcels (such as
+    random Khasra numbers) reject or escalate realistically instead of auto-approving.
+
+    Raises:
+        ServiceConfigurationError: If 'SANDBOX_STRICT_REGISTRY_MODE' is not a valid boolean.
+    """
+    raw_flag = os.getenv("SANDBOX_STRICT_REGISTRY_MODE")
+    if raw_flag is None or not raw_flag.strip():
+        return False
+
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        return True
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+
+    raise ServiceConfigurationError(
+        "Environment variable 'SANDBOX_STRICT_REGISTRY_MODE' has invalid boolean value "
+        f"'{raw_flag.strip()}'.",
+        service_name="agristack_sandbox",
+    )
 
 
 def get_enable_vc_proof_verification() -> bool:

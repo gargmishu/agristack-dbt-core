@@ -28,7 +28,8 @@ class NotificationRequestPayload(StrictBaseModel):
     - Approvals require `disbursement_txn_id`.
     - Escalations require `escalation_case_id`.
     - Rejections require `rejection_reason`.
-    - Clarifications (`REQUEST_MORE_INFO`) require `missing_entity` unless `is_greeting_menu=True`.
+    - Clarifications (`REQUEST_MORE_INFO`) require `missing_entity` unless `is_greeting_menu=True`
+      or `is_no_active_claim_status=True`.
 
     See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
     """
@@ -56,6 +57,10 @@ class NotificationRequestPayload(StrictBaseModel):
     is_greeting_menu: bool = Field(
         default=False,
         description="True when responding to an initial citizen greeting with the service menu",
+    )
+    is_no_active_claim_status: bool = Field(
+        default=False,
+        description="True when a CHECK_STATUS inquiry finds no existing claim in the ledger",
     )
     verified_district: str | None = Field(
         default=None,
@@ -99,6 +104,7 @@ class NotificationRequestPayload(StrictBaseModel):
             self.governance_action == GovernanceAction.REQUEST_MORE_INFO
             and not self.missing_entity
             and not self.is_greeting_menu
+            and not self.is_no_active_claim_status
         ):
             raise ValueError("missing_entity is required for action 'REQUEST_MORE_INFO'")
         return self

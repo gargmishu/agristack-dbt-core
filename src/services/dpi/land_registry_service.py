@@ -22,6 +22,7 @@ from src.config.service_settings import (
     get_agristack_api_key,
     get_agristack_endpoint,
     get_enable_vc_proof_verification,
+    get_sandbox_strict_registry_mode,
     is_production,
 )
 from src.data_models.dpi.verifiable_credential_proof import (
@@ -34,6 +35,7 @@ from src.services.dpi.dpi_mock_fixtures import (
     INVALID_LAND_RECORD_PREFIX,
     INVALID_SURVEY_NUMBER,
     MOCK_CADASTRAL_REGISTRY,
+    MOCK_SURVEY_TO_CADASTRAL_PARCEL,
     UNVERIFIED_IDENTITY_PREFIX,
     UNVERIFIED_IDENTITY_TOKEN_ZERO,
 )
@@ -220,10 +222,12 @@ class MockLandRegistryService:
         *,
         vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
         enable_vc_verification: bool | None = None,
+        strict_registry_mode: bool | None = None,
     ) -> None:
-        """Initializes offline land registry simulator with optional VC verifier."""
+        """Initializes offline land registry simulator with optional VC and strict-mode flags."""
         self._vc_verifier = vc_verifier
         self._enable_vc_verification = enable_vc_verification
+        self._strict_registry_mode = strict_registry_mode
 
     async def verify_land_record(
         self,
@@ -258,10 +262,19 @@ class MockLandRegistryService:
         ):
             return False
 
-        if land_record_id in MOCK_CADASTRAL_REGISTRY:
-            return MOCK_CADASTRAL_REGISTRY[land_record_id].is_entitled
+        normalized_record_id = land_record_id.strip().upper()
+        seeded_parcel = MOCK_CADASTRAL_REGISTRY.get(
+            land_record_id
+        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_record_id)
+        if seeded_parcel is not None:
+            return seeded_parcel.is_entitled
 
-        return True
+        is_strict = (
+            self._strict_registry_mode
+            if self._strict_registry_mode is not None
+            else get_sandbox_strict_registry_mode()
+        )
+        return not is_strict
 
     def _is_vc_verification_enabled(self) -> bool:
         """Resolves whether opt-in VC selective-disclosure proof verification is active."""
