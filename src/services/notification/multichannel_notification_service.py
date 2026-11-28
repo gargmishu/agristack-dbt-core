@@ -146,10 +146,30 @@ _DEVANAGARI_SPOKEN_TERMS: Final[dict[str, str]] = {
 
 _ASCII_GSM_DISTRICTS: Final[dict[str, str]] = {
     "संगरूर": "Sangrur",
+    "बरनाला": "Barnala",
+    "बठिंडा": "Bathinda",
+    "लुधियाना": "Ludhiana",
+    "अमृतसर": "Amritsar",
+    "पटियाला": "Patiala",
+    "जालंधर": "Jalandhar",
+    "मोगा": "Moga",
     "करनाल": "Karnal",
+    "हिसार": "Hisar",
+    "रोहतक": "Rohtak",
+    "पानीपत": "Panipat",
+    "अंबाला": "Ambala",
+    "कुरुक्षेत्र": "Kurukshetra",
     "पुणे": "Pune",
     "नाशिक": "Nashik",
+    "नागपुर": "Nagpur",
+    "सातारा": "Satara",
+    "कोल्हापुर": "Kolhapur",
+    "सोलापुर": "Solapur",
     "बाराबंकी": "Barabanki",
+    "लखनऊ": "Lucknow",
+    "वाराणसी": "Varanasi",
+    "इंदौर": "Indore",
+    "जयपुर": "Jaipur",
 }
 
 _ASCII_GSM_CROPS_ENGLISH: Final[dict[str, str]] = {
@@ -172,6 +192,10 @@ _ASCII_GSM_CROPS_ENGLISH: Final[dict[str, str]] = {
     "soyabean": "Soybean",
     "मक्का": "Maize",
     "makka": "Maize",
+    "सरसों": "Mustard",
+    "sarson": "Mustard",
+    "चना": "Gram",
+    "आलू": "Potato",
 }
 
 _HINGLISH_CROP_LABELS: Final[dict[str, str]] = {
@@ -399,8 +423,21 @@ class MultichannelNotificationService:
         return await self._sms_connector.send_outbound_notification(payload)
 
     def _format_rich_card(self, request: NotificationRequestPayload) -> str:
-        """Formats citizen-friendly localized WhatsApp markdown card messages."""
-        is_hindi = request.language_locale.is_hindi
+        """Formats WhatsApp markdown cards in user's language plus English when non-English."""
+        if not request.language_locale.is_hindi:
+            return self._format_single_language_whatsapp_card(request, is_hindi=False)
+
+        hindi_card = self._format_single_language_whatsapp_card(request, is_hindi=True)
+        english_card = self._format_single_language_whatsapp_card(request, is_hindi=False)
+        return f"{hindi_card}\n\n──────────\n{english_card}"
+
+    def _format_single_language_whatsapp_card(
+        self,
+        request: NotificationRequestPayload,
+        *,
+        is_hindi: bool,
+    ) -> str:
+        """Formats a complete single-language WhatsApp card with optional multi-claim history."""
         if request.governance_action.is_approval:
             primary_card = self._format_whatsapp_approval_card(request, is_hindi=is_hindi)
         elif request.governance_action.is_review:
@@ -460,20 +497,20 @@ class MultichannelNotificationService:
         dpi_summary_block = self._format_dpi_verification_block(request, is_hindi=is_hindi)
         farmer_line = self._format_farmer_identity_line(request, is_hindi=is_hindi)
         amount_label = "स्वीकृत राहत राशि (SDRF नियम)" if is_hindi else "Approved Relief (SDRF Norm)"
-        txn_label = "संदर्भ संख्या (Transaction Ref)" if is_hindi else "Transaction Reference"
+        txn_label = "संदर्भ संख्या" if is_hindi else "Transaction Reference"
 
         if request.disbursement_status == DisbursementStatus.FAILED:
             helpline = get_helpline_number()
             if is_hindi:
                 return (
-                    "⚠️ *भुगतान रुका हुआ है — बैंक खाता जांचें (Bank Transfer Failed)*\n\n"
+                    "⚠️ *भुगतान रुका हुआ है — बैंक खाता जांचें*\n\n"
                     "आपका फसल राहत आवेदन स्वीकृत है (राशि सुरक्षित है), लेकिन बैंक खाते में "
                     "आधार-डीबीटी लिंकिंग न होने या खाता निष्क्रिय होने के कारण भुगतान रुक गया है।\n\n"
                     f"{farmer_line}"
                     f"{dpi_summary_block}"
                     f"• *{amount_label}:* {amount_display}\n"
                     f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
-                    "• *भुगतान स्थिति:* बैंक ट्रांसफ़र *विफल (FAILED)*\n\n"
+                    "• *भुगतान स्थिति:* बैंक ट्रांसफ़र *विफल*\n\n"
                     "• *अगला कदम:* अपनी बैंक शाखा जाकर खाते में आधार-डीबीटी लिंकिंग व KYC "
                     "चालू कराएं। अपडेट होने पर PFMS पुनः प्रयास करेगा; सहायता हेतु नजदीकी CSC / "
                     f"कृषि कार्यालय या हेल्पलाइन *{helpline}* पर संपर्क करें।"
@@ -498,14 +535,14 @@ class MultichannelNotificationService:
         )
         if is_hindi:
             header = (
-                "🔍 *आवेदन स्टेटस — स्वीकृत (Claim Status)*\n\n"
+                "🔍 *आवेदन स्टेटस — स्वीकृत*\n\n"
                 if request.is_status_check
-                else "🌾 *एग्रीस्टैक फसल राहत स्वीकृति (Relief Confirmation)*\n\n"
+                else "🌾 *एग्रीस्टैक फसल राहत स्वीकृति*\n\n"
             )
             intro = (
-                "आपके आवेदन की वर्तमान स्थिति *स्वीकृत (APPROVED)* है।\n\n"
+                "आपके आवेदन की वर्तमान स्थिति *स्वीकृत* है।\n\n"
                 if request.is_status_check
-                else "आपका फसल राहत आवेदन *स्वीकृत (APPROVED)* हो गया है।\n\n"
+                else "आपका फसल राहत आवेदन *स्वीकृत* हो गया है।\n\n"
             )
             return (
                 f"{header}"
@@ -568,7 +605,7 @@ class MultichannelNotificationService:
 
         parcel_line = self._format_partial_parcel_line(request, is_hindi=is_hindi)
         reason_line = self._format_escalation_reason_line(request, is_hindi=is_hindi)
-        case_label = "केस संदर्भ संख्या (Case Ref)" if is_hindi else "Case Reference"
+        case_label = "केस संदर्भ संख्या" if is_hindi else "Case Reference"
 
         if request.is_appeal_submission:
             is_mh = bool(
@@ -579,7 +616,7 @@ class MultichannelNotificationService:
             doc_en = "7/12 (Satbara) land extract" if is_mh else "Jamabandi / Khatauni extract"
             if is_hindi:
                 return (
-                    "⚖️ *अपील दर्ज की गई (Grievance Appeal Logged)*\n\n"
+                    "⚖️ *अपील दर्ज की गई*\n\n"
                     "आपके अस्वीकृत दावे पर अपील जिला कृषि अधिकारी के पास पुनः सत्यापन हेतु "
                     "भेज दी गई है (अनुमानित समय: 2–3 कार्यदिवस)।\n\n"
                     f"{parcel_line}"
@@ -599,7 +636,7 @@ class MultichannelNotificationService:
 
         if request.is_status_check:
             return (
-                "🔍 *आवेदन स्टेटस — अधिकारी जांच में (Under Review)*\n\n"
+                "🔍 *आवेदन स्टेटस — अधिकारी जांच में*\n\n"
                 "आपका आवेदन वर्तमान में जिला कृषि अधिकारी की जांच में है "
                 "(अनुमानित समय: 2–3 कार्यदिवस)।\n\n"
                 f"{parcel_line}"
@@ -617,7 +654,7 @@ class MultichannelNotificationService:
             )
 
         return (
-            "📋 *अधिकारी जांच हेतु भेजा गया (Officer Verification)*\n\n"
+            "📋 *अधिकारी जांच हेतु भेजा गया*\n\n"
             "आपका आवेदन जिला कृषि अधिकारी के पास सत्यापन हेतु भेजा गया है "
             "(अनुमानित समय: 2–3 कार्यदिवस)।\n\n"
             f"{parcel_line}"
@@ -663,9 +700,9 @@ class MultichannelNotificationService:
                 is_hindi=True,
             )
             header_hi = (
-                "ℹ️ *आपका राहत आवेदन पहले से स्वीकृत है (Already Approved)*\n\n"
+                "ℹ️ *आपका राहत आवेदन पहले से स्वीकृत है*\n\n"
                 if is_duplicate
-                else "❌ *आवेदन स्वीकृत नहीं हो सका (Claim Not Approved)*\n\n"
+                else "❌ *आवेदन स्वीकृत नहीं हो सका*\n\n"
             )
             return (
                 f"{header_hi}{parcel_line}• *विवरण:* {hindi_reason}\n\n{next_step}"
@@ -721,13 +758,26 @@ class MultichannelNotificationService:
                 f"CSC / Agriculture Office or call the assisted desk at {helpline}."
             )
 
+        is_survey = "सर्वे" in parcel_label or "Survey" in parcel_label
+        example_hi = "`124/2A`" if is_survey else "`104/2` या `45/1B`"
+        example_en = "`124/2A`" if is_survey else "`104/2` or `45/1B`"
+
         if is_hindi:
             if reason_code == RejectionReasonCode.LAND_RECORD_NOT_FOUND:
-                fix_line = f"• केवल सही *{parcel_label}* या सही *जिला* भेजें — बाकी विवरण सुरक्षित है।\n"
+                fix_line = (
+                    f"• केवल सही *{parcel_label}* (जैसे {example_hi}) या सही *जिला* भेजें "
+                    "— बाकी विवरण सुरक्षित है।\n"
+                )
             elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
-                fix_line = f"• केवल सही *फसल का नाम* भेजें — आपका जिला व {parcel_label} सुरक्षित है।\n"
+                fix_line = (
+                    "• केवल सही *फसल का नाम* (जैसे धान/चावल, कपास, प्याज़) भेजें "
+                    f"— आपका जिला व {parcel_label} सुरक्षित है।\n"
+                )
             elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
-                fix_line = "• केवल सही *जिला* या *फसल का नाम* भेजें — बाकी विवरण सुरक्षित है।\n"
+                fix_line = (
+                    "• केवल सही *जिला* (जैसे संगरूर, करनाल, पुणे) या *फसल का नाम* भेजें "
+                    "— बाकी विवरण सुरक्षित है।\n"
+                )
             else:
                 fix_line = ""
             return (
@@ -739,18 +789,18 @@ class MultichannelNotificationService:
 
         if reason_code == RejectionReasonCode.LAND_RECORD_NOT_FOUND:
             fix_en = (
-                f"• Reply with just the corrected *{parcel_label}* or *District* — "
-                "your other details are saved.\n"
+                f"• Reply with just the corrected *{parcel_label}* (e.g. {example_en}) "
+                "or *District* — your other details are saved.\n"
             )
         elif reason_code == RejectionReasonCode.INELIGIBLE_CROP_TYPE:
             fix_en = (
-                f"• Reply with just the corrected *crop name* — "
+                "• Reply with just the corrected *crop name* (e.g. Paddy/Rice, Cotton, Onion) — "
                 f"your district & {parcel_label} are saved.\n"
             )
         elif reason_code == RejectionReasonCode.POLICY_EXCLUSION:
             fix_en = (
-                "• Reply with just the corrected *District* or *crop name* — "
-                "your other details are saved.\n"
+                "• Reply with just the corrected *District* (e.g. Sangrur, Karnal, Pune) "
+                "or *crop name* — your other details are saved.\n"
             )
         else:
             fix_en = ""
@@ -830,16 +880,19 @@ class MultichannelNotificationService:
         )
         if is_hindi:
             header_hi = (
-                "ℹ️ *अतिरिक्त जानकारी आवश्यक (Details Needed)*\n\n"
+                "ℹ️ *अतिरिक्त जानकारी आवश्यक*\n\n"
                 if request.previous_input_unrecognized
-                else "🌾 *फसल राहत आवेदन (Relief Application)*\n\n"
+                else "🌾 *फसल राहत आवेदन*\n\n"
+            )
+            prompt_hi = (
+                f"{retry_prefix_hi}कृपया आगे बढ़ने के लिए "
+                f"{possessive_hi} *{hindi_entity_label}* बताएं।\n\n"
             )
             return (
                 f"{header_hi}"
                 f"{restart_banner_hi}"
                 f"{captured_block}"
-                f"{retry_prefix_hi}कृपया आगे बढ़ने के लिए {possessive_hi} *{hindi_entity_label}* बताएं।\n"
-                f"_{retry_prefix_en}Please share your {entity_label}._\n\n"
+                f"{prompt_hi}"
                 f"{clarification_hint}"
                 "कृपया नीचे लिखकर या 🎤 वॉइस नोट बोलकर उत्तर भेजें।"
                 f"{restart_tip_hi}"
@@ -1009,9 +1062,12 @@ class MultichannelNotificationService:
                     "या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
                 )
             else:
+                spoken_example_hi = (
+                    "124 बटा 2 ए" if "सर्वे" in parcel_term_hi else "104 बटा 2 या 45 बटा 1 बी"
+                )
                 voice_next_step = (
-                    f"केवल सही {parcel_term_hi} या जिला बोलें, शुरू से शुरू करने हेतु 'नया आवेदन' बोलें, "
-                    "या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
+                    f"केवल सही {parcel_term_hi} (जैसे {spoken_example_hi}) या जिला बोलें, "
+                    "शुरू से शुरू करने हेतु 'नया आवेदन' बोलें, या अधिकारी समीक्षा हेतु 'अपील' बोलें।"
                 )
             return (
                 f"{readback}माफ़ कीजिए, आपका आवेदन अभी मंजूर नहीं हो सका, "
@@ -1043,9 +1099,13 @@ class MultichannelNotificationService:
                 "fresh application, or say 'appeal' for District Agricultural Officer review."
             )
         else:
+            spoken_example_en = (
+                "124 slash 2 A" if parcel_term_en == "Survey No." else "104 slash 2 or 45 slash 1 B"
+            )
             voice_next_step_en = (
-                f"Please speak just the corrected {parcel_term_en} or district, say 'start over' "
-                "for a fresh application, or say 'appeal' for District Agricultural Officer review."
+                f"Please speak just the corrected {parcel_term_en} "
+                f"(for example {spoken_example_en}) or district, say 'start over' for a fresh "
+                "application, or say 'appeal' for District Agricultural Officer review."
             )
         return (
             f"{readback_en}Your application could not be approved at this time. "
@@ -1729,7 +1789,7 @@ class MultichannelNotificationService:
             mobile_part = (
                 f" (मोबाइल `{wa_mobile}` से सत्यापित)" if wa_mobile else " (पंजीकृत मोबाइल से सत्यापित)"
             )
-            return f"• *किसान पहचान (Farmer ID):* `{request.masked_farmer_id}`{mobile_part}\n"
+            return f"• *किसान पहचान:* `{request.masked_farmer_id}`{mobile_part}\n"
         mobile_part_en = f" (mobile `{wa_mobile}`)" if wa_mobile else " (registered mobile)"
         return f"• *AgriStack Farmer ID:* `{request.masked_farmer_id}`{mobile_part_en}\n"
 
@@ -1785,12 +1845,11 @@ class MultichannelNotificationService:
         """Formats the WhatsApp greeting menu asking the citizen's intent first."""
         if is_hindi:
             return (
-                "🙏 *एग्रीस्टैक किसान सहायता (Citizen Helpline)*\n\n"
+                "🙏 *एग्रीस्टैक किसान सहायता*\n\n"
                 "नमस्ते! बताइए हम आपकी किस प्रकार सहायता कर सकते हैं?\n"
                 "• *1* — फसल नुकसान राहत आवेदन (जिला, फसल व खसरा/सर्वे नंबर)\n"
                 "• *2* — अपने आवेदन का स्टेटस जानें\n"
-                "• *3* — अस्वीकृत दावे पर अपील दर्ज करें\n\n"
-                "_Reply *1* to apply, *2* for status, or *3* to appeal._"
+                "• *3* — अस्वीकृत दावे पर अपील दर्ज करें"
             )
         return (
             "🙏 *AgriStack Citizen Helpline*\n\n"
@@ -1905,9 +1964,11 @@ class MultichannelNotificationService:
             else "• *Verification:* Aadhaar Farmer ID ✓ · Land Record ✓ · "
             "Digital Crop Survey (AgriStack DCS ✓) · Notified Calamity Tehsil & ≥33% Loss ✓\n"
         )
+        district_en = self._to_ascii_gsm_district(request.verified_district)
+        crop_en = self._to_ascii_gsm_crop(request.verified_crop_name, is_hindi=False)
         return (
-            f"• *Verified Land Record:* {village_prefix_en}{request.verified_district} · "
-            f"{request.verified_crop_name} · {parcel_term_en} `{citizen_survey}`"
+            f"• *Verified Land Record:* {village_prefix_en}{district_en} · "
+            f"{crop_en} · {parcel_term_en} `{citizen_survey}`"
             f"{area_part_en}{season_tag}\n"
             f"{checks_line_en}"
         )
@@ -1924,12 +1985,12 @@ class MultichannelNotificationService:
         district_display = (
             self._to_spoken_devanagari(request.verified_district)
             if is_hindi
-            else request.verified_district
+            else self._to_ascii_gsm_district(request.verified_district)
         )
         crop_display = (
             self._to_spoken_devanagari(request.verified_crop_name)
             if is_hindi
-            else request.verified_crop_name
+            else self._to_ascii_gsm_crop(request.verified_crop_name, is_hindi=False)
         )
         stated_parts = [
             part
@@ -1942,7 +2003,7 @@ class MultichannelNotificationService:
         ]
         if not stated_parts:
             return ""
-        details_label = "दर्ज विवरण (Details)" if is_hindi else "Submitted Details"
+        details_label = "दर्ज विवरण" if is_hindi else "Submitted Details"
         return f"• *{details_label}:* {' · '.join(stated_parts)}\n"
 
     def _format_whatsapp_additional_claims_section(
@@ -1962,11 +2023,7 @@ class MultichannelNotificationService:
             "UNDER_REVIEW": "📋 Under Review",
             "REJECTED": "❌ Not Approved",
         }
-        header = (
-            "*इस नंबर के अन्य आवेदन (Other Claims on this Number):*"
-            if is_hindi
-            else "*Other Claims on this Mobile Number:*"
-        )
+        header = "*इस नंबर के अन्य आवेदन:*" if is_hindi else "*Other Claims on this Mobile Number:*"
         bullet_lines: list[str] = [header]
         for record in additional_records:
             raw_status = record.get("status", "")
@@ -1978,8 +2035,16 @@ class MultichannelNotificationService:
             raw_survey = record.get("survey")
             citizen_survey = self._format_citizen_survey_number(raw_survey)
             parcel_term = self._parcel_term_for_district(raw_district, is_hindi=is_hindi)
-            district_txt = self._to_spoken_devanagari(raw_district) if is_hindi else raw_district
-            crop_txt = self._to_spoken_devanagari(raw_crop) if is_hindi else raw_crop
+            district_txt = (
+                self._to_spoken_devanagari(raw_district)
+                if is_hindi
+                else self._to_ascii_gsm_district(raw_district)
+            )
+            crop_txt = (
+                self._to_spoken_devanagari(raw_crop)
+                if is_hindi
+                else self._to_ascii_gsm_crop(raw_crop, is_hindi=False)
+            )
             parts = [badge]
             if record.get("amount"):
                 parts.append(f"₹{int(record['amount']):,}")
@@ -2012,24 +2077,18 @@ class MultichannelNotificationService:
             if wa_mobile
             else "this registered mobile number"
         )
-        mobile_en_plain = (
-            f"registered mobile number {wa_mobile}"
-            if wa_mobile
-            else "this registered mobile number"
-        )
         if is_hindi:
             return (
-                "🔍 *आवेदन स्टेटस (AgriStack Claim Status)*\n\n"
+                "🔍 *आवेदन स्टेटस*\n\n"
                 f"{mobile_hi} से जुड़ी किसान पहचान के लिए अभी कोई सक्रिय राहत "
-                "आवेदन दर्ज नहीं है।\n"
-                f"_No active crop loss relief claim was found for {mobile_en_plain}._\n\n"
+                "आवेदन दर्ज नहीं है।\n\n"
                 "• नया आवेदन करने के लिए *1* भेजें (या *जिला, फसल व खसरा/सर्वे नंबर* लिखें/बोलें)।\n"
                 f"• किसी अन्य फ़ोन से आवेदन कर रहे हैं? सहायता हेतु *{helpline}* पर कॉल करें।"
             )
         return (
             "🔍 *AgriStack Claim Status*\n\n"
             f"No active crop loss relief claim was found for {mobile_en} "
-            "(linked Farmer ID).\n"
+            "(linked Farmer ID).\n\n"
             "• Reply *1* (or share your *District, Crop & Khasra/Survey No.*) to apply.\n"
             f"• Applying from another phone? Dial toll-free {helpline} for assisted help."
         )
@@ -2051,16 +2110,10 @@ class MultichannelNotificationService:
             if wa_mobile
             else "this registered mobile number"
         )
-        mobile_en_plain = (
-            f"registered mobile number {wa_mobile}"
-            if wa_mobile
-            else "this registered mobile number"
-        )
         if is_hindi:
             return (
-                "ℹ️ *अपील हेतु कोई अस्वीकृत दावा नहीं (No Claim to Appeal)*\n\n"
-                f"{mobile_hi} पर अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n"
-                f"_No rejected claim was found for {mobile_en_plain}._\n\n"
+                "ℹ️ *अपील हेतु कोई अस्वीकृत दावा नहीं*\n\n"
+                f"{mobile_hi} पर अपील करने के लिए कोई अस्वीकृत आवेदन नहीं मिला।\n\n"
                 "• *1* — नया राहत आवेदन करें\n"
                 "• *2* — आवेदन का स्टेटस जानें\n"
                 f"• सहायता हेतु टोल-फ्री *{helpline}* पर कॉल करें।"

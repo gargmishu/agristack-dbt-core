@@ -2377,3 +2377,62 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
             assert "444" in multi_status_text
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_bilingual_whatsapp_cards_and_devanagari_auto_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies WhatsApp cards show user language + English and concrete Khasra examples."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. Devanagari input under en-IN header auto-detects Hindi -> Hindi + English card
+            devanagari_resp = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "en-IN"},
+                json={
+                    "session_id": "sess-bi-dev-1",
+                    "originating_phone_number": "+919812099701",
+                    "channel_message_id": "wamid.bi.dev1",
+                    "payload_type": "text",
+                    "text_body": "बरनाला, गेहूं, खसरा 432",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert devanagari_resp.status_code == HTTPStatus.OK
+            dev_text = devanagari_resp.json()["outbound_notification"]["formatted_message"]
+            assert "आवेदन स्वीकृत नहीं हो सका" in dev_text
+            assert "──────────" in dev_text
+            assert "Claim Not Approved" in dev_text
+            assert "Barnala · Wheat" in dev_text
+            assert "`104/2`" in dev_text
+            assert "`45/1B`" in dev_text
+
+            # 2. Pure English input under en-IN header -> English once without duplication
+            english_resp = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "en-IN"},
+                json={
+                    "session_id": "sess-bi-en-1",
+                    "originating_phone_number": "+919812099702",
+                    "channel_message_id": "wamid.bi.en1",
+                    "payload_type": "text",
+                    "text_body": "Barnala, Wheat, 432",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert english_resp.status_code == HTTPStatus.OK
+            en_text = english_resp.json()["outbound_notification"]["formatted_message"]
+            assert "Claim Not Approved" in en_text
+            assert "──────────" not in en_text
+            assert "`104/2`" in en_text
+    finally:
+        persistence_service.dispose()

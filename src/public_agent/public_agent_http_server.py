@@ -859,7 +859,7 @@ class PublicAgentHttpServer:
         ),
     ) -> JSONResponse:
         """Runs the Layer 2-4 intake pipeline and maps security errors to RFC 7807 responses."""
-        language_locale = self._resolve_language_locale(incoming_request)
+        language_locale = self._resolve_language_locale(incoming_request, validated_payload)
         attempt_count = self._resolve_attempt_count(
             incoming_request=incoming_request,
             session_id=str(validated_payload.session_id),
@@ -1123,15 +1123,30 @@ class PublicAgentHttpServer:
         return parsed_body
 
     @staticmethod
-    def _resolve_language_locale(incoming_request: Request) -> LanguageLocale:
-        """Extracts optional X-Language-Locale header or defaults to Hindi ('hi-IN')."""
+    def _resolve_language_locale(
+        incoming_request: Request,
+        validated_payload: (
+            WhatsAppIngressPayload
+            | IvrIngressPayload
+            | UssdIngressPayload
+            | SmsIngressPayload
+            | None
+        ) = None,
+    ) -> LanguageLocale:
+        """Resolves locale from X-Language-Locale header, auto-detecting Devanagari user input."""
         raw_locale = incoming_request.headers.get(_LANGUAGE_HEADER_NAME)
-        if raw_locale is None:
-            return LanguageLocale.HINDI
-        try:
-            return LanguageLocale(raw_locale.strip())
-        except ValueError:
-            return LanguageLocale.HINDI
+        resolved = LanguageLocale.HINDI
+        if raw_locale is not None:
+            try:
+                resolved = LanguageLocale(raw_locale.strip())
+            except ValueError:
+                resolved = LanguageLocale.HINDI
+
+        if resolved == LanguageLocale.ENGLISH and validated_payload is not None:
+            candidate_text = getattr(validated_payload, "text_body", None) or ""
+            if any("\u0900" <= char <= "\u097f" for char in candidate_text):
+                return LanguageLocale.HINDI
+        return resolved
 
     def _resolve_attempt_count(self, incoming_request: Request, session_id: str) -> int:
         """Resolves attempt count from X-Attempt-Count header or session extraction history."""

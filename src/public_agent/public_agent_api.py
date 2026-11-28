@@ -223,11 +223,21 @@ class PublicAgentApi:
             and orchestration_result.extracted_entities.is_adversarial_attempt
         )
 
+        effective_locale = intake.language_locale
+        if effective_locale == LanguageLocale.ENGLISH:
+            candidate_text = (
+                orchestration_result.extracted_entities.resolved_transcript
+                or intake.unprocessed_input_content
+                or ""
+            )
+            if any("\u0900" <= char <= "\u097f" for char in candidate_text):
+                effective_locale = LanguageLocale.HINDI
+
         return NotificationRequestPayload(
             session_id=intake.session_id,
             channel_type=intake.channel_type,
             governance_action=outcome.governance_action,
-            language_locale=intake.language_locale,
+            language_locale=effective_locale,
             disbursement_txn_id=outcome.disbursement_txn_id,
             disbursement_status=outcome.disbursement_status,
             escalation_case_id=outcome.escalation_case_id,

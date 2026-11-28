@@ -838,3 +838,42 @@ async def test_masked_mobile_display_and_season_preposition_across_channels(
         )
     )
     assert "4 1 0 2" in ivr_no_claim_mob.formatted_message
+
+
+@pytest.mark.asyncio
+async def test_bilingual_whatsapp_cards_and_khasra_examples(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verify Hindi WhatsApp cards pair Hindi + English and include concrete Khasra examples."""
+    hi_rejection = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_bi_rej1",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.AUTO_REJECT,
+            language_locale=LanguageLocale.HINDI,
+            rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+            verified_district="Barnala",
+            verified_crop_name="Wheat",
+            verified_survey_number="432",
+        )
+    )
+    assert "आवेदन स्वीकृत नहीं हो सका" in hi_rejection.formatted_message
+    assert "──────────" in hi_rejection.formatted_message
+    assert "Claim Not Approved" in hi_rejection.formatted_message
+    assert "`104/2`" in hi_rejection.formatted_message
+    assert "`45/1B`" in hi_rejection.formatted_message
+
+    en_rejection = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_bi_rej2",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.AUTO_REJECT,
+            language_locale=LanguageLocale.ENGLISH,
+            rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+            verified_district="Pune",
+            verified_crop_name="Onion",
+            verified_survey_number="999",
+        )
+    )
+    assert "──────────" not in en_rejection.formatted_message
+    assert "`124/2A`" in en_rejection.formatted_message
