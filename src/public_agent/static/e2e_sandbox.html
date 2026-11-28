@@ -1003,7 +1003,8 @@
       font-size: 12px;
     }
     .kv-label { color: var(--text-muted); }
-    .kv-val { font-family: var(--font-mono); font-size: 11.5px; word-break: break-all; }
+    .kv-val { font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: break-word; word-break: normal; }
+    .kv-val.mono-hash { overflow-wrap: anywhere; }
 
     .case-item {
       background: rgba(15, 23, 42, 0.65);
@@ -1093,7 +1094,7 @@
     <div class="brand">
       <span id="healthDot" class="health-dot" title="Checking /healthz..."></span>
       <div>
-        <div class="brand-title">AgriStack DBT Core</div>
+        <h1 class="brand-title" style="margin:0;">AgriStack DBT Core</h1>
         <div class="brand-sub">Kisan Sahayata • Choose Channel Mode</div>
       </div>
     </div>
@@ -1146,9 +1147,9 @@
           <button id="waClearChatBtn" type="button" class="wa-reset-btn" title="Start fresh chat">Reset</button>
         </div>
 
-        <div id="waMessages" class="wa-messages">
-          <div class="wa-encryption-banner">
-            🔒 Your phone number is tokenized in RAM via Zero-Trust HMAC-SHA256 and never stored in logs or databases.
+        <div id="waMessages" class="wa-messages" role="log" tabindex="0" aria-label="WhatsApp conversation history">
+          <div id="waPrivacyBanner" class="wa-encryption-banner">
+            🔒 आपकी निजता सुरक्षित है — आपका मोबाइल नंबर कभी भी लॉग या डेटाबेस में सेव नहीं किया जाता।
           </div>
         </div>
         <div id="waTyping" class="wa-typing">AgriStack Kisan Sahayata is verifying records...</div>
@@ -1187,21 +1188,21 @@
         </div>
         <div class="ivr-screen">
           <div class="ivr-caller-block">
-            <span class="ivr-badge">Kisan Fasal Rahat Helpline</span>
+            <span id="ivrBadge" class="ivr-badge">किसान फसल राहत हेल्पलाइन</span>
             <div class="ivr-number">1800-180-1551</div>
-            <div class="ivr-title">AgriStack Interactive Voice Response (IVR)</div>
-            <div id="ivrTimer" class="ivr-timer">Tap Call to connect</div>
+            <div id="ivrSubtitle" class="ivr-title">एग्रीस्टैक वॉइस हेल्पलाइन (IVR)</div>
+            <div id="ivrTimer" class="ivr-timer">कनेक्ट करने के लिए कॉल बटन दबाएं</div>
           </div>
 
           <div class="ivr-orb-stage">
             <div id="ivrOrb" class="ivr-orb">📞</div>
-            <div id="ivrStateLabel" class="ivr-state-label">Ready to place toll-free voice call</div>
+            <div id="ivrStateLabel" class="ivr-state-label">टोल-फ़्री वॉइस कॉल के लिए तैयार</div>
           </div>
 
           <div>
-            <div id="ivrCaptions" class="ivr-captions">
+            <div id="ivrCaptions" class="ivr-captions" role="log" tabindex="0" aria-label="IVR call captions">
               <div class="ivr-caption-line system">
-                Tap <strong>Call Helpline</strong> below. You will hear the IVR speak out loud and can speak directly into your microphone in Hindi, Hinglish, or English.
+                नीचे <strong>कॉल करें 1800-180-1551</strong> दबाएं। आप हिंदी, हिंग्लिश या अंग्रेज़ी में बोलकर फसल राहत आवेदन या स्टेटस जान सकते हैं।
               </div>
             </div>
             <div id="ivrFallbackBox" class="ivr-fallback-box">
@@ -1209,37 +1210,37 @@
                 id="ivrFallbackInput"
                 class="ivr-fallback-input"
                 type="text"
-                placeholder="Speak via text if mic is unavailable..."
+                placeholder="माइक न होने पर यहाँ बोलने वाला संदेश लिखें..."
               />
-              <button id="ivrFallbackSendBtn" type="button" class="ivr-fallback-send">Speak</button>
+              <button id="ivrFallbackSendBtn" type="button" class="ivr-fallback-send">बोलें</button>
             </div>
           </div>
 
           <div class="ivr-controls">
             <button id="ivrStartCallBtn" type="button" class="ivr-call-start-btn">
               <span>📞</span>
-              <span>Call 1800-180-1551</span>
+              <span id="ivrStartCallLabel">कॉल करें 1800-180-1551</span>
             </button>
 
             <div id="ivrActiveControls" class="ivr-active-controls">
               <button id="ivrMuteTtsBtn" type="button" class="ivr-ctrl-btn">
                 <span id="ivrSpeakerIcon" class="ivr-ctrl-icon">🔊</span>
-                <span id="ivrSpeakerLabel">Speaker On</span>
+                <span id="ivrSpeakerLabel">स्पीकर चालू</span>
               </button>
 
               <button id="ivrMicBtn" type="button" class="ivr-ctrl-btn primary-mic">
                 <span id="ivrMicIcon" class="ivr-ctrl-icon">🎤</span>
-                <span id="ivrMicLabel">Tap to Speak</span>
+                <span id="ivrMicLabel">बोलें</span>
               </button>
 
               <button id="ivrToggleFallbackBtn" type="button" class="ivr-ctrl-btn">
                 <span class="ivr-ctrl-icon">⌨️</span>
-                <span>Type Speech</span>
+                <span id="ivrTypeSpeechLabel">लिखकर बोलें</span>
               </button>
 
               <button id="ivrHangupBtn" type="button" class="ivr-ctrl-btn hangup">
                 <span class="ivr-ctrl-icon">📕</span>
-                <span>End Call</span>
+                <span id="ivrHangupLabel">कॉल काटें</span>
               </button>
             </div>
           </div>
@@ -1297,14 +1298,17 @@
           <span>AIRTEL • SMS</span>
           <span class="live-clock">10:30</span>
         </div>
-        <div class="sms-header">
-          <div class="sms-avatar">GOV</div>
-          <div>
-            <div class="sms-title">51969 • AgriStack SMS</div>
-            <div class="sms-sub">2-Way GoI Sandbox Shortcode (160-char SMS)</div>
+        <div class="sms-header" style="justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="sms-avatar">GOV</div>
+            <div>
+              <div class="sms-title">51969 • AgriStack SMS</div>
+              <div id="smsHeaderSub" class="sms-sub">2-Way Government Shortcode • 160-char SMS</div>
+            </div>
           </div>
+          <button id="smsClearChatBtn" type="button" class="mini-btn" style="background:#e2e8f0;color:#0f172a;border-color:#cbd5e1;" title="Start fresh SMS thread">Reset</button>
         </div>
-        <div id="smsMessages" class="sms-messages"></div>
+        <div id="smsMessages" class="sms-messages" role="log" tabindex="0" aria-label="SMS message history"></div>
         <div class="sms-composer">
           <div class="sms-input-row">
             <input
@@ -1312,7 +1316,7 @@
               class="sms-input"
               type="text"
               maxlength="320"
-              placeholder="Send SMS to 51969 (e.g. Sangrur, Rice, 104/2)..."
+              placeholder="51969 par SMS bhejen (jaise Sangrur, Dhan, 104/2)..."
               autocomplete="off"
             />
             <button id="smsSendBtn" type="button" class="circle-btn" style="background:#2563eb;color:#fff;">↑</button>
@@ -1345,19 +1349,21 @@
         <p class="drawer-hint">Presenter reference — unregistered Khasra numbers or cross-district mismatches fail closed.</p>
         <div class="kv-grid">
           <span class="kv-label">Verified (Approve)</span>
-          <span class="kv-val">Sangrur · 104/2 (Chhajli, 1.4 ha, ₹23,800) | Karnal · 45/1B (Sultanpur, 1.5 ha, ₹25,500) | Pune · Survey 124/2A (Uruli Kanchan, 1.2 ha, ₹20,400)</span>
+          <span class="kv-val">Sangrur · 104/2 (Chhajli, Paddy/Rice, 1.4 ha, ₹23,800) | Karnal · 45/1B (Sultanpur, Paddy/Rice, 1.5 ha, ₹25,500) | Pune · Survey 124/2A (Uruli Kanchan, Onion/Sugarcane/Paddy, 1.2 ha, ₹20,400)</span>
           <span class="kv-label">Officer Review</span>
-          <span class="kv-val">Karnal · 202/1B (DCS Pending) | DCS-PLOT-DISPUTED-303 (Pune) | or reply "pata nahi"</span>
+          <span class="kv-val">Karnal · 202/1B (DCS Pending, 1.3 ha, ₹22,100) | DCS-PLOT-DISPUTED-303 (Pune, 1.2 ha, ₹20,400) | or reply "pata nahi"</span>
           <span class="kv-label">Rejected</span>
           <span class="kv-val">Nashik · Survey 99/4C (not entitled) | USSD 306 | any unregistered parcel (e.g. 445)</span>
           <span class="kv-label">USSD Codes</span>
           <span class="kv-val">104 (Sangrur 104/2) | 101 (Karnal 45/1B) | 202 (Karnal 202/1B Pending) | 124 (Pune 124/2A)</span>
+          <span class="kv-label">Privacy Model</span>
+          <span class="kv-val">Zero-Trust RAM HMAC-SHA256 phone tokenization (0 cleartext PII in logs or ledger)</span>
         </div>
       </div>
 
       <div class="drawer-card">
         <h3>Latest Turn AI Extraction (Dynamic)</h3>
-        <p class="drawer-hint">Shows the exact entities parsed from your latest spoken or typed message (zero hardcoded plots).</p>
+        <p class="drawer-hint">Shows the exact intent and entities parsed dynamically from your latest spoken or typed message.</p>
         <div id="latestTurnSummary" class="kv-grid">
           <span class="kv-label">Status</span>
           <span class="kv-val">Waiting for citizen interaction...</span>
@@ -1366,14 +1372,15 @@
 
       <div class="drawer-card">
         <h3>District Officer Review Queue</h3>
-        <p class="drawer-hint">Ambiguous, appealed, or low-confidence claims wait here for human officer adjudication.</p>
+        <p class="drawer-hint">Ambiguous, appealed, or pending-survey claims wait here for auditable officer adjudication with mandatory remarks.</p>
         <div id="stagedCasesContainer" class="drawer-hint">No claims currently awaiting officer review.</div>
       </div>
 
       <div class="drawer-card">
-        <h3>NPCI Bank Treasury Settlement</h3>
+        <h3>Simulated NPCI / Bank Clearing Webhook</h3>
+        <p class="drawer-hint" style="color:#93c5fd;">External PFMS/NPCI bank settlement callback simulator (separate from District Officer authority).</p>
         <p id="npciHint" class="drawer-hint">
-          No approved payout is awaiting bank settlement right now. Once a claim is approved, you can simulate the farmer's bank confirming the ₹15,000 Aadhaar DBT transfer here.
+          No approved payout is awaiting bank settlement right now. Once a claim is approved, you can simulate the farmer's bank confirming the statutory SDRF Aadhaar DBT transfer here.
         </p>
         <button id="npciSettleBtn" type="button" class="npci-settle-btn" disabled>
           No Active Approved Payout
@@ -1460,6 +1467,7 @@
       ivrSessionId: generateSessionId("sess-ivr"),
       smsSessionId: generateSessionId("sess-sms"),
       activeSettlementTxnId: null,
+      activeSettlementAmount: null,
       settledTxnIds: new Set(),
       waRecording: false,
       waMediaRecorder: null,
@@ -1509,11 +1517,28 @@
         .replace(/"/g, "&quot;");
     }
 
+    function formatInr(amount) {
+      if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) {
+        return "statutory SDRF";
+      }
+      return `₹${Math.round(amount).toLocaleString("en-IN")}`;
+    }
+
+    function formatMaskedSimSuffix(phone) {
+      const digits = String(phone || "").replace(/\D/g, "");
+      const last4 = digits.slice(-4);
+      return last4.length === 4 ? `••••••${last4}` : "";
+    }
+
     function formatWhatsAppMarkdown(text) {
       return escapeHtml(text)
         .replace(/\*([^*]+)\*/g, "<strong>$1</strong>")
         .replace(/(^|[\s(>])_([^_\n]+)_(?=[\s.,!?:;)<]|$)/g, "$1<em>$2</em>")
-        .replace(/`([^`]+)`/g, "<code style='background:rgba(0,0,0,0.07);padding:1px 4px;border-radius:4px;font-family:monospace;'>$1</code>")
+        .replace(/`([^`]+)`/g, (_match, inner) => {
+          const isShortId = inner.length <= 24 && !inner.includes(" ");
+          const nowrap = isShortId ? "white-space:nowrap;display:inline-block;" : "";
+          return `<code style='background:rgba(0,0,0,0.07);padding:1px 4px;border-radius:4px;font-family:monospace;${nowrap}'>${inner}</code>`;
+        })
         .replace(/\n/g, "<br/>");
     }
 
@@ -1641,22 +1666,156 @@
       document.getElementById("phoneFrame").classList.toggle("feature-phone-mode", targetMode === "ussd");
     }
 
+    function applyUiLocaleToAllChannels(forceResetFreshThreads = false) {
+      const isHindi = getLanguageLocale() === "hi-IN";
+
+      // WhatsApp chrome & privacy banner
+      const waSub = document.getElementById("waSubtitle");
+      if (waSub) {
+        waSub.textContent = isHindi
+          ? "आधिकारिक सरकारी हेल्पलाइन • टेक्स्ट या वॉइस नोट"
+          : "Official Govt Helpline • Text or Voice Note";
+      }
+      const waInput = document.getElementById("waTextInput");
+      if (waInput) {
+        waInput.placeholder = isHindi
+          ? "हिंदी, हिंग्लिश या अंग्रेज़ी में लिखें..."
+          : "Message in English, Hindi, or Hinglish...";
+      }
+      const waPrivacy = document.getElementById("waPrivacyBanner");
+      if (waPrivacy) {
+        waPrivacy.textContent = isHindi
+          ? "🔒 आपकी निजता सुरक्षित है — आपका मोबाइल नंबर गोपनीय रूप से सुरक्षित रखा जाता है और कभी सादे रूप में सेव नहीं होता।"
+          : "🔒 Privacy protected — your mobile number is safeguarded via one-way tokenization and never saved in cleartext.";
+      }
+      const waResetBtn = document.getElementById("waClearChatBtn");
+      if (waResetBtn) waResetBtn.textContent = isHindi ? "रीसेट" : "Reset";
+      const smsResetBtn = document.getElementById("smsClearChatBtn");
+      if (smsResetBtn) smsResetBtn.textContent = isHindi ? "रीसेट" : "Reset";
+      const waMessages = document.getElementById("waMessages");
+      if (forceResetFreshThreads || (waMessages && !waMessages.querySelector(".wa-bubble.outgoing"))) {
+        resetWhatsAppThread();
+      }
+
+      // IVR chrome (when not actively mid-call)
+      const ivrBadge = document.getElementById("ivrBadge");
+      const ivrSubtitle = document.getElementById("ivrSubtitle");
+      const ivrStartLabel = document.getElementById("ivrStartCallLabel");
+      const ivrFallbackInput = document.getElementById("ivrFallbackInput");
+      const ivrFallbackSendBtn = document.getElementById("ivrFallbackSendBtn");
+      const ivrSpeakerLabel = document.getElementById("ivrSpeakerLabel");
+      const ivrMicLabel = document.getElementById("ivrMicLabel");
+      const ivrTypeSpeechLabel = document.getElementById("ivrTypeSpeechLabel");
+      const ivrHangupLabel = document.getElementById("ivrHangupLabel");
+      if (ivrBadge) ivrBadge.textContent = isHindi ? "किसान फसल राहत हेल्पलाइन" : "Kisan Fasal Rahat Helpline";
+      if (ivrSubtitle) ivrSubtitle.textContent = isHindi ? "एग्रीस्टैक वॉइस हेल्पलाइन (IVR)" : "AgriStack Interactive Voice Helpline (IVR)";
+      if (ivrStartLabel) ivrStartLabel.textContent = isHindi ? "कॉल करें 1800-180-1551" : "Call 1800-180-1551";
+      if (ivrFallbackInput) {
+        ivrFallbackInput.placeholder = isHindi
+          ? "माइक न होने पर यहाँ बोलने वाला संदेश लिखें..."
+          : "Type spoken words here if mic is unavailable...";
+      }
+      if (ivrFallbackSendBtn) ivrFallbackSendBtn.textContent = isHindi ? "बोलें" : "Speak";
+      if (ivrSpeakerLabel) {
+        ivrSpeakerLabel.textContent = state.ivrSpeakerMuted
+          ? (isHindi ? "म्यूट" : "Muted")
+          : (isHindi ? "स्पीकर चालू" : "Speaker On");
+      }
+      if (ivrMicLabel && !state.ivrListening) ivrMicLabel.textContent = isHindi ? "बोलें" : "Tap to Speak";
+      if (ivrTypeSpeechLabel) ivrTypeSpeechLabel.textContent = isHindi ? "लिखकर बोलें" : "Type Speech";
+      if (ivrHangupLabel) ivrHangupLabel.textContent = isHindi ? "कॉल काटें" : "End Call";
+      if (!state.ivrInCall) {
+        const ivrTimer = document.getElementById("ivrTimer");
+        const ivrStateLabel = document.getElementById("ivrStateLabel");
+        const ivrCaptions = document.getElementById("ivrCaptions");
+        if (ivrTimer) ivrTimer.textContent = isHindi ? "कनेक्ट करने के लिए कॉल बटन दबाएं" : "Tap Call 1800-180-1551 to connect";
+        if (ivrStateLabel) ivrStateLabel.textContent = isHindi ? "टोल-फ़्री वॉइस कॉल के लिए तैयार" : "Ready to place toll-free voice call";
+        if (ivrCaptions) {
+          ivrCaptions.innerHTML = isHindi
+            ? '<div class="ivr-caption-line system">नीचे <strong>कॉल करें 1800-180-1551</strong> दबाएं। आप हिंदी, हिंग्लिश या अंग्रेज़ी में बोलकर फसल राहत आवेदन या स्टेटस जान सकते हैं।</div>'
+            : '<div class="ivr-caption-line system">Tap <strong>Call 1800-180-1551</strong> below. You can speak in English, Hindi, or Hinglish to apply for crop relief or check claim status.</div>';
+        }
+      }
+
+      // SMS chrome & welcome
+      const smsInput = document.getElementById("smsTextInput");
+      if (smsInput) {
+        smsInput.placeholder = isHindi
+          ? "SMS bhejen: Sangrur, Dhan, 104/2"
+          : "SMS: Sangrur, Rice, 104/2 or STATUS";
+      }
+      const smsCounter = document.getElementById("smsCharCounter");
+      if (smsCounter && smsInput) {
+        smsCounter.textContent = isHindi
+          ? `${smsInput.value.length} / 160 अक्षर`
+          : `${smsInput.value.length} / 160 chars`;
+      }
+      const smsMessages = document.getElementById("smsMessages");
+      if (forceResetFreshThreads || (smsMessages && !smsMessages.querySelector(".sms-bubble.outgoing"))) {
+        resetSmsThread();
+      }
+
+      // USSD screen
+      if (state.ussdStage !== "RESULT") {
+        renderUssdScreen();
+      }
+    }
+
+    function resetWhatsAppThread(simNoteText = "") {
+      const isHindi = getLanguageLocale() === "hi-IN";
+      const container = document.getElementById("waMessages");
+      const privacyCopy = isHindi
+        ? "🔒 आपकी निजता सुरक्षित है — आपका मोबाइल नंबर गोपनीय रूप से सुरक्षित रखा जाता है और कभी सादे रूप में सेव नहीं होता।"
+        : "🔒 Privacy protected — your mobile number is safeguarded via one-way tokenization and never saved in cleartext.";
+      container.innerHTML = `<div id="waPrivacyBanner" class="wa-encryption-banner">${escapeHtml(privacyCopy)}</div>`;
+      if (simNoteText) {
+        addWhatsAppSystemNote(simNoteText);
+      }
+      seedInitialWhatsAppWelcome();
+    }
+
+    function resetSmsThread() {
+      const isHindi = getLanguageLocale() === "hi-IN";
+      const container = document.getElementById("smsMessages");
+      container.innerHTML = "";
+      const welcomeSms = isHindi
+        ? "AgriStack Kisan Sahayata (51969): Aavedan hetu Zila, Fasal aur Khasra/Survey bhejen (jaise Sangrur, Dhan, 104/2), ya STATUS likhen."
+        : "AgriStack Kisan Helpline (51969): Send District, Crop & Khasra/Survey No. (e.g. Sangrur, Rice, 104/2) to apply, or reply STATUS.";
+      addSmsBubble(welcomeSms, "incoming");
+    }
+
     function rotateNewFarmerSim() {
+      if (state.ivrInCall) {
+        endIvrCall();
+      }
       const randomSuffix = Math.floor(10000000 + Math.random() * 89999999);
-      document.getElementById("farmerPhoneInput").value = `+9198${randomSuffix}`;
+      const nextPhone = `+9198${randomSuffix}`;
+      document.getElementById("farmerPhoneInput").value = nextPhone;
       state.whatsappSessionId = generateSessionId("sess-wa");
       state.ivrSessionId = generateSessionId("sess-ivr");
       state.smsSessionId = generateSessionId("sess-sms");
       state.activeSettlementTxnId = null;
+      state.activeSettlementAmount = null;
       updateNpciSettlementCard();
-      addWhatsAppSystemNote("Switched to new Farmer SIM. Ready for a fresh subsidy conversation.");
-      addSmsBubble("AgriStack: Switched SIM. Send crop & district (e.g. 'Sangrur mein chawal kharab ho gayi') or 'status'.", "incoming");
+      const maskedSim = formatMaskedSimSuffix(nextPhone);
+      const isHindi = getLanguageLocale() === "hi-IN";
+      const simNote = isHindi
+        ? `नया किसान सिम सक्रिय (${maskedSim}) — नए आवेदन के लिए तैयार।`
+        : `Active Farmer SIM switched (${maskedSim}) — ready for a fresh conversation.`;
+      resetWhatsAppThread(simNote);
+      resetSmsThread();
+      resetUssdToDial();
+      const summaryBox = document.getElementById("latestTurnSummary");
+      if (summaryBox) {
+        summaryBox.innerHTML = '<span class="kv-label">Status</span><span class="kv-val">Waiting for citizen interaction...</span>';
+      }
     }
 
     /* =====================================================================
        1. WHATSAPP LOGIC (Text + Voice Note Recording & Playback)
        ===================================================================== */
     function appendWhatsAppTextBubble(text, direction) {
+      updateClocks();
       const container = document.getElementById("waMessages");
       const bubble = document.createElement("div");
       bubble.className = `wa-bubble ${direction}`;
@@ -1694,7 +1853,7 @@
     function seedInitialWhatsAppWelcome() {
       const isHindi = getLanguageLocale() === "hi-IN";
       const welcome = isHindi
-        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*एग्रीस्टैक किसान सहायता* में आपका स्वागत है।\n\nआप *टाइप करके* या *🎤 वॉइस नोट बोलकर* फसल नुकसान राहत का आवेदन कर सकते हैं या अपने आवेदन का स्टेटस जान सकते हैं।\n\n💡 _उदाहरण: \"संगरूर में मेरी धान की फसल खराब हो गई, खसरा 104/2\"_\n• नया आवेदन: *1* भेजें · स्टेटस: *2* भेजें · अपील: *3* भेजें"
+        ? "🙏 *नमस्ते किसान भाई/बहन!*\n*एग्रीस्टैक किसान सहायता* में आपका स्वागत है।\n\nफसल नुकसान राहत आवेदन के लिए *टाइप करके* या *🎤 वॉइस नोट बोलकर* अपना *जिला, खराब फसल व खसरा/सर्वे नंबर* भेजें या स्टेटस जानें।\n\n💡 _उदाहरण: \"संगरूर में मेरी धान की फसल खराब हो गई, खसरा 104/2\"_\n• नया आवेदन: *1* भेजें · स्टेटस: *2* भेजें · अपील: *3* भेजें"
         : "🙏 *Welcome to AgriStack Kisan Sahayata!*\n\nSend a *text message* or record a *🎤 voice note* with your district, damaged crop, and Khasra/survey number to apply for crop loss relief or check your claim status.\n\n💡 _Example: \"District Sangrur, Rice crop damaged, Khasra 104/2\"_\n• Reply *1* to apply · *2* for claim status · *3* to file an appeal";
       appendWhatsAppTextBubble(welcome, "incoming");
     }
@@ -1878,10 +2037,13 @@
       const box = document.getElementById("ivrCaptions");
       const line = document.createElement("div");
       line.className = `ivr-caption-line ${role}`;
-      const prefix = role === "system" ? "🤖 IVR: " : "🧑‍🌾 You: ";
+      const isHindi = getLanguageLocale() === "hi-IN";
+      const prefix = role === "system"
+        ? (isHindi ? "हेल्पलाइन (IVR): " : "Helpline (IVR): ")
+        : (isHindi ? "आप: " : "You: ");
       line.textContent = `${prefix}${text}`;
       box.appendChild(line);
-      box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     }
 
     function speakIvrPromptOutLoud(textToSpeak) {
@@ -1945,8 +2107,8 @@
 
       const isHindi = getLanguageLocale() === "hi-IN";
       const greeting = isHindi
-        ? "नमस्ते, एग्रीस्टैक किसान सहायता हेल्पलाइन में आपका स्वागत है। कृपया अपने जिले, खराब हुई फसल और खसरा नंबर की जानकारी बताएं।"
-        : "Welcome to the AgriStack Kisan Helpline. Please state your district, damaged crop name, and Khasra or survey number, or ask for your claim status.";
+        ? "नमस्ते, एग्रीस्टैक किसान सहायता हेल्पलाइन में आपका स्वागत है। फसल राहत आवेदन के लिए अपना जिला, फसल और खसरा या सर्वे नंबर बोलें, स्टेटस के लिए 'स्टेटस' बोलें, या अपील के लिए 'अपील' बोलें।"
+        : "Welcome to the AgriStack Kisan Helpline. Please speak your district, damaged crop name, and Khasra or survey number to apply, say 'status' for claim status, or say 'appeal' to appeal a rejected claim.";
       addIvrCaption(greeting, "system");
       await speakIvrPromptOutLoud(greeting);
     }
@@ -2101,17 +2263,17 @@
       if (state.ussdStage === "DIAL") {
         body.textContent = isHindi
           ? "AgriStack Kisan DBT ke liye *147# dial karke CALL dabayen."
-          : "Dial *147# (Sandbox) and press CALL to access AgriStack Kisan DBT.";
+          : "Dial *147# and press CALL to access AgriStack Kisan DBT.";
         leftHint.textContent = "CALL";
         rightHint.textContent = "CLEAR";
       } else if (state.ussdStage === "MENU_INTENT") {
         body.textContent = isHindi
-          ? "AgriStack Kisan Rahat (*147# Demo)\n" +
+          ? "AgriStack Kisan Rahat (*147#)\n" +
             "1. Fasal Rahat Aavedan (Kharif 2026)\n" +
             "2. Aavedan Status Janen\n" +
             "3. Na-Manzur Dawe Par Appeal\n" +
             "9. Change Language (English)"
-          : "AgriStack Kisan Relief (*147# Demo)\n" +
+          : "AgriStack Kisan Relief (*147#)\n" +
             "1. Apply Relief (Kharif 2026)\n" +
             "2. Check Claim Status\n" +
             "3. File Rejection Appeal\n" +
@@ -2220,6 +2382,7 @@
           const langSelect = document.getElementById("localeSelect");
           if (langSelect) {
             langSelect.value = langSelect.value === "hi-IN" ? "en-IN" : "hi-IN";
+            applyUiLocaleToAllChannels(false);
           }
           inputEl.textContent = "";
           renderUssdScreen();
@@ -2320,7 +2483,8 @@
         }
         const cropInfo = USSD_KHARIF_CROPS[state.ussdCropDigit];
         const backendCropCode = cropInfo ? cropInfo.code : "1";
-        await executeUssdNetworkSession(`${state.ussdIntentDigit}*${backendCropCode}*${val}`);
+        const districtDigit = state.ussdDistrictDigit || "1";
+        await executeUssdNetworkSession(`${state.ussdIntentDigit}*${backendCropCode}*${districtDigit}*${val}`);
       }
     }
 
@@ -2363,6 +2527,7 @@
       bubble.textContent = text;
       container.appendChild(bubble);
       container.scrollTop = container.scrollHeight;
+      requestAnimationFrame(() => { container.scrollTop = container.scrollHeight; });
     }
 
     async function sendSmsMessage() {
@@ -2418,17 +2583,23 @@
         : "CLEAN PASS ✓";
       const securityColor = isAdversarial ? "#f87171" : "#34d399";
 
+      const isStatusLookup = extracted.application_intent === "check_status";
+      const entityLabel = isStatusLookup ? "Saved Claim" : "Entities";
+      const decisionLabel = isStatusLookup ? "Saved Status" : "Decision";
+      const decisionValue = isStatusLookup
+        ? `${outcome.eligibility_status || outcome.governance_action}${outcome.disbursement_status ? " (" + outcome.disbursement_status + ")" : ""}`
+        : outcome.governance_action;
       box.innerHTML = `
         <span class="kv-label">Security</span>
         <span class="kv-val" style="color:${securityColor};">${escapeHtml(securityVerdict)}</span>
         <span class="kv-label">Intent</span>
         <span class="kv-val">${escapeHtml(extracted.application_intent)}</span>
-        <span class="kv-label">Entities</span>
+        <span class="kv-label">${escapeHtml(entityLabel)}</span>
         <span class="kv-val">${escapeHtml(entityPairs)}</span>
-        <span class="kv-label">Decision</span>
-        <span class="kv-val">${escapeHtml(outcome.governance_action)}</span>
+        <span class="kv-label">${escapeHtml(decisionLabel)}</span>
+        <span class="kv-val">${escapeHtml(decisionValue)}</span>
         <span class="kv-label">HMAC Token</span>
-        <span class="kv-val">${escapeHtml(tokenShort)}</span>
+        <span class="kv-val mono-hash">${escapeHtml(tokenShort)}</span>
       `;
     }
 
@@ -2436,6 +2607,7 @@
       const hintEl = document.getElementById("npciHint");
       const btnEl = document.getElementById("npciSettleBtn");
       const txnId = state.activeSettlementTxnId;
+      const amountLabel = formatInr(state.activeSettlementAmount);
 
       if (!txnId || state.settledTxnIds.has(txnId)) {
         btnEl.disabled = true;
@@ -2443,14 +2615,14 @@
           ? `✓ Bank Transfer Settled (${txnId})`
           : "No Active Approved Payout";
         hintEl.textContent = txnId && state.settledTxnIds.has(txnId)
-          ? `NPCI APBS bank confirmation completed for ${txnId}.`
-          : "No approved payout is awaiting bank settlement right now. Once a claim is approved, you can simulate the farmer's bank confirming the ₹15,000 Aadhaar DBT transfer here.";
+          ? `NPCI APBS bank confirmation completed for ${txnId} (${amountLabel}).`
+          : "No approved payout is awaiting bank settlement right now. Once a claim is approved, you can simulate the farmer's bank confirming the statutory SDRF Aadhaar DBT transfer here.";
         return;
       }
 
       btnEl.disabled = false;
-      btnEl.textContent = `Confirm NPCI Bank Credit (${txnId})`;
-      hintEl.textContent = `Approved payout ${txnId} is queued for bank clearing. Click below to simulate the farmer's bank confirming the ₹15,000 Aadhaar credit.`;
+      btnEl.textContent = `Confirm NPCI Bank Credit (${txnId} · ${amountLabel})`;
+      hintEl.textContent = `Approved payout ${txnId} (${amountLabel}) is queued for bank clearing. Click below to simulate the farmer's bank confirming the ${amountLabel} Aadhaar credit.`;
     }
 
     async function triggerNpciSettlement() {
@@ -2506,32 +2678,48 @@
         const entitiesText = Object.entries(item.extracted_entities || {})
           .map(([k, v]) => `${k}: ${v}`)
           .join(", ") || "none";
+        const reasonLabel = item.review_reason_label || item.escalation_reason;
+        const estimatedAmount = typeof item.estimated_sdrf_amount_inr === "number"
+          ? item.estimated_sdrf_amount_inr
+          : 17000.0;
+        const parcelParts = [
+          item.masked_farmer_id ? `Farmer: ${item.masked_farmer_id}` : "",
+          item.verified_village ? `Village: ${item.verified_village}` : "",
+          item.verified_land_area_ha ? `${item.verified_land_area_ha} ha (SDRF ₹17,000/ha)` : ""
+        ].filter(Boolean).join(" · ");
         card.innerHTML = `
-          <div><strong>${escapeHtml(item.escalation_case_id)}</strong> • <span style="color:#fbbf24;">${escapeHtml(item.escalation_reason)}</span></div>
+          <div><strong>${escapeHtml(item.escalation_case_id)}</strong> • <span style="color:#fbbf24;">${escapeHtml(reasonLabel)}</span></div>
+          ${parcelParts ? `<div style="color:#93c5fd;font-size:11.5px;">${escapeHtml(parcelParts)}</div>` : ""}
           <div style="color:#cbd5e1;">Input: "${escapeHtml(item.unprocessed_input_content)}"</div>
           <div style="color:#94a3b8;">Entities: ${escapeHtml(entitiesText)}</div>
+          <input type="text" class="auth-input officer-remark-input" aria-label="Officer adjudication remark" value="Verified Jamabandi RoR &amp; field patwari crop-loss inspection" style="margin-top:4px;font-size:11px;padding:5px 8px;" />
           <div class="case-actions">
-            <button type="button" class="btn-approve">✓ Approve (₹15,000)</button>
+            <button type="button" class="btn-approve">✓ Approve (${escapeHtml(formatInr(estimatedAmount))})</button>
             <button type="button" class="btn-reject">✕ Reject Claim</button>
           </div>
         `;
+        const remarkInput = card.querySelector(".officer-remark-input");
         const [approveBtn, rejectBtn] = card.querySelectorAll("button");
-        approveBtn.addEventListener("click", () => submitOfficerDecision(item.escalation_case_id, true));
-        rejectBtn.addEventListener("click", () => submitOfficerDecision(item.escalation_case_id, false));
+        approveBtn.addEventListener("click", () => submitOfficerDecision(item.escalation_case_id, true, estimatedAmount, remarkInput ? remarkInput.value.trim() : ""));
+        rejectBtn.addEventListener("click", () => submitOfficerDecision(item.escalation_case_id, false, null, remarkInput ? remarkInput.value.trim() : ""));
         container.appendChild(card);
       });
     }
 
-    async function submitOfficerDecision(caseId, isApprove) {
+    async function submitOfficerDecision(caseId, isApprove, approvedAmountInr = 17000.0, customRemark = "") {
+      const resolvedAmount = isApprove && typeof approvedAmountInr === "number" && approvedAmountInr > 0
+        ? approvedAmountInr
+        : 17000.0;
+      const defaultNote = isApprove
+        ? "Verified farmer landholding and crop damage records during district review."
+        : "Insufficient supporting crop loss verification after manual district check.";
       const payload = {
         escalation_case_id: caseId,
         reviewer_id: "OFFICER-DISTRICT-101",
         governance_action: isApprove ? "MANUAL_APPROVE" : "MANUAL_REJECT",
-        approved_amount: isApprove ? 15000.0 : null,
+        approved_amount: isApprove ? resolvedAmount : null,
         rejection_reason: isApprove ? null : "INSUFFICIENT_DOCUMENTATION",
-        review_notes: isApprove
-          ? "Verified farmer landholding and crop damage records during district review."
-          : "Insufficient supporting crop loss verification after manual district check.",
+        review_notes: customRemark || defaultNote,
         reviewed_at: new Date().toISOString()
       };
       if (isApprove) delete payload.rejection_reason;
@@ -2545,6 +2733,7 @@
       const data = await resp.json();
       if (resp.ok && data.disbursement_txn_id) {
         state.activeSettlementTxnId = data.disbursement_txn_id;
+        state.activeSettlementAmount = resolvedAmount;
         updateNpciSettlementCard();
       }
       await refreshLedgerAndCases();
@@ -2552,12 +2741,15 @@
 
     function renderFunnelLedger(rows) {
       const tbody = document.getElementById("ledgerTableBody");
-      if (!rows.length) {
+      const visibleRows = (rows || []).filter(
+        (row) => Boolean(row.application_status) || Number(row.total_conversational_turns) > 0
+      );
+      if (!visibleRows.length) {
         tbody.innerHTML = '<tr><td colspan="4" class="drawer-hint">No sessions recorded yet.</td></tr>';
         return;
       }
       tbody.innerHTML = "";
-      rows.forEach((row) => {
+      visibleRows.forEach((row) => {
         const tr = document.createElement("tr");
         const claimId = row.claim_id ? String(row.claim_id) : "";
         if (claimId) tr.className = "ledger-row-clickable";
@@ -2567,7 +2759,7 @@
           : row.session_status;
         tr.innerHTML = `
           <td>${escapeHtml(row.ingress_channel)}</td>
-          <td>${escapeHtml(row.total_conversational_turns)}</td>
+          <td>${escapeHtml(row.total_conversational_turns ?? "—")}</td>
           <td>${escapeHtml(locCrop)}</td>
           <td>${escapeHtml(statusLabel)}</td>
         `;
@@ -2593,10 +2785,22 @@
     async function handlePostTurnSync(result) {
       renderLatestTurnSummary(result);
       const outcome = result.governance_outcome || {};
+      const callbackStatus = String(
+        (result.disbursement_callback && result.disbursement_callback.disbursement_status)
+        || outcome.disbursement_status
+        || ""
+      ).toUpperCase();
       if (outcome.disbursement_txn_id) {
         state.activeSettlementTxnId = outcome.disbursement_txn_id;
+        if (typeof result.approved_amount === "number" && result.approved_amount > 0) {
+          state.activeSettlementAmount = result.approved_amount;
+        }
+        if (callbackStatus === "SUCCESS") {
+          state.settledTxnIds.add(outcome.disbursement_txn_id);
+        }
       } else if (!result.requires_reprompt) {
         state.activeSettlementTxnId = null;
+        state.activeSettlementAmount = null;
       }
       updateNpciSettlementCard();
       await refreshLedgerAndCases();
@@ -2614,7 +2818,7 @@
        ===================================================================== */
     function initCitizenExperienceApp() {
       updateClocks();
-      setInterval(updateClocks, 15000);
+      setInterval(updateClocks, 5000);
       if ("speechSynthesis" in window) {
         window.speechSynthesis.getVoices();
       }
@@ -2629,7 +2833,7 @@
 
       document.getElementById("newFarmerBtn").addEventListener("click", rotateNewFarmerSim);
       document.getElementById("localeSelect").addEventListener("change", () => {
-        if (state.ussdStage !== "RESULT") renderUssdScreen();
+        applyUiLocaleToAllChannels(false);
       });
 
       // WhatsApp events
@@ -2654,9 +2858,8 @@
         }
       });
       document.getElementById("waClearChatBtn").addEventListener("click", () => {
-        document.getElementById("waMessages").innerHTML = "";
         state.whatsappSessionId = generateSessionId("sess-wa");
-        seedInitialWhatsAppWelcome();
+        resetWhatsAppThread();
       });
 
       // IVR events
@@ -2713,7 +2916,10 @@
       // SMS events
       const smsInput = document.getElementById("smsTextInput");
       smsInput.addEventListener("input", () => {
-        document.getElementById("smsCharCounter").textContent = `${smsInput.value.length} / 160 chars`;
+        const isHindi = getLanguageLocale() === "hi-IN";
+        document.getElementById("smsCharCounter").textContent = isHindi
+          ? `${smsInput.value.length} / 160 अक्षर`
+          : `${smsInput.value.length} / 160 chars`;
       });
       smsInput.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") {
@@ -2722,6 +2928,10 @@
         }
       });
       document.getElementById("smsSendBtn").addEventListener("click", sendSmsMessage);
+      document.getElementById("smsClearChatBtn").addEventListener("click", () => {
+        state.smsSessionId = generateSessionId("sess-sms");
+        resetSmsThread();
+      });
 
       // Officer Drawer events
       const openDrawer = () => {
@@ -2739,10 +2949,8 @@
       document.getElementById("npciSettleBtn").addEventListener("click", triggerNpciSettlement);
       document.getElementById("refreshLedgerBtn").addEventListener("click", refreshLedgerAndCases);
 
-      // Seed authentic initial conversations
-      seedInitialWhatsAppWelcome();
-      addSmsBubble("AgriStack Kisan Sahayata (51969 Demo): Aavedan hetu Zila, Fasal aur Khasra/Survey bhejen (jaise Sangrur, Dhan, 104/2), ya STATUS likhen.", "incoming");
-      renderUssdScreen();
+      // Seed authentic initial conversations aligned with active locale
+      applyUiLocaleToAllChannels(true);
       checkSystemHealth();
       refreshLedgerAndCases();
     }

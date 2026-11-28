@@ -58,6 +58,7 @@ __all__ = [
     "get_openspp_endpoint",
     "get_payment_api_key",
     "get_payment_endpoint",
+    "get_sandbox_async_settlement",
     "get_sandbox_strict_registry_mode",
     "get_scheme_policy_api_key",
     "get_scheme_policy_endpoint",
@@ -405,6 +406,31 @@ def get_sandbox_strict_registry_mode() -> bool:
 
     raise ServiceConfigurationError(
         "Environment variable 'SANDBOX_STRICT_REGISTRY_MODE' has invalid boolean value "
+        f"'{raw_flag.strip()}'.",
+        service_name="agristack_sandbox",
+    )
+
+
+def get_sandbox_async_settlement() -> bool:
+    """Returns whether MockPaymentRailService leaves initial disbursements PENDING for async NPCI.
+
+    Reads the optional 'SANDBOX_ASYNC_SETTLEMENT' boolean environment variable and defaults to
+    False for backward compatibility with existing unit tests. Enabled by the interactive sandbox
+    launcher so citizen status checks show 'queued/processing' until the Officer/NPCI clearing
+    webhook settles the transfer.
+    """
+    raw_flag = os.getenv("SANDBOX_ASYNC_SETTLEMENT")
+    if raw_flag is None or not raw_flag.strip():
+        return False
+
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        return True
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+
+    raise ServiceConfigurationError(
+        "Environment variable 'SANDBOX_ASYNC_SETTLEMENT' has invalid boolean value "
         f"'{raw_flag.strip()}'.",
         service_name="agristack_sandbox",
     )

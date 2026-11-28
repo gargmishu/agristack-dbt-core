@@ -912,7 +912,98 @@ class VernacularEntityParser:
         if bank_last4 is not None:
             entities[DomainEntityKey.BANK_ACCOUNT_LAST4] = bank_last4
 
+        cls._merge_delimited_shorthand_entities(normalized_text, entities)
+
         return entities
+
+    @classmethod
+    def _merge_delimited_shorthand_entities(
+        cls,
+        normalized_text: str,
+        entities: DomainEntities,
+    ) -> None:
+        """Extracts District, Crop, and Survey from comma/pipe/newline shorthand."""
+        min_shorthand_parts = 2
+        max_shorthand_parts = 4
+        if all(
+            key in entities
+            for key in (
+                DomainEntityKey.DISTRICT,
+                DomainEntityKey.CROP_NAME,
+                DomainEntityKey.SURVEY_NUMBER,
+            )
+        ) or not any(delimiter in normalized_text for delimiter in (",", "|", ";", "\n")):
+            return
+
+        segments = [
+            part.strip(" .!?।:-")
+            for part in re.split(r"[,|;\n]+", normalized_text)
+            if part.strip(" .!?।:-")
+        ]
+        if not (min_shorthand_parts <= len(segments) <= max_shorthand_parts):
+            return
+
+        candidate_survey, candidate_crop, candidate_district = cls._classify_shorthand_segments(
+            segments=segments,
+            entities=entities,
+        )
+        # Require a grounded crop or survey anchor so prose never fabricates a district.
+        if candidate_crop is None and candidate_survey is None:
+            return
+        for key, value in (
+            (DomainEntityKey.SURVEY_NUMBER, candidate_survey),
+            (DomainEntityKey.CROP_NAME, candidate_crop),
+            (DomainEntityKey.DISTRICT, candidate_district),
+        ):
+            if value is not None and key not in entities:
+                entities[key] = value
+
+    @classmethod
+    def _classify_shorthand_segments(
+        cls,
+        *,
+        segments: list[str],
+        entities: DomainEntities,
+    ) -> tuple[str | None, str | None, str | None]:
+        """Classifies compact delimited segments into survey, crop, and district candidates."""
+        candidate_survey = str(entities.get(DomainEntityKey.SURVEY_NUMBER, "")).strip() or None
+        candidate_crop = str(entities.get(DomainEntityKey.CROP_NAME, "")).strip() or None
+        candidate_district = str(entities.get(DomainEntityKey.DISTRICT, "")).strip() or None
+        unmatched_nominals: list[str] = []
+
+        for segment in segments:
+            if candidate_survey is None:
+                parsed_survey = cls._extract_survey_number(segment) or (
+                    cls.resolve_pending_slot_reply(
+                        segment, expected_entity=DomainEntityKey.SURVEY_NUMBER
+                    )
+                )
+                if parsed_survey is not None:
+                    candidate_survey = parsed_survey
+                    continue
+            elif segment.upper() == candidate_survey.upper():
+                continue
+
+            if candidate_crop is None:
+                parsed_crop = cls.resolve_pending_slot_reply(
+                    segment, expected_entity=DomainEntityKey.CROP_NAME
+                )
+                if parsed_crop is not None:
+                    candidate_crop = parsed_crop
+                    continue
+
+            if (
+                candidate_district is None
+                and cls.is_bare_nominal_reply(segment)
+                and _BARE_SURVEY_REPLY_PATTERN.fullmatch(segment) is None
+                and not cls.is_recognized_crop(segment)
+            ):
+                unmatched_nominals.append(cls._canonicalize_entity_token(segment))
+
+        resolved_district = candidate_district or (
+            unmatched_nominals[0] if unmatched_nominals else None
+        )
+        return candidate_survey, candidate_crop, resolved_district
 
     @classmethod
     def _extract_district(cls, normalized_text: str) -> str | None:

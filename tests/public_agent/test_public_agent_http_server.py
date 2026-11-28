@@ -2090,3 +2090,246 @@ async def test_e2e_start_from_scratch_clears_saved_slots_mid_flow_and_after_reje
             )
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Round-6 fixes: CSV shorthand, async NPCI, IVR voice parity, USSD & HITL."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    monkeypatch.setenv("SANDBOX_ASYNC_SETTLEMENT", "true")
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. SMS & WhatsApp comma-separated shorthand 'Sangrur, Dhan, 104/2' -> AUTO_APPROVE
+            sms_phone = "+919812099601"
+            sms_ok = await client.post(
+                "/v1/webhooks/sms",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-sms-01",
+                    "originating_phone_number": sms_phone,
+                    "channel_message_id": "sms.r6.0001",
+                    "text_body": "Sangrur, Dhan, 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert sms_ok.status_code == HTTPStatus.OK
+            sms_body = sms_ok.json()
+            assert sms_body["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+            assert sms_body["disbursement_callback"]["disbursement_status"] == "PENDING"
+            txn_id = sms_body["governance_outcome"]["disbursement_txn_id"]
+
+            # Status BEFORE bank settlement must NOT claim funds are already credited!
+            wa_pre_settle = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-wa-st1",
+                    "originating_phone_number": sms_phone,
+                    "channel_message_id": "wamid.r6.st1",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            pre_msg = wa_pre_settle.json()["outbound_notification"]["formatted_message"]
+            assert "प्रक्रियाधीन" in pre_msg
+            assert "सफलतापूर्वक जमा हो गई है" not in pre_msg
+
+            # After NPCI callback -> Status flips to credited!
+            await client.post(
+                "/v1/webhooks/payments/callback",
+                json={
+                    "disbursement_txn_id": txn_id,
+                    "disbursement_status": "SUCCESS",
+                    "bank_reference_id": "NPCI-UTR-600001",
+                    "cleared_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            wa_post_settle = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-wa-st2",
+                    "originating_phone_number": sms_phone,
+                    "channel_message_id": "wamid.r6.st2",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert (
+                "सफलतापूर्वक जमा"
+                in (wa_post_settle.json()["outbound_notification"]["formatted_message"])
+            )
+
+            # Repeat shorthand on same SIM -> DUPLICATE_CLAIM_ACTIVE_SEASON!
+            dup_resp = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-r6-wa-dup",
+                    "originating_phone_number": sms_phone,
+                    "channel_message_id": "wamid.r6.dup",
+                    "payload_type": "text",
+                    "text_body": "Sangrur, Rice, 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert dup_resp.json()["governance_outcome"]["rejection_reason"] == (
+                "DUPLICATE_CLAIM_ACTIVE_SEASON"
+            )
+            dup_text = dup_resp.json()["outbound_notification"]["formatted_message"]
+            assert "पहले से स्वीकृत" in dup_text
+            assert "❌" not in dup_text
+
+            # 2. Agronomic accuracy: Wheat (Rabi) on Sangrur 104/2 in Kharif -> INELIGIBLE_CROP_TYPE
+            wheat_phone = "+919812099602"
+            wheat_rej = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-r6-wheat-1",
+                    "originating_phone_number": wheat_phone,
+                    "channel_message_id": "wamid.r6.wh1",
+                    "payload_type": "text",
+                    "text_body": "Sangrur, Wheat, 104/2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert wheat_rej.json()["governance_outcome"]["rejection_reason"] == (
+                "INELIGIBLE_CROP_TYPE"
+            )
+            rice_fix = await client.post(
+                "/v1/webhooks/whatsapp",
+                json={
+                    "session_id": "sess-r6-wheat-2",
+                    "originating_phone_number": wheat_phone,
+                    "channel_message_id": "wamid.r6.wh2",
+                    "payload_type": "text",
+                    "text_body": "rice",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            assert rice_fix.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies USSD 4-segment district preservation, IVR voice parity, and Officer evidence."""
+    monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    expected_karnal_pending_area_ha = 1.3
+    expected_karnal_pending_sdrf_inr = 22100.0
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            # 1. USSD 4-segment preserves selected Sangrur district on unregistered parcel '445'
+            ussd_response = await client.post(
+                "/v1/webhooks/ussd",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-ussd-01",
+                    "originating_phone_number": "+919812099603",
+                    "ussd_service_code": "*147#",
+                    "ussd_user_digit_selection": "1*1*1*445",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            ussd_text = ussd_response.json()["outbound_notification"]["formatted_message"]
+            assert "Sangrur" in ussd_text
+            assert "Karnal" not in ussd_text
+
+            # 2. IVR Voice parity: bare 'Sangrur' & '104/2' targeted corrections
+            ivr_phone = "+919812099604"
+
+            async def upload_clip(spoken: str) -> str:
+                upload_resp = await client.post(
+                    "/sandbox/media",
+                    json={
+                        "transcript_text": spoken,
+                        "audio_base64": (
+                            "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+                        ),
+                        "media_type": "audio/wav",
+                        "audio_duration_seconds": 4,
+                    },
+                )
+                return str(upload_resp.json()["audio_recording_url"])
+
+            for idx, spoken_turn in enumerate(("Barnala, Rice, 444", "104/2", "Sangrur"), start=1):
+                clip_url = await upload_clip(spoken_turn)
+                ivr_turn = await client.post(
+                    "/v1/webhooks/ivr",
+                    headers={"X-Language-Locale": "hi-IN"},
+                    json={
+                        "session_id": f"sess-r6-ivr-{idx}",
+                        "originating_phone_number": ivr_phone,
+                        "audio_recording_url": clip_url,
+                        "audio_duration_seconds": 4,
+                        "sample_rate_hz": 8000,
+                        "received_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+            assert ivr_turn.json()["governance_outcome"]["governance_action"] == (
+                GovernanceAction.AUTO_APPROVE
+            )
+
+            # 3. Enriched Officer HITL Queue evidence & preserved status review reason
+            hitl_phone = "+919812099605"
+            await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-hitl-1",
+                    "originating_phone_number": hitl_phone,
+                    "channel_message_id": "wamid.r6.h1",
+                    "payload_type": "text",
+                    "text_body": "Karnal, Paddy, 202/1B",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            cases_resp = await client.get("/v1/caseworker/cases")
+            staged = cases_resp.json()["staged_cases"]
+            assert len(staged) == 1
+            assert staged[0]["verified_village"] == "Sultanpur (Nilokheri)"
+            assert staged[0]["verified_land_area_ha"] == expected_karnal_pending_area_ha
+            assert staged[0]["estimated_sdrf_amount_inr"] == expected_karnal_pending_sdrf_inr
+            assert staged[0]["review_reason_label"] == "Digital Crop Survey Pending"
+
+            hitl_status = await client.post(
+                "/v1/webhooks/whatsapp",
+                headers={"X-Language-Locale": "hi-IN"},
+                json={
+                    "session_id": "sess-r6-hitl-2",
+                    "originating_phone_number": hitl_phone,
+                    "channel_message_id": "wamid.r6.h2",
+                    "payload_type": "text",
+                    "text_body": "2",
+                    "received_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            hitl_status_text = hitl_status.json()["outbound_notification"]["formatted_message"]
+            assert "अधिकारी जांच में" in hitl_status_text
+            assert "डिजिटल फसल सर्वेक्षण अभी लंबित है" in hitl_status_text
+    finally:
+        persistence_service.dispose()

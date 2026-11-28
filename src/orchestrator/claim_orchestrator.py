@@ -113,6 +113,7 @@ class OrchestrationExecutionResult:
     is_polite_closing: bool = False
     is_no_claim_to_appeal: bool = False
     previous_input_unrecognized: bool = False
+    is_fresh_restart: bool = False
     approved_amount: float | None = None
     verified_by_officer: bool = False
     is_status_check: bool = False
@@ -196,9 +197,16 @@ class ClaimOrchestrator:
         session_is_tainted = self._persistence is not None and self._persistence.is_session_tainted(
             str(session_id)
         )
-        raw_input_text = intake.unprocessed_input_content if intake.payload_type.is_text else ""
+        raw_input_text = (
+            intake.unprocessed_input_content
+            if intake.payload_type.is_text
+            else (extracted_entities.resolved_transcript or "")
+        )
         is_restart_command = bool(raw_input_text) and (
             VernacularEntityParser.is_restart_application_reply(raw_input_text)
+        )
+        is_explicit_restart_confirmation = is_restart_command and (
+            attempt_count > 1 or raw_input_text.strip() not in {"1", "१"}
         )
 
         effective_entities, made_entity_progress = self._merge_prior_session_entities(
@@ -256,6 +264,7 @@ class ClaimOrchestrator:
                     and not made_entity_progress
                     and not is_restart_command
                 ),
+                is_fresh_restart=is_explicit_restart_confirmation,
             )
             self._persist_orchestration_turn(
                 intake=intake,
@@ -371,6 +380,7 @@ class ClaimOrchestrator:
                 domain_entities={},
                 is_adversarial_attempt=False,
                 is_structured_menu_bypass=False,
+                resolved_transcript=extracted_entities.resolved_transcript,
             )
             return fresh_payload, False
 
@@ -737,6 +747,12 @@ class ClaimOrchestrator:
             if isinstance(stored_area, (int, float)) and not isinstance(stored_area, bool)
             else resolved_area_ha
         )
+        stored_escalation_hint = metadata_dict.get("escalation_reason_hint")
+        final_escalation_hint = (
+            str(stored_escalation_hint).strip()
+            if stored_escalation_hint is not None and str(stored_escalation_hint).strip()
+            else None
+        )
         status_result = OrchestrationExecutionResult(
             governance_outcome=status_outcome,
             extracted_entities=hydrated_entities,
@@ -745,6 +761,7 @@ class ClaimOrchestrator:
             approved_amount=approved_amount,
             verified_by_officer=verified_by_officer,
             is_status_check=True,
+            escalation_reason_hint=final_escalation_hint,
             verified_village=final_village,
             verified_land_area_ha=final_area,
             masked_farmer_id=self._format_masked_farmer_id(intake.tokenized_citizen_id),
@@ -891,7 +908,9 @@ class ClaimOrchestrator:
             payload_id=payload_id,
             session_id=str(intake.session_id),
             attempt_id=attempt_count,
-            raw_unstructured_text=intake.unprocessed_input_content,
+            raw_unstructured_text=(
+                extracted_entities.resolved_transcript or intake.unprocessed_input_content
+            ),
             extraction_confidence=float(extracted_entities.ai_confidence_score),
             processing_state="STAGED" if is_reprompt else "COMMITTED",
         )
@@ -1088,6 +1107,7 @@ class ClaimOrchestrator:
         active_season: CropSeason | None = None,
         *,
         previous_input_unrecognized: bool = False,
+        is_fresh_restart: bool = False,
     ) -> OrchestrationExecutionResult:
         """Constructs reprompt governance outcome and execution result for incomplete claims."""
         resolved_season = get_active_crop_season() if active_season is None else active_season
@@ -1110,6 +1130,7 @@ class ClaimOrchestrator:
             requires_reprompt=True,
             reprompt_message=reprompt_message,
             previous_input_unrecognized=previous_input_unrecognized,
+            is_fresh_restart=is_fresh_restart,
             active_season=resolved_season,
         )
 
@@ -1212,7 +1233,9 @@ class ClaimOrchestrator:
             payload_id=payload_id,
             session_id=str(intake.session_id),
             attempt_id=attempt_count,
-            raw_unstructured_text=intake.unprocessed_input_content,
+            raw_unstructured_text=(
+                extracted_entities.resolved_transcript or intake.unprocessed_input_content
+            ),
             extraction_confidence=float(extracted_entities.ai_confidence_score),
             processing_state="STAGED" if is_reprompt else "COMMITTED",
             extracted_district=str(district_value) if district_value else None,
@@ -1284,6 +1307,7 @@ class ClaimOrchestrator:
             ),
             ("verified_village", orchestration_result.verified_village),
             ("verified_land_area_ha", orchestration_result.verified_land_area_ha),
+            ("escalation_reason_hint", orchestration_result.escalation_reason_hint),
         )
         for field_key, field_value in optional_fields:
             if field_value is not None:

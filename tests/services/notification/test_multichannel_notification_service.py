@@ -749,7 +749,7 @@ async def test_round_three_state_terminology_sdrf_basis_spoken_digits_and_biling
         )
     )
     assert "अपील दर्ज की गई" in appeal_card.formatted_message
-    assert "सर्वे नंबर 99/4C" in appeal_card.formatted_message
+    assert "सर्वे नंबर `99/4C`" in appeal_card.formatted_message
 
     sec_card = await delivery_service._prepare_notification(
         NotificationRequestPayload(

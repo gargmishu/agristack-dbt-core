@@ -78,6 +78,13 @@ _STRUCTURED_UNKNOWN_PARCEL_DISTRICTS: Final[dict[str, str]] = {
     "999": "Karnal",
 }
 
+_STRUCTURED_DISTRICT_MAP: Final[dict[str, str]] = {
+    "1": "Sangrur",
+    "2": "Karnal",
+    "3": "Pune",
+}
+_FOUR_SEGMENT_USSD_LENGTH: Final[int] = 4
+
 
 class IntakeEntityExtractor:
     """Extracts structured domain entities from standardized public agent intake payloads.
@@ -238,18 +245,19 @@ class IntakeEntityExtractor:
         ):
             return AdversarialPromptFirewall.build_security_zeroed_payload()
 
+        if intake.payload_type.is_audio and text_to_extract.strip():
+            return extracted_entities.model_copy(
+                update={"resolved_transcript": text_to_extract.strip()}
+            )
         return extracted_entities
 
     @staticmethod
     def _parse_structured_menu_input(raw_menu_input: str) -> ExtractedEntityPayload:
-        """Parses USSD or DTMF keypad sequences (e.g. '1*2*101' or '1#') into domain entities.
+        """Parses USSD or DTMF keypad sequences (e.g. '1*2*101' or '1*1*1*445') into entities.
 
-        Menu sequence format: '<intent_code>*<crop_code>*<parcel_code>'
-        - intent_code: '1' -> APPLY_SUBSIDY, '2' -> CHECK_STATUS, '3' -> SUBMIT_APPEAL,
-          '4' -> SCHEME_INQUIRY
-        - crop_code: '1' -> Rice, '2' -> Wheat, '3' -> Sugarcane, '4' -> Cotton
-        - parcel_code: '101'/'204' -> (Karnal, LAND-REC-2004), '104' -> (Sangrur, LAND-REC-4008),
-          '124' -> (Pune, LAND-REC-1002), '306' -> (Nashik, LAND-REC-3006), '000' -> (Karnal, 000/0)
+        Menu sequence formats:
+        - 3-segment: '<intent_code>*<crop_code>*<parcel_code>'
+        - 4-segment: '<intent_code>*<crop_code>*<district_code>*<parcel_code>'
         """
         normalized_menu_text = raw_menu_input.strip().rstrip("#")
         menu_segments = [
@@ -258,12 +266,20 @@ class IntakeEntityExtractor:
 
         intent_code = menu_segments[0] if menu_segments else "1"
         crop_code = menu_segments[1] if len(menu_segments) > 1 else "2"
-        parcel_segment_index = 2
-        parcel_code = (
-            menu_segments[parcel_segment_index]
-            if len(menu_segments) > parcel_segment_index
-            else "101"
-        )
+        explicit_district: str | None = None
+        if (
+            len(menu_segments) >= _FOUR_SEGMENT_USSD_LENGTH
+            and menu_segments[2] in _STRUCTURED_DISTRICT_MAP
+        ):
+            explicit_district = _STRUCTURED_DISTRICT_MAP[menu_segments[2]]
+            parcel_code = menu_segments[3]
+        else:
+            parcel_segment_index = 2
+            parcel_code = (
+                menu_segments[parcel_segment_index]
+                if len(menu_segments) > parcel_segment_index
+                else "101"
+            )
 
         resolved_intent = _STRUCTURED_INTENT_MAP.get(intent_code, ApplicationIntent.APPLY_SUBSIDY)
         resolved_crop = _STRUCTURED_CROP_MAP.get(crop_code, "Wheat")
@@ -272,20 +288,27 @@ class IntakeEntityExtractor:
                 application_intent=resolved_intent,
                 ai_confidence_score=0.60,
                 domain_entities={
-                    DomainEntityKey.DISTRICT: _STRUCTURED_UNKNOWN_PARCEL_DISTRICTS[parcel_code],
+                    DomainEntityKey.DISTRICT: (
+                        explicit_district or _STRUCTURED_UNKNOWN_PARCEL_DISTRICTS[parcel_code]
+                    ),
                     DomainEntityKey.CROP_NAME: resolved_crop,
                 },
                 is_adversarial_attempt=False,
                 is_structured_menu_bypass=True,
             )
+        fallback_district = explicit_district or "Karnal"
         default_parcel = (
-            ("Karnal", parcel_code)
+            (fallback_district, parcel_code)
             if get_sandbox_strict_registry_mode()
-            else ("Karnal", "LAND-REC-2004")
+            else (fallback_district, "LAND-REC-2004")
         )
-        resolved_district, resolved_survey_number = _STRUCTURED_PARCEL_MAP.get(
-            parcel_code, default_parcel
-        )
+        mapped_parcel = _STRUCTURED_PARCEL_MAP.get(parcel_code)
+        if explicit_district is not None and mapped_parcel is not None:
+            resolved_district, resolved_survey_number = explicit_district, mapped_parcel[1]
+        elif mapped_parcel is not None:
+            resolved_district, resolved_survey_number = mapped_parcel
+        else:
+            resolved_district, resolved_survey_number = default_parcel
 
         entities: DomainEntities = {
             DomainEntityKey.DISTRICT: resolved_district,

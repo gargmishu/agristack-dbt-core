@@ -20,13 +20,20 @@ CUSTOM_SANDBOX_TIMEOUT: Final[float] = 15.0
 def test_configure_sandbox_environment_applies_slm_timeout_and_strict_registry_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("SLM_TIMEOUT_SECONDS", raising=False)
-    monkeypatch.delenv("SANDBOX_STRICT_REGISTRY_MODE", raising=False)
+    managed_env_keys = (
+        "SLM_TIMEOUT_SECONDS",
+        "SANDBOX_STRICT_REGISTRY_MODE",
+        "SANDBOX_ASYNC_SETTLEMENT",
+    )
+    for env_key in managed_env_keys:
+        monkeypatch.setenv(env_key, "")
+        os.environ.pop(env_key, None)
 
     _configure_sandbox_environment(slm_timeout=CUSTOM_SANDBOX_TIMEOUT)
 
     assert os.environ["SLM_TIMEOUT_SECONDS"] == "15.0"
     assert os.environ["SANDBOX_STRICT_REGISTRY_MODE"] == "true"
+    assert os.environ["SANDBOX_ASYNC_SETTLEMENT"] == "true"
 
     _configure_sandbox_environment(permissive_mock_registry=True)
 

@@ -247,7 +247,7 @@ MOCK_NOTIFIED_DISTRICTS: Final[frozenset[str]] = frozenset(MOCK_DISTRICT_CANONIC
 MOCK_DCS_SEASON_SUMMARY_REGISTRY: Final[dict[str, MockDcsSeasonSummaryRecord]] = {
     "104/2": MockDcsSeasonSummaryRecord(
         summary_id="UFSI-FSS-2026-SANGRUR-104-2",
-        sown_crops=("RICE", "PADDY", "WHEAT", "0101"),
+        sown_crops=("RICE", "PADDY", "0101"),
         survey_status=CropVerificationStatus.VERIFIED,
         verification_confidence=0.96,
     ),

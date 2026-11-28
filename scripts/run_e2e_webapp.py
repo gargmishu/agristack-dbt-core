@@ -97,6 +97,7 @@ def _configure_sandbox_environment(
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "40")
     os.environ.setdefault("ENVIRONMENT", "development")
     os.environ.setdefault("SERVICE_RUNTIME_MODE", "MOCK")
+    os.environ.setdefault("SANDBOX_ASYNC_SETTLEMENT", "true")
     if permissive_mock_registry:
         os.environ["SANDBOX_STRICT_REGISTRY_MODE"] = "false"
     else:

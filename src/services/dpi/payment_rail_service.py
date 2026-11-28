@@ -26,6 +26,7 @@ from httpx import AsyncClient
 from src.config.service_settings import (
     get_payment_api_key,
     get_payment_endpoint,
+    get_sandbox_async_settlement,
     is_production,
 )
 from src.data_models.common import DisbursementStatus
@@ -197,6 +198,10 @@ class MockPaymentRailService:
                 outcome.disbursement_txn_id,
                 failure_reason,
             )
+        elif get_sandbox_async_settlement():
+            status = DisbursementStatus.PENDING
+            failure_reason = None
+            bank_reference_id = f"NPCI-QUEUED-{str(outcome.disbursement_txn_id)[-6:]}"
         else:
             status = DisbursementStatus.SUCCESS
             failure_reason = None

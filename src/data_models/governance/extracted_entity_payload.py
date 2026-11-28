@@ -47,6 +47,10 @@ class ExtractedEntityPayload(StrictBaseModel):
     is_structured_menu_bypass: bool = Field(
         False, description="True for USSD/DTMF structured menu selections"
     )
+    resolved_transcript: str | None = Field(
+        default=None,
+        description="PII-redacted ASR transcript carried from audio payloads for follow-up parsing",
+    )
 
     @model_validator(mode="after")
     def validate_adversarial_zeroing(self) -> "ExtractedEntityPayload":
@@ -64,4 +68,5 @@ class ExtractedEntityPayload(StrictBaseModel):
         if self.is_adversarial_attempt:
             object.__setattr__(self, "ai_confidence_score", 0.0)
             object.__setattr__(self, "domain_entities", {})
+            object.__setattr__(self, "resolved_transcript", None)
         return self

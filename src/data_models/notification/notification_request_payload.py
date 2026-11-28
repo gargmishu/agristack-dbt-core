@@ -79,6 +79,10 @@ class NotificationRequestPayload(StrictBaseModel):
         default=False,
         description="True when re-prompting immediately after an unrecognized slot reply",
     )
+    is_fresh_restart: bool = Field(
+        default=False,
+        description="True when responding immediately after a citizen restart/start-over command",
+    )
     is_security_block: bool = Field(
         default=False,
         description="True when zero-confidence security firewall blocked an adversarial payload",

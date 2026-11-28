@@ -238,6 +238,7 @@ class PublicAgentApi:
             is_polite_closing=is_polite_closing,
             is_no_claim_to_appeal=is_no_claim_to_appeal,
             previous_input_unrecognized=orchestration_result.previous_input_unrecognized,
+            is_fresh_restart=orchestration_result.is_fresh_restart,
             is_security_block=is_security_block,
             approved_amount=orchestration_result.approved_amount,
             verified_by_officer=orchestration_result.verified_by_officer,

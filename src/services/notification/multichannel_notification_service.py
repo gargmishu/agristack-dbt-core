@@ -86,10 +86,30 @@ _HINDI_FEMININE_ENTITIES: Final[frozenset[DomainEntityKey]] = frozenset(
 
 _DEVANAGARI_SPOKEN_TERMS: Final[dict[str, str]] = {
     "sangrur": "संगरूर",
+    "barnala": "बरनाला",
+    "bathinda": "बठिंडा",
+    "ludhiana": "लुधियाना",
+    "amritsar": "अमृतसर",
+    "patiala": "पटियाला",
+    "jalandhar": "जालंधर",
+    "moga": "मोगा",
     "karnal": "करनाल",
+    "hisar": "हिसार",
+    "rohtak": "रोहतक",
+    "panipat": "पानीपत",
+    "ambala": "अंबाला",
+    "kurukshetra": "कुरुक्षेत्र",
     "pune": "पुणे",
     "nashik": "नाशिक",
+    "nagpur": "नागपुर",
+    "satara": "सातारा",
+    "kolhapur": "कोल्हापुर",
+    "solapur": "सोलापुर",
     "barabanki": "बाराबंकी",
+    "lucknow": "लखनऊ",
+    "varanasi": "वाराणसी",
+    "indore": "इंदौर",
+    "jaipur": "जयपुर",
     "chawal": "धान",
     "chaval": "धान",
     "चावल": "धान",
@@ -185,11 +205,11 @@ _SEASON_HINDI_NAMES: Final[dict[str, str]] = {
 }
 
 _ESCALATION_REASON_HINDI: Final[dict[str, str]] = {
-    "APPEAL": "अस्वीकृत दावे पर किसान अपील की पुनः समीक्षा",
-    "DCS_PENDING": "इस भूमि का डिजिटल फसल सर्वेक्षण अभी लंबित है",
-    "DCS_DISPUTED": "इस भूमि के फसल सर्वेक्षण रिकॉर्ड में विसंगति पाई गई है",
-    "UNKNOWN_KHASRA": "खसरा / सर्वे नंबर दर्ज न होने के कारण राजस्व रिकॉर्ड से सत्यापन आवश्यक है",
-    "VERIFICATION_NEEDED": "भूमि व फसल विवरण का अधिकारी द्वारा सत्यापन आवश्यक है",
+    "APPEAL": "अस्वीकृत दावे पर किसान अपील की पुनः समीक्षा।",
+    "DCS_PENDING": "इस भूमि का डिजिटल फसल सर्वेक्षण अभी लंबित है।",
+    "DCS_DISPUTED": "इस भूमि के फसल सर्वेक्षण रिकॉर्ड में विसंगति पाई गई है।",
+    "UNKNOWN_KHASRA": "खसरा / सर्वे नंबर दर्ज न होने के कारण राजस्व रिकॉर्ड से सत्यापन आवश्यक है।",
+    "VERIFICATION_NEEDED": "भूमि व फसल विवरण का अधिकारी द्वारा सत्यापन आवश्यक है।",
 }
 
 _ESCALATION_REASON_ENGLISH: Final[dict[str, str]] = {
@@ -233,7 +253,9 @@ _REJECTION_REASON_HINDI: Final[dict[RejectionReasonCode, str]] = {
     RejectionReasonCode.LAND_RECORD_NOT_FOUND: (
         "इस जिले के एग्रीस्टैक भूमि रिकॉर्ड में यह खसरा / सर्वे नंबर नहीं मिला।"
     ),
-    RejectionReasonCode.INELIGIBLE_CROP_TYPE: ("इस भूमि के डिजिटल फसल सर्वेक्षण में यह फसल दर्ज नहीं है।"),
+    RejectionReasonCode.INELIGIBLE_CROP_TYPE: (
+        "इस भूमि के खरीफ 2026 डिजिटल फसल सर्वेक्षण में यह फसल दर्ज नहीं है।"
+    ),
     RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON: (
         "इस सीजन में इस पंजीकृत मोबाइल नंबर से एक स्वीकृत आवेदन पहले से दर्ज है (प्रति सीजन 1 दावा मान्य)।"
     ),
@@ -561,18 +583,35 @@ class MultichannelNotificationService:
                 "• *Next Step:* Reply *2* anytime to check your appeal status."
             )
 
-        if is_hindi:
+        if request.is_status_check:
             return (
-                "📋 *अधिकारी जांच हेतु भेजा गया (Officer Verification)*\n\n"
-                "आपका आवेदन जिला कृषि अधिकारी के पास सत्यापन हेतु भेजा गया है "
+                "🔍 *आवेदन स्टेटस — अधिकारी जांच में (Under Review)*\n\n"
+                "आपका आवेदन वर्तमान में जिला कृषि अधिकारी की जांच में है "
                 "(अनुमानित समय: 2–3 कार्यदिवस)।\n\n"
                 f"{parcel_line}"
                 f"{reason_line}"
                 f"• *{case_label}:* `{request.escalation_case_id}`\n"
-                "• *अगला कदम:* जांच का स्टेटस देखने के लिए कभी भी *2* भेजें।"
+                "• *अगला कदम:* अपडेट जानने हेतु बाद में पुनः *2* भेजें।"
+                if is_hindi
+                else "🔍 *AgriStack Claim Status — Under Officer Review*\n\n"
+                "Your application is currently under review by the District Agricultural "
+                "Officer (typical review time: 2–3 working days).\n\n"
+                f"{parcel_line}"
+                f"{reason_line}"
+                f"• *{case_label}:* `{request.escalation_case_id}`\n"
+                "• *Next Step:* Reply *2* again later for an updated decision."
             )
+
         return (
-            "📋 *AgriStack Officer Verification*\n\n"
+            "📋 *अधिकारी जांच हेतु भेजा गया (Officer Verification)*\n\n"
+            "आपका आवेदन जिला कृषि अधिकारी के पास सत्यापन हेतु भेजा गया है "
+            "(अनुमानित समय: 2–3 कार्यदिवस)।\n\n"
+            f"{parcel_line}"
+            f"{reason_line}"
+            f"• *{case_label}:* `{request.escalation_case_id}`\n"
+            "• *अगला कदम:* जांच का स्टेटस देखने के लिए कभी भी *2* भेजें।"
+            if is_hindi
+            else "📋 *AgriStack Officer Verification*\n\n"
             "Your application has been sent to the District Agricultural Officer "
             "for verification (typical review time: 2–3 working days).\n\n"
             f"{parcel_line}"
@@ -596,6 +635,7 @@ class MultichannelNotificationService:
         parcel_term_en = self._parcel_term_for_district(request.verified_district, is_hindi=False)
         parcel_phrase_hi = parcel_term_hi if "नंबर" in parcel_term_hi else f"{parcel_term_hi} नंबर"
 
+        is_duplicate = reason_code == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON
         if is_hindi:
             hindi_reason = self._format_localized_rejection_reason(
                 reason_code,
@@ -608,11 +648,15 @@ class MultichannelNotificationService:
                 helpline=helpline,
                 is_hindi=True,
             )
+            header_hi = (
+                "ℹ️ *आपका राहत आवेदन पहले से स्वीकृत है (Already Approved)*\n\n"
+                if is_duplicate
+                else "❌ *आवेदन स्वीकृत नहीं हो सका (Claim Not Approved)*\n\n"
+            )
             return (
-                "❌ *आवेदन स्वीकृत नहीं हो सका (Claim Not Approved)*\n\n"
-                f"{parcel_line}"
-                f"• *कारण:* {hindi_reason}\n\n"
-                f"{next_step}"
+                f"{header_hi}{parcel_line}• *विवरण:* {hindi_reason}\n\n{next_step}"
+                if is_duplicate
+                else f"{header_hi}{parcel_line}• *कारण:* {hindi_reason}\n\n{next_step}"
             )
 
         english_reason = self._format_localized_rejection_reason(
@@ -626,6 +670,13 @@ class MultichannelNotificationService:
             helpline=helpline,
             is_hindi=False,
         )
+        if is_duplicate:
+            return (
+                "ℹ️ *AgriStack — Relief Claim Already Approved*\n\n"
+                f"{parcel_line}"
+                f"• *Details:* {english_reason}\n\n"
+                f"{next_step_en}"
+            )
         return (
             "❌ *AgriStack — Claim Not Approved*\n\n"
             "Your relief application could not be approved at this time.\n\n"
@@ -648,11 +699,12 @@ class MultichannelNotificationService:
                 return (
                     "• अपने स्वीकृत भुगतान का स्टेटस देखने हेतु *2* भेजें।\n"
                     "• यदि साझा फ़ोन से किसी अन्य परिवार सदस्य का आवेदन करना है, "
-                    f"तो *{helpline}* पर कॉल करें।"
+                    f"तो नजदीकी सीएससी / कृषि केंद्र जाएं या सहायता डेस्क *{helpline}* पर कॉल करें।"
                 )
             return (
-                "• Reply *2* to view your approved payout, or call "
-                f"{helpline} if applying for another family member on a shared phone."
+                "• Reply *2* to view your approved payout.\n"
+                "• If applying for another family member on a shared phone, visit your nearest "
+                f"CSC / Agriculture Office or call the assisted desk at {helpline}."
             )
 
         if is_hindi:
@@ -750,6 +802,16 @@ class MultichannelNotificationService:
         restart_tip_en = (
             "\n_(Reply *restart* anytime to start over from scratch.)_" if captured_line else ""
         )
+        restart_banner_hi = (
+            "🔄 _पिछला विवरण हटा दिया गया है — आइए शुरू से नया आवेदन करें।_\n\n"
+            if request.is_fresh_restart
+            else ""
+        )
+        restart_banner_en = (
+            "🔄 _Previous entries cleared — let's start a fresh application._\n\n"
+            if request.is_fresh_restart
+            else ""
+        )
         if is_hindi:
             header_hi = (
                 "ℹ️ *अतिरिक्त जानकारी आवश्यक (Details Needed)*\n\n"
@@ -758,6 +820,7 @@ class MultichannelNotificationService:
             )
             return (
                 f"{header_hi}"
+                f"{restart_banner_hi}"
                 f"{captured_block}"
                 f"{retry_prefix_hi}कृपया आगे बढ़ने के लिए {possessive_hi} *{hindi_entity_label}* बताएं।\n"
                 f"_{retry_prefix_en}Please share your {entity_label}._\n\n"
@@ -772,6 +835,7 @@ class MultichannelNotificationService:
         )
         return (
             f"{header_en}"
+            f"{restart_banner_en}"
             f"{captured_block}"
             f"{retry_prefix_en}Please provide your *{entity_label}* to proceed with your claim.\n\n"
             f"{clarification_hint}"
@@ -1054,8 +1118,21 @@ class MultichannelNotificationService:
                 if request.missing_entity == DomainEntityKey.SURVEY_NUMBER
                 else ""
             )
-            return f"{confirmed_prefix}कृपया {possessive_hi} {entity_label} बोलें।{unknown_tip}"
-        return f"Please provide your {entity_label} to complete your claim."
+            restart_prefix_hi = (
+                "पिछला विवरण हटा दिया गया है, आइए शुरू से नया आवेदन करें। "
+                if request.is_fresh_restart
+                else ""
+            )
+            return (
+                f"{restart_prefix_hi}{confirmed_prefix}कृपया {possessive_hi} "
+                f"{entity_label} बोलें।{unknown_tip}"
+            )
+        restart_prefix_en = (
+            "Previous entries cleared, let's start a fresh application. "
+            if request.is_fresh_restart
+            else ""
+        )
+        return f"{restart_prefix_en}Please provide your {entity_label} to complete your claim."
 
     # -------------------------------------------------------------------------
     # Compact Bilingual SMS / USSD Plain-Text Formatters (Strictly <= 160 Chars)
@@ -1102,14 +1179,20 @@ class MultichannelNotificationService:
                 )
             return f"AgriStack: Paid! Rs.{amount_inr} DBT credited{parcel_tag}. Ref: {txn_id}."
 
-        note_suffix = " (SMS bheja)" if is_ussd and is_hindi else (" (SMS sent)" if is_ussd else "")
+        note_suffix = (
+            ""
+            if request.is_status_check
+            else (" (SMS bheja)" if is_ussd and is_hindi else (" (SMS sent)" if is_ussd else ""))
+        )
         if is_hindi:
+            prefix_hi = "Status: Manzur," if request.is_status_check else "Manzur!"
             return (
-                f"AgriStack: Manzur! Rs.{amount_inr}{area_tag} SDRF DBT bank me 2-3 din me"
+                f"AgriStack: {prefix_hi} Rs.{amount_inr}{area_tag} SDRF DBT bank me 2-3 din me"
                 f"{parcel_tag}. Ref: {txn_id}{note_suffix}."
             )
+        prefix_en = "Status: Approved," if request.is_status_check else "Approved!"
         return (
-            f"AgriStack: Approved! Rs.{amount_inr}{area_tag} SDRF DBT to bank in 2-3d"
+            f"AgriStack: {prefix_en} Rs.{amount_inr}{area_tag} SDRF DBT to bank in 2-3d"
             f"{parcel_tag}. Ref: {txn_id}{note_suffix}."
         )
 
@@ -1422,8 +1505,22 @@ class MultichannelNotificationService:
             is_hindi=False,
         )
         if is_hindi:
-            return f"AgriStack: Kripya apna {entity_label} bhejen."
-        return f"AgriStack: Missing {entity_label}. Reply directly with your {entity_label}."
+            hinglish_entity_map: dict[DomainEntityKey, str] = {
+                DomainEntityKey.DISTRICT: "Zila",
+                DomainEntityKey.CROP_NAME: "Fasal ka naam",
+            }
+            hinglish_label = (
+                hinglish_entity_map.get(request.missing_entity, entity_label)
+                if request.missing_entity is not None
+                else entity_label
+            )
+            restart_prefix_hi = "Naya aavedan shuru hua. " if request.is_fresh_restart else ""
+            return f"AgriStack: {restart_prefix_hi}Kripya apna {hinglish_label} bhejen."
+        restart_prefix_en = "Previous entries cleared. " if request.is_fresh_restart else ""
+        return (
+            f"AgriStack: {restart_prefix_en}Missing {entity_label}. "
+            f"Reply directly with your {entity_label}."
+        )
 
     # -------------------------------------------------------------------------
     # Shared Formatting Sub-Helpers
@@ -1820,14 +1917,14 @@ class MultichannelNotificationService:
             for part in (
                 district_display,
                 crop_display,
-                f"{parcel_term} {citizen_survey}" if citizen_survey else None,
+                f"{parcel_term} `{citizen_survey}`" if citizen_survey else None,
             )
             if part
         ]
         if not stated_parts:
             return ""
         details_label = "दर्ज विवरण (Details)" if is_hindi else "Submitted Details"
-        return f"• *{details_label}:* `{' · '.join(stated_parts)}`\n"
+        return f"• *{details_label}:* {' · '.join(stated_parts)}\n"
 
     def _format_whatsapp_no_active_claim(
         self,

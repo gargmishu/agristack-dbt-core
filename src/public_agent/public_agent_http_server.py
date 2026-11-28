@@ -50,6 +50,7 @@ from src.data_models.caseworker import (
     CaseworkerReviewOutcomePayload,
 )
 from src.data_models.common import (
+    ApplicationIntent,
     ApplicationStatus,
     DomainEntityKey,
     EligibilityStatus,
@@ -74,6 +75,11 @@ from src.services.ai.bhashini_service import (
     BhashiniService,
     MockBhashiniService,
     create_bhashini_service,
+)
+from src.services.dpi.dpi_mock_fixtures import (
+    MOCK_CADASTRAL_REGISTRY,
+    MOCK_DISTRICT_CANONICAL_MAP,
+    MOCK_SURVEY_TO_CADASTRAL_PARCEL,
 )
 from src.services.notification.multichannel_notification_service import (
     MultichannelNotificationService,
@@ -488,7 +494,7 @@ class PublicAgentHttpServer:
             return auth_error_response
 
         staged_cases = [
-            case_item.model_dump(mode="json")
+            self._enrich_staged_case_for_officer_ui(case_item)
             for case_item in self._case_management_service.list_staged_cases()
         ]
         return JSONResponse(
@@ -1039,6 +1045,61 @@ class PublicAgentHttpServer:
         )
         return disbursement_txn_id
 
+    @staticmethod
+    def _enrich_staged_case_for_officer_ui(
+        case_item: CaseworkerCaseReviewPayload,
+    ) -> dict[str, object]:
+        """Adds non-PII parcel evidence & statutory SDRF payout metadata for officer review."""
+        serialized: dict[str, object] = case_item.model_dump(mode="json")
+        reason_labels: dict[str, str] = {
+            "POLICY_REVIEW_REQUIRED": "Officer Verification Required",
+            "MISSING_MANDATORY_ENTITIES": "Missing Land/Crop Details",
+            "LOW_AI_CONFIDENCE": "Low Extraction Confidence",
+            "ADVERSARIAL_ATTEMPT_FLAGGED": "Security Firewall Review",
+            "SYSTEM_ERROR": "System Verification Hold",
+        }
+        raw_reason = str(serialized.get("escalation_reason", ""))
+        review_reason_label = reason_labels.get(raw_reason, raw_reason.replace("_", " ").title())
+        if case_item.application_intent == ApplicationIntent.SUBMIT_APPEAL:
+            review_reason_label = "Citizen Grievance Appeal"
+
+        raw_survey = case_item.extracted_entities.get(DomainEntityKey.SURVEY_NUMBER)
+        raw_district = case_item.extracted_entities.get(DomainEntityKey.DISTRICT)
+        verified_village: str | None = None
+        verified_land_area_ha: float | None = None
+        estimated_sdrf_amount_inr: float = 17000.0
+        if raw_survey and str(raw_survey).strip():
+            survey_key = str(raw_survey).strip().upper()
+            parcel = MOCK_CADASTRAL_REGISTRY.get(survey_key) or (
+                MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(survey_key)
+            )
+            if parcel is not None:
+                district_matches = True
+                if raw_district and str(raw_district).strip():
+                    dist_key = str(raw_district).strip().lower()
+                    canonical_dist = MOCK_DISTRICT_CANONICAL_MAP.get(dist_key, dist_key)
+                    district_matches = canonical_dist == parcel.district.strip().lower()
+                if district_matches:
+                    verified_village = f"{parcel.village} ({parcel.taluka})"
+                    verified_land_area_ha = parcel.land_area_hectares
+                    estimated_sdrf_amount_inr = parcel.sdrf_relief_amount_inr
+                    if survey_key in {"202/1B", "DCS-PLOT-PENDING-202"}:
+                        review_reason_label = "Digital Crop Survey Pending"
+                    elif survey_key == "DCS-PLOT-DISPUTED-303":
+                        review_reason_label = "Digital Crop Survey Disputed"
+
+        tail_hex = case_item.tokenized_citizen_id.strip()[-8:]
+        try:
+            numeric_tail = int(tail_hex, 16) % 10000
+        except ValueError:
+            numeric_tail = 1001
+        serialized["masked_farmer_id"] = f"AGRI-••••{numeric_tail:04d}"
+        serialized["verified_village"] = verified_village
+        serialized["verified_land_area_ha"] = verified_land_area_ha
+        serialized["estimated_sdrf_amount_inr"] = estimated_sdrf_amount_inr
+        serialized["review_reason_label"] = review_reason_label
+        return serialized
+
     @classmethod
     def _handle_malformed_json_exception(
         cls,
@@ -1092,6 +1153,11 @@ class PublicAgentHttpServer:
             if intake_result.outbound_notification is not None
             else None
         )
+        disbursement_payload = (
+            orchestration_outcome.disbursement_callback.model_dump(mode="json")
+            if orchestration_outcome.disbursement_callback is not None
+            else None
+        )
         return {
             "session_id": intake_result.session_id,
             "channel_type": intake_result.channel_type,
@@ -1099,6 +1165,8 @@ class PublicAgentHttpServer:
             "detected_threat_category": intake_result.intake_payload.detected_threat_category,
             "requires_reprompt": orchestration_outcome.requires_reprompt,
             "reprompt_message": orchestration_outcome.reprompt_message,
+            "approved_amount": orchestration_outcome.approved_amount,
+            "disbursement_callback": disbursement_payload,
             "extracted_entities": orchestration_outcome.extracted_entities.model_dump(mode="json"),
             "governance_outcome": orchestration_outcome.governance_outcome.model_dump(mode="json"),
             "outbound_notification": outbound_payload,
