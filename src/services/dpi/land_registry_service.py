@@ -30,6 +30,7 @@ from src.data_models.dpi.verifiable_credential_proof import (
     SelectiveDisclosureProofPayload,
     VerifiableCredentialVerifierProtocol,
 )
+from src.data_models.governance import LandVerificationResult
 from src.errors.service_errors import ServiceResponsePayloadError
 from src.services.dpi.dpi_mock_fixtures import (
     INVALID_LAND_RECORD_PREFIX,
@@ -76,6 +77,17 @@ class LandRegistryService(Protocol):
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
         """Cross-matches citizen identity token against cadastral land record ID or VC proof."""
+        ...
+
+    async def resolve_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        district: str | None = None,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> LandVerificationResult:
+        """Resolves rich cadastral parcel verification metadata (owner, taluka, village, SDRF)."""
         ...
 
 
@@ -149,28 +161,32 @@ class LiveLandRegistryService:
         district: str | None = None,
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
-        """Verifies cadastral land entitlement via opt-in W3C VC proof or live AgriStack UFSI API.
+        """Verifies cadastral land entitlement via opt-in VC proof or live AgriStack UFSI API."""
+        resolution = await self.resolve_land_record(
+            tokenized_citizen_id,
+            land_record_id,
+            district=district,
+            vc_proof=vc_proof,
+        )
+        return resolution.is_entitled
 
-        Args:
-            tokenized_citizen_id: 64-character SHA-256 HMAC citizen identity token.
-            land_record_id: Land record survey/plot identifier.
-            district: Optional administrative district claimed by the citizen for jurisdiction
-                cross-matching against the parcel record.
-            vc_proof: Optional W3C selective-disclosure proof asserting
-                `is_entitled_to_land_parcel` (honored only when opt-in VC verification is enabled).
-
-        Returns:
-            True if cadastral plot ownership matches via registry or valid VC proof, else False.
-
-        Raises:
-            ServiceRequestPayloadError: If land record query payload is rejected (400/422).
-            ServiceResponsePayloadError: If land registry or VC verifier returns invalid schema.
-            ServiceUnavailableError: If live service fails, times out, or returns 5xx.
-            ServiceAuthenticationError: If live service returns 401/403.
-        """
+    async def resolve_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        district: str | None = None,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> LandVerificationResult:
+        """Resolves rich cadastral parcel entitlement via W3C VC proof or live AgriStack UFSI."""
         if vc_proof is not None and self._is_vc_verification_enabled():
             if not land_record_id.strip():
-                return False
+                return LandVerificationResult(
+                    is_entitled=False,
+                    owner_verified=False,
+                    land_record_id="UNSPECIFIED",
+                    failure_reason="EMPTY_LAND_RECORD_ID",
+                )
             verifier = self._vc_verifier or create_verifiable_credential_verifier(require_live=True)
             verification_result = await verifier.verify_predicate_proof(
                 proof=vc_proof,
@@ -184,7 +200,16 @@ class LiveLandRegistryService:
                 tokenized_citizen_id[:16],
                 verification_result.status,
             )
-            return verification_result.is_valid
+            return LandVerificationResult(
+                is_entitled=verification_result.is_valid,
+                owner_verified=verification_result.is_valid,
+                land_record_id=land_record_id.strip(),
+                citizen_survey_number=land_record_id.strip(),
+                district=district.strip() if district and district.strip() else None,
+                failure_reason=(
+                    None if verification_result.is_valid else str(verification_result.status)
+                ),
+            )
 
         logger.info(
             "Live verifying land record=%s for token=%s...",
@@ -205,7 +230,48 @@ class LiveLandRegistryService:
             context_label=land_record_id,
         )
         if "is_entitled" in data:
-            return bool(data["is_entitled"])
+            is_entitled = bool(data["is_entitled"])
+            owner_verified = bool(data.get("owner_verified", is_entitled))
+            raw_area = data.get("land_area_hectares")
+            raw_amount = data.get("sdrf_relief_amount_inr")
+            raw_rate = data.get("sdrf_rate_per_ha_inr")
+            return LandVerificationResult(
+                is_entitled=is_entitled,
+                owner_verified=owner_verified,
+                land_record_id=land_record_id.strip() or "UNSPECIFIED",
+                citizen_survey_number=(
+                    str(data["survey_number"]).strip()
+                    if data.get("survey_number")
+                    else land_record_id.strip() or None
+                ),
+                district=(
+                    str(data["district"]).strip()
+                    if data.get("district")
+                    else (district.strip() if district and district.strip() else None)
+                ),
+                taluka=str(data["taluka"]).strip() if data.get("taluka") else None,
+                village=str(data["village"]).strip() if data.get("village") else None,
+                land_area_hectares=(
+                    float(raw_area)
+                    if isinstance(raw_area, (int, float)) and float(raw_area) > 0
+                    else None
+                ),
+                sdrf_relief_amount_inr=(
+                    float(raw_amount)
+                    if isinstance(raw_amount, (int, float)) and float(raw_amount) > 0
+                    else None
+                ),
+                sdrf_rate_per_ha_inr=(
+                    float(raw_rate)
+                    if isinstance(raw_rate, (int, float)) and float(raw_rate) > 0
+                    else None
+                ),
+                failure_reason=(
+                    None
+                    if is_entitled
+                    else str(data.get("failure_reason") or "LIVE_REGISTRY_NOT_ENTITLED")
+                ),
+            )
 
         target_url = self._transport.resolve_url(_LAND_VERIFY_PATH)
         raise ServiceResponsePayloadError(
@@ -231,11 +297,13 @@ class MockLandRegistryService:
         vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
         enable_vc_verification: bool | None = None,
         strict_registry_mode: bool | None = None,
+        enforce_owner_binding: bool = False,
     ) -> None:
-        """Initializes offline land registry simulator with optional VC and strict-mode flags."""
+        """Initializes offline land registry simulator with optional VC, strict & owner flags."""
         self._vc_verifier = vc_verifier
         self._enable_vc_verification = enable_vc_verification
         self._strict_registry_mode = strict_registry_mode
+        self._enforce_owner_binding = enforce_owner_binding
 
     async def verify_land_record(
         self,
@@ -246,8 +314,31 @@ class MockLandRegistryService:
         vc_proof: SelectiveDisclosureProofPayload | None = None,
     ) -> bool:
         """Simulates cadastral verification via opt-in VC proof or deterministic registry rules."""
-        if not land_record_id.strip():
-            return False
+        resolution = await self.resolve_land_record(
+            tokenized_citizen_id,
+            land_record_id,
+            district=district,
+            vc_proof=vc_proof,
+        )
+        return resolution.is_entitled
+
+    async def resolve_land_record(
+        self,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        *,
+        district: str | None = None,
+        vc_proof: SelectiveDisclosureProofPayload | None = None,
+    ) -> LandVerificationResult:
+        """Resolves deterministic offline cadastral verification with optional owner binding."""
+        cleaned_record = land_record_id.strip()
+        if not cleaned_record:
+            return LandVerificationResult(
+                is_entitled=False,
+                owner_verified=False,
+                land_record_id="UNSPECIFIED",
+                failure_reason="EMPTY_LAND_RECORD_ID",
+            )
 
         if vc_proof is not None and self._is_vc_verification_enabled():
             verifier = self._vc_verifier or MockVerifiableCredentialVerifier()
@@ -255,39 +346,136 @@ class MockLandRegistryService:
                 proof=vc_proof,
                 expected_predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
                 expected_subject_token=tokenized_citizen_id,
-                expected_land_record_id=land_record_id,
+                expected_land_record_id=cleaned_record,
             )
-            return verification_result.is_valid
+            return LandVerificationResult(
+                is_entitled=verification_result.is_valid,
+                owner_verified=verification_result.is_valid,
+                land_record_id=cleaned_record,
+                citizen_survey_number=cleaned_record,
+                district=district.strip() if district and district.strip() else None,
+                failure_reason=(
+                    None if verification_result.is_valid else str(verification_result.status)
+                ),
+            )
 
         if (
-            land_record_id.startswith(INVALID_LAND_RECORD_PREFIX)
-            or INVALID_SURVEY_NUMBER in land_record_id
-        ):
-            return False
-
-        if (
-            tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
+            cleaned_record.startswith(INVALID_LAND_RECORD_PREFIX)
+            or INVALID_SURVEY_NUMBER in cleaned_record
+            or tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
             or tokenized_citizen_id.startswith(UNVERIFIED_IDENTITY_PREFIX)
         ):
-            return False
+            return LandVerificationResult(
+                is_entitled=False,
+                owner_verified=False,
+                land_record_id=cleaned_record,
+                failure_reason="INVALID_PARCEL_OR_IDENTITY",
+            )
 
         is_strict = (
             self._strict_registry_mode
             if self._strict_registry_mode is not None
             else get_sandbox_strict_registry_mode()
         )
-        normalized_record_id = land_record_id.strip().upper()
+        normalized_record_id = cleaned_record.upper()
         seeded_parcel = MOCK_CADASTRAL_REGISTRY.get(
-            land_record_id
+            cleaned_record
         ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_record_id)
         if seeded_parcel is not None:
-            return self._is_seeded_parcel_entitled(
-                seeded_parcel,
+            return self._resolve_seeded_parcel(
+                seeded_parcel=seeded_parcel,
+                tokenized_citizen_id=tokenized_citizen_id,
+                land_record_id=cleaned_record,
                 district=district,
                 is_strict=is_strict,
             )
 
-        return not is_strict
+        if is_strict:
+            return LandVerificationResult(
+                is_entitled=False,
+                owner_verified=False,
+                land_record_id=cleaned_record,
+                district=district.strip() if district and district.strip() else None,
+                failure_reason="PARCEL_NOT_FOUND",
+            )
+        return LandVerificationResult(
+            is_entitled=True,
+            owner_verified=not self._enforce_owner_binding,
+            land_record_id=cleaned_record,
+            citizen_survey_number=cleaned_record,
+            district=district.strip() if district and district.strip() else None,
+        )
+
+    def _resolve_seeded_parcel(
+        self,
+        *,
+        seeded_parcel: MockCadastralParcel,
+        tokenized_citizen_id: str,
+        land_record_id: str,
+        district: str | None,
+        is_strict: bool,
+    ) -> LandVerificationResult:
+        """Evaluates entitlement, district jurisdiction, and optional owner_hmac_prefix binding."""
+        district_matches = self._is_seeded_parcel_entitled(
+            seeded_parcel,
+            district=district,
+            is_strict=is_strict,
+        )
+        owner_matches = tokenized_citizen_id.lower().startswith(
+            seeded_parcel.owner_hmac_prefix.lower()
+        )
+        if not district_matches:
+            reason = "PARCEL_NOT_ENTITLED" if not seeded_parcel.is_entitled else "DISTRICT_MISMATCH"
+            return LandVerificationResult(
+                is_entitled=False,
+                owner_verified=owner_matches,
+                land_record_id=land_record_id,
+                citizen_survey_number=seeded_parcel.survey_number,
+                district=seeded_parcel.district,
+                taluka=seeded_parcel.taluka,
+                village=seeded_parcel.village,
+                failure_reason=reason,
+            )
+        if self._enforce_owner_binding and not owner_matches:
+            return LandVerificationResult(
+                is_entitled=False,
+                owner_verified=False,
+                land_record_id=land_record_id,
+                citizen_survey_number=seeded_parcel.survey_number,
+                district=seeded_parcel.district,
+                taluka=seeded_parcel.taluka,
+                village=seeded_parcel.village,
+                failure_reason="OWNER_MISMATCH",
+            )
+        if district is not None and district.strip():
+            claimed_district = MOCK_DISTRICT_CANONICAL_MAP.get(
+                district.strip().lower(),
+                district.strip().lower(),
+            )
+            parcel_district = MOCK_DISTRICT_CANONICAL_MAP.get(
+                seeded_parcel.district.strip().lower(),
+                seeded_parcel.district.strip().lower(),
+            )
+            if claimed_district != parcel_district:
+                return LandVerificationResult(
+                    is_entitled=True,
+                    owner_verified=owner_matches,
+                    land_record_id=land_record_id,
+                    citizen_survey_number=seeded_parcel.survey_number,
+                    district=district.strip(),
+                )
+        return LandVerificationResult(
+            is_entitled=True,
+            owner_verified=owner_matches,
+            land_record_id=land_record_id,
+            citizen_survey_number=seeded_parcel.survey_number,
+            district=seeded_parcel.district,
+            taluka=seeded_parcel.taluka,
+            village=seeded_parcel.village,
+            land_area_hectares=seeded_parcel.land_area_hectares,
+            sdrf_relief_amount_inr=seeded_parcel.sdrf_relief_amount_inr,
+            sdrf_rate_per_ha_inr=seeded_parcel.sdrf_rate_per_ha_inr,
+        )
 
     @staticmethod
     def _is_seeded_parcel_entitled(

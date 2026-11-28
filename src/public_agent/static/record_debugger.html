@@ -193,8 +193,23 @@
     .pill.rejected, .pill.fail, .pill.failed { background: rgba(239,68,68,0.18); color: #fca5a5; }
     .pill.pending_input, .pill.skipped, .pill.not_checked { background: rgba(148,163,184,0.16); color: #cbd5e1; }
     .pill.live, .pill.live_guard, .pill.db_rule { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+    .pill.fake_registry { background: rgba(16,185,129,0.2); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.35); }
     .pill.mock { background: rgba(167,139,250,0.18); color: #d8b4fe; }
     .pill.gap { background: rgba(239,68,68,0.22); color: #fecaca; border: 1px solid rgba(239,68,68,0.4); }
+    .registries-drawer {
+      display: none;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      background: #0d1526;
+      max-height: 58vh;
+      overflow-y: auto;
+    }
+    .registries-drawer.open { display: block; }
+    .registries-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 14px;
+    }
     .detail-pane {
       overflow-y: auto;
       max-height: calc(100vh - 210px);
@@ -297,12 +312,17 @@
     </div>
     <div class="top-actions">
       <span id="readinessBadge" class="readiness-pill">Checking DB...</span>
+      <button id="toggleRegistriesBtn" type="button" class="btn">🏛 Seeded Registries</button>
       <button id="autoRefreshBtn" type="button" class="btn active-toggle">● Auto-Refresh (5s)</button>
       <button id="refreshBtn" type="button" class="btn primary">↻ Refresh Now</button>
       <button id="exportJsonBtn" type="button" class="btn">⬇ Export JSON</button>
       <a href="/sandbox" class="btn">← Citizen Sandbox</a>
     </div>
   </header>
+
+  <section id="registriesDrawer" class="registries-drawer" aria-label="Seeded Fake Sovereign Registries">
+    <div id="registriesContent" class="empty-state" style="padding:18px;">Loading seeded registries...</div>
+  </section>
 
   <section class="kpi-strip">
     <div class="kpi"><div class="kpi-label">Sessions</div><div id="kpiSessions" class="kpi-val blue">0</div></div>
@@ -630,11 +650,113 @@
       `;
     }
 
-    document.getElementById("refreshBtn").addEventListener("click", loadRecords);
+    async function loadRegistries() {
+      const headers = {};
+      const token = document.getElementById("auditTokenInput").value.trim();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      try {
+        const resp = await fetch("/v1/debug/registries", { headers });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const reg = await resp.json();
+        const btn = document.getElementById("toggleRegistriesBtn");
+        btn.textContent = reg.mode === "FAKE_SOVEREIGN_REGISTRY"
+          ? `🏛 Fake Registries (${(reg.farmers || []).length} Farmers · ${(reg.parcels || []).length} Parcels)`
+          : "🏛 Seeded Registries (MOCK)";
+        renderRegistriesDrawer(reg);
+      } catch (err) {
+        document.getElementById("registriesContent").innerHTML =
+          `<div style="color:#fca5a5;font-size:12px;">Could not load registries: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderRegistriesDrawer(reg) {
+      const container = document.getElementById("registriesContent");
+      if (reg.mode !== "FAKE_SOVEREIGN_REGISTRY") {
+        container.innerHTML = `<div style="color:var(--muted);font-size:12px;">Running in legacy <strong>${escapeHtml(reg.mode || "MOCK")}</strong> mode. Set <code>FAKE_SOVEREIGN_REGISTRY_MODE=true</code> to enable stateful swappable Fake Farmer, Owner-Bound Land, DCS+WINDS &ge;33%, Policy &amp; Bank-DBT registries.</div>`;
+        return;
+      }
+      const farmersRows = (reg.farmers || []).map((f) => `
+        <tr>
+          <td class="mono">${escapeHtml(f.farmer_id)}</td>
+          <td>${escapeHtml(f.display_label)}</td>
+          <td class="mono">${escapeHtml(f.masked_mobile)}</td>
+          <td>${renderPill(f.is_active_farmer ? "PASS" : "FAIL")}</td>
+          <td>${renderPill(f.is_bank_dbt_seeded ? "PASS" : "FAIL")}</td>
+        </tr>`).join("");
+      const parcelsRows = (reg.parcels || []).map((p) => `
+        <tr>
+          <td class="mono">${escapeHtml(p.survey_number)}</td>
+          <td>${escapeHtml(p.district)} · ${escapeHtml(p.taluka)} (${escapeHtml(p.village)})</td>
+          <td class="mono">${escapeHtml(p.owner_farmer_id)}</td>
+          <td class="mono">${escapeHtml(p.land_area_hectares)} ha · ₹${Number(p.sdrf_relief_amount_inr || 0).toLocaleString()}</td>
+        </tr>`).join("");
+      const dcsRows = (reg.dcs_calamity_records || []).map((d) => `
+        <tr>
+          <td class="mono">${escapeHtml(d.survey_number)} (${escapeHtml(d.district)})</td>
+          <td class="mono">${escapeHtml((d.sown_crops || []).join(", "))}</td>
+          <td>${renderPill(d.survey_status)}</td>
+          <td>${renderPill(d.winds_weather_trigger_met ? "PASS" : "FAIL")}</td>
+          <td class="mono">${d.crop_loss_percentage != null ? `${Number(d.crop_loss_percentage).toFixed(1)}%` : "PENDING"}</td>
+        </tr>`).join("");
+      const policyRows = (reg.policy_gazette || []).map((g) => `
+        <tr>
+          <td class="mono">${escapeHtml(g.gazette_id)}</td>
+          <td>${escapeHtml(g.district)} (${escapeHtml(g.season)})</td>
+          <td class="mono">${escapeHtml((g.covered_crops || []).join(", "))}</td>
+          <td class="mono">₹${Number(g.sdrf_rate_per_ha_inr || 0).toLocaleString()}/ha</td>
+        </tr>`).join("");
+
+      container.innerHTML = `
+        <div class="registries-grid">
+          <div class="card">
+            <h2><span>1. Fake Farmer &amp; Bank-DBT Registry</span>${renderPill("FAKE_REGISTRY")}</h2>
+            <table>
+              <thead><tr><th>Farmer ID</th><th>Profile</th><th>SIM</th><th>Active</th><th>NPCI Bank</th></tr></thead>
+              <tbody>${farmersRows}</tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2><span>2. Fake Land Registry (Strict Owner Binding)</span>${renderPill("FAKE_REGISTRY")}</h2>
+            <table>
+              <thead><tr><th>Khasra/Survey</th><th>District · Taluka (Village)</th><th>Owner</th><th>Area &amp; SDRF</th></tr></thead>
+              <tbody>${parcelsRows}</tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2><span>3. Fake AgriStack DCS + WINDS + Girdawari &ge;33%</span>${renderPill("FAKE_REGISTRY")}</h2>
+            <table>
+              <thead><tr><th>Parcel</th><th>Sown Crops</th><th>DCS</th><th>WINDS</th><th>Loss %</th></tr></thead>
+              <tbody>${dcsRows}</tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2><span>4. Fake State Relief Policy Gazette</span>${renderPill("FAKE_REGISTRY")}</h2>
+            <table>
+              <thead><tr><th>Gazette ID</th><th>District (Season)</th><th>Covered Crops</th><th>SDRF Rate</th></tr></thead>
+              <tbody>${policyRows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    document.getElementById("toggleRegistriesBtn").addEventListener("click", () => {
+      const drawer = document.getElementById("registriesDrawer");
+      drawer.classList.toggle("open");
+      document.getElementById("toggleRegistriesBtn").classList.toggle("active-toggle", drawer.classList.contains("open"));
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      loadRecords();
+      loadRegistries();
+    });
     document.getElementById("channelFilter").addEventListener("change", loadRecords);
     document.getElementById("statusFilter").addEventListener("change", loadRecords);
     document.getElementById("searchInput").addEventListener("input", loadRecords);
-    document.getElementById("auditTokenInput").addEventListener("change", loadRecords);
+    document.getElementById("auditTokenInput").addEventListener("change", () => {
+      loadRecords();
+      loadRegistries();
+    });
 
     document.getElementById("autoRefreshBtn").addEventListener("click", () => {
       state.autoRefresh = !state.autoRefresh;
@@ -654,6 +776,7 @@
     });
 
     loadRecords();
+    loadRegistries();
     state.timerId = setInterval(() => {
       if (state.autoRefresh) loadRecords();
     }, 5000);

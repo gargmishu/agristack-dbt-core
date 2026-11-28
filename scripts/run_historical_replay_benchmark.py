@@ -57,6 +57,8 @@ from src.data_models.raw_ingress import (
 from src.gateway import IngestionFirewall
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
+from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
+from src.services.ai.bhashini_service import MockBhashiniService
 from src.services.persistence import LedgerPersistenceService
 
 BENCHMARK_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
@@ -68,7 +70,7 @@ BANNER_WIDTH: Final[int] = 88
 _MIN_CLAIMS_FOR_MAJOR_ARCHETYPES: Final[int] = 10
 _MIN_CLAIMS_FOR_ALL_ARCHETYPES: Final[int] = 12
 _TOKEN_COLUMN_NAMES: Final[frozenset[str]] = frozenset(
-    {"tokenized_phone_hash", "tokenized_identity_hash"}
+    {"tokenized_phone_hash", "tokenized_identity_hash", "tokenized_citizen_id"}
 )
 _SHA256_HEX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-f0-9]{64}$")
 _REPEATED_HEX_PADDING_PATTERN: Final[re.Pattern[str]] = re.compile(r"([a-f0-9])\1{7,}")
@@ -618,9 +620,26 @@ async def _execute_replay_against_sqlite(
             connection.execute(text("PRAGMA journal_mode=WAL"))
             connection.execute(text("PRAGMA synchronous=NORMAL"))
 
+        bhashini_service = MockBhashiniService()
+        for record in replay_records:
+            if (
+                record.channel_type == ChannelType.IVR_VOICE
+                and record.audio_recording_url
+                and record.text_body
+            ):
+                bhashini_service.register_audio_transcript(
+                    audio_url=record.audio_recording_url,
+                    sanitized_transcript=record.text_body,
+                )
+
         orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
         firewall = IngestionFirewall.from_env()
-        public_agent = PublicAgentApi(orchestrator=orchestrator, firewall=firewall)
+        extractor = IntakeEntityExtractor(bhashini_service=bhashini_service)
+        public_agent = PublicAgentApi(
+            extractor=extractor,
+            orchestrator=orchestrator,
+            firewall=firewall,
+        )
 
         previous_log_level = logging.getLogger().level
         logging.disable(logging.WARNING)
@@ -762,11 +781,13 @@ def _append_valid_and_pii_claims(
     )
     for index in range(valid_count):
         phone = _format_synthetic_phone(sequence_number)
-        approved_phone_pool.append(phone)
+        channel = channels_cycle[index % len(channels_cycle)]
+        if channel != ChannelType.USSD:
+            approved_phone_pool.append(phone)
         records.append(
             _build_valid_channel_claim(
                 session_id=f"sess-replay-{sequence_number:05d}",
-                channel=channels_cycle[index % len(channels_cycle)],
+                channel=channel,
                 phone=phone,
                 district=_VALID_DISTRICTS[index % len(_VALID_DISTRICTS)],
                 crop=_VALID_CROPS[index % len(_VALID_CROPS)],
@@ -1024,6 +1045,7 @@ def _build_valid_channel_claim(  # noqa: PLR0913
 ) -> ReplayClaimRecord:
     """Builds a valid straight-through DCS claim tailored to a specific carrier channel."""
     if channel == ChannelType.USSD:
+        survey_digits = "".join(char for char in survey if char.isdigit()) or "101"
         return ReplayClaimRecord(
             session_id=session_id,
             channel_type=ChannelType.USSD,
@@ -1031,7 +1053,7 @@ def _build_valid_channel_claim(  # noqa: PLR0913
             scenario_category=scenario_category,
             language_locale=LanguageLocale.HINDI,
             ussd_service_code="*147#",
-            ussd_user_digit_selection="1*2*101",
+            ussd_user_digit_selection=f"1*2*{survey_digits}",
         )
     if channel == ChannelType.IVR_VOICE:
         return ReplayClaimRecord(
@@ -1041,6 +1063,7 @@ def _build_valid_channel_claim(  # noqa: PLR0913
             scenario_category=scenario_category,
             language_locale=LanguageLocale.HINDI,
             audio_recording_url=f"https://sip.telecom.in/recordings/{session_id}.wav",
+            text_body=f"District {district}, {crop} crop damaged, survey {survey}",
         )
     return ReplayClaimRecord(
         session_id=session_id,

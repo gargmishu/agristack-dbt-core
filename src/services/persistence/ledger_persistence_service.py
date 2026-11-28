@@ -70,6 +70,7 @@ _REQUIRED_LEDGER_TABLES: Final[tuple[str, ...]] = (
     "session_extraction_details",
     "application_governance_ledger",
     "application_governance_ledger_history",
+    "caseworker_review_queue",
 )
 
 _REQUIRED_AUDIT_TRIGGERS_BY_DIALECT: Final[dict[DatabaseDialect, tuple[str, ...]]] = {
@@ -575,6 +576,108 @@ _POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
     WHERE claim_id = :claim_id\
 """
 
+_UPSERT_CASEWORKER_TICKET_SQL: Final[str] = """\
+    INSERT INTO caseworker_review_queue (
+        escalation_case_id,
+        session_id,
+        payload_id,
+        tokenized_citizen_id,
+        case_status,
+        case_payload_json,
+        review_audit_json,
+        staged_at,
+        updated_at
+    ) VALUES (
+        :escalation_case_id,
+        :session_id,
+        :payload_id,
+        :tokenized_citizen_id,
+        :case_status,
+        :case_payload_json,
+        :review_audit_json,
+        :staged_at,
+        :updated_at
+    ) ON CONFLICT(escalation_case_id) DO UPDATE SET
+        case_status = excluded.case_status,
+        case_payload_json = excluded.case_payload_json,
+        review_audit_json = excluded.review_audit_json,
+        updated_at = excluded.updated_at\
+"""
+
+_POSTGRES_UPSERT_CASEWORKER_TICKET_SQL: Final[str] = """\
+    INSERT INTO caseworker_review_queue (
+        escalation_case_id,
+        session_id,
+        payload_id,
+        tokenized_citizen_id,
+        case_status,
+        case_payload_json,
+        review_audit_json,
+        staged_at,
+        updated_at
+    ) VALUES (
+        :escalation_case_id,
+        :session_id,
+        :payload_id,
+        :tokenized_citizen_id,
+        :case_status,
+        CAST(:case_payload_json AS JSONB),
+        CAST(:review_audit_json AS JSONB),
+        CAST(:staged_at AS TIMESTAMPTZ),
+        CAST(:updated_at AS TIMESTAMPTZ)
+    ) ON CONFLICT(escalation_case_id) DO UPDATE SET
+        case_status = excluded.case_status,
+        case_payload_json = excluded.case_payload_json,
+        review_audit_json = excluded.review_audit_json,
+        updated_at = excluded.updated_at\
+"""
+
+_FETCH_CASEWORKER_TICKET_SQL: Final[str] = """\
+    SELECT
+        escalation_case_id,
+        session_id,
+        payload_id,
+        tokenized_citizen_id,
+        case_status,
+        case_payload_json,
+        review_audit_json,
+        staged_at,
+        updated_at
+    FROM caseworker_review_queue
+    WHERE escalation_case_id = :escalation_case_id\
+"""
+
+_FETCH_CASEWORKER_TICKETS_SQL: Final[str] = """\
+    SELECT
+        escalation_case_id,
+        session_id,
+        payload_id,
+        tokenized_citizen_id,
+        case_status,
+        case_payload_json,
+        review_audit_json,
+        staged_at,
+        updated_at
+    FROM caseworker_review_queue
+    ORDER BY staged_at ASC, escalation_case_id ASC\
+"""
+
+_FETCH_CASEWORKER_TICKETS_BY_STATUS_SQL: Final[str] = """\
+    SELECT
+        escalation_case_id,
+        session_id,
+        payload_id,
+        tokenized_citizen_id,
+        case_status,
+        case_payload_json,
+        review_audit_json,
+        staged_at,
+        updated_at
+    FROM caseworker_review_queue
+    WHERE case_status = :case_status
+    ORDER BY staged_at ASC, escalation_case_id ASC\
+"""
+
 _SESSION_TELEMETRY_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
     DatabaseDialect.SQLITE: _SESSION_TELEMETRY_LOG_UPSERT,
     DatabaseDialect.POSTGRESQL: _POSTGRES_SESSION_TELEMETRY_LOG_UPSERT,
@@ -590,6 +693,10 @@ _GOVERNANCE_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
 _DISBURSEMENT_UPDATE_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
     DatabaseDialect.SQLITE: _UPDATE_DISBURSEMENT_SETTLEMENT_SQL,
     DatabaseDialect.POSTGRESQL: _POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL,
+}
+_CASEWORKER_TICKET_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
+    DatabaseDialect.SQLITE: _UPSERT_CASEWORKER_TICKET_SQL,
+    DatabaseDialect.POSTGRESQL: _POSTGRES_UPSERT_CASEWORKER_TICKET_SQL,
 }
 
 
@@ -817,6 +924,100 @@ class LedgerPersistenceService:
                 )
                 approved_entries.add((tokenized_hash, active_season))
         return approved_entries
+
+    def fetch_approved_parcels_ledger(self) -> set[tuple[str, str, str]]:
+        """Returns normalized (district, survey_number, season) tuples for all APPROVED claims."""
+        payouts_query = text(_FETCH_APPROVED_CLAIMS_SQL)
+        approved_parcels: set[tuple[str, str, str]] = set()
+        with self.database_engine.connect() as database_connection:
+            query_result = database_connection.execute(payouts_query)
+            for row_mapping in query_result.mappings():
+                metadata_dict = self._parse_metadata_dictionary(row_mapping["governance_metadata"])
+                raw_district = metadata_dict.get("verified_district")
+                raw_survey = metadata_dict.get("verified_survey_number")
+                if not raw_district or not raw_survey:
+                    continue
+                district_key = str(raw_district).strip().lower()
+                survey_key = str(raw_survey).strip().upper()
+                if not district_key or not survey_key:
+                    continue
+                raw_season = metadata_dict.get("active_season")
+                season_key = (
+                    str(raw_season).strip().upper()
+                    if raw_season is not None and str(raw_season).strip()
+                    else get_active_crop_season().strip().upper()
+                )
+                approved_parcels.add((district_key, survey_key, season_key))
+        return approved_parcels
+
+    def upsert_caseworker_ticket(  # noqa: PLR0913
+        self,
+        *,
+        escalation_case_id: str,
+        session_id: str,
+        payload_id: str,
+        tokenized_citizen_id: str,
+        case_status: str,
+        case_payload_json: str,
+        review_audit_json: str,
+        staged_at: str,
+        updated_at: str | None = None,
+    ) -> None:
+        """Persists or updates an officer HITL review ticket in caseworker_review_queue."""
+        if len(tokenized_citizen_id) != _EXPECTED_TOKEN_HEX_LENGTH:
+            raise ValueError(
+                f"Zero-Trust violation: tokenized_citizen_id must be exactly "
+                f"{_EXPECTED_TOKEN_HEX_LENGTH} hex chars, got {len(tokenized_citizen_id)}."
+            )
+        effective_updated_at = updated_at or datetime.now(UTC).isoformat()
+        upsert_query = text(_CASEWORKER_TICKET_UPSERT_BY_DIALECT[self.dialect])
+        with self.database_engine.begin() as database_connection:
+            database_connection.execute(
+                upsert_query,
+                {
+                    "escalation_case_id": escalation_case_id,
+                    "session_id": session_id,
+                    "payload_id": payload_id,
+                    "tokenized_citizen_id": tokenized_citizen_id,
+                    "case_status": case_status,
+                    "case_payload_json": case_payload_json,
+                    "review_audit_json": review_audit_json,
+                    "staged_at": staged_at,
+                    "updated_at": effective_updated_at,
+                },
+            )
+
+    def fetch_caseworker_ticket(self, escalation_case_id: str) -> dict[str, object] | None:
+        """Fetches a single officer review ticket row from caseworker_review_queue."""
+        ticket_query = text(_FETCH_CASEWORKER_TICKET_SQL)
+        with self.database_engine.connect() as database_connection:
+            row = (
+                database_connection.execute(
+                    ticket_query,
+                    {"escalation_case_id": escalation_case_id},
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            return self._normalize_row_values(row)
+
+    def fetch_caseworker_tickets(
+        self,
+        *,
+        case_status: str | None = None,
+    ) -> list[dict[str, object]]:
+        """Fetches officer review ticket rows, optionally filtered by lifecycle case_status."""
+        with self.database_engine.connect() as database_connection:
+            if case_status is not None:
+                rows = database_connection.execute(
+                    text(_FETCH_CASEWORKER_TICKETS_BY_STATUS_SQL),
+                    {"case_status": case_status},
+                ).mappings()
+            else:
+                rows = database_connection.execute(text(_FETCH_CASEWORKER_TICKETS_SQL)).mappings()
+            return [self._normalize_row_values(row) for row in rows]
 
     def fetch_next_attempt_count(self, session_id: str) -> int:
         """Returns the 1-indexed conversational attempt number for the next turn of a session."""

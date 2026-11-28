@@ -23,6 +23,7 @@ from src.data_models.common import (
     StrictBaseModel,
     UtcTimestamp,
 )
+from src.data_models.governance.land_verification_result import LandVerificationResult
 
 __all__ = ["GovernanceOutcomePayload"]
 
@@ -104,6 +105,10 @@ class GovernanceOutcomePayload(StrictBaseModel):
     verification_checks: list[dict[str, str]] = Field(
         default_factory=list,
         description="Ordered non-PII step-by-step Gate-3 verification check trace for debugging",
+    )
+    land_verification_result: LandVerificationResult | None = Field(
+        default=None,
+        description="Authoritative cadastral parcel metadata returned by LandRegistryService",
     )
 
     @model_validator(mode="after")

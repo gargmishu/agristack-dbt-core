@@ -1113,9 +1113,18 @@
       </select>
 
       <div class="sim-pill">
+        <label for="personaSelect">Farmer</label>
+        <select id="personaSelect" class="locale-select" aria-label="Seeded Fake Registry Farmer Persona" style="max-width:195px;padding:3px 6px;font-size:11.5px;">
+          <option value="+919812044102" selected>Harpreet · Sangrur 104/2 (Approve)</option>
+          <option value="+919812044103">Rajesh · Karnal 45/1B · 202/1B (Review)</option>
+          <option value="+919812044104">Sunita · Pune 124/2A (Approve)</option>
+          <option value="+919812044105">Vikram · Nashik 99/4C (18% &lt;33% Reject)</option>
+          <option value="+919812044106">Kavita · Karnal 88/3A (Bank Unseeded)</option>
+          <option value="+919812044199">Unregistered Caller (ID Reject)</option>
+        </select>
         <label for="farmerPhoneInput">SIM</label>
         <input id="farmerPhoneInput" class="sim-input" type="text" value="+919812044102" />
-        <button id="newFarmerBtn" type="button" class="mini-btn" title="Switch to a fresh farmer phone SIM">New SIM</button>
+        <button id="newFarmerBtn" type="button" class="mini-btn" title="Switch to a fresh unregistered SIM">New SIM</button>
       </div>
 
       <a href="/debugger" target="_blank" rel="noopener noreferrer" class="drawer-toggle-btn" style="text-decoration:none;">
@@ -1788,13 +1797,16 @@
       addSmsBubble(welcomeSms, "incoming");
     }
 
-    function rotateNewFarmerSim() {
+    function switchFarmerSim(nextPhone, personaLabel = "") {
       if (state.ivrInCall) {
         endIvrCall();
       }
-      const randomSuffix = Math.floor(10000000 + Math.random() * 89999999);
-      const nextPhone = `+9198${randomSuffix}`;
       document.getElementById("farmerPhoneInput").value = nextPhone;
+      const personaSelect = document.getElementById("personaSelect");
+      if (personaSelect) {
+        const matchingOption = Array.from(personaSelect.options).find((opt) => opt.value === nextPhone);
+        if (matchingOption) personaSelect.value = nextPhone;
+      }
       state.whatsappSessionId = generateSessionId("sess-wa");
       state.ivrSessionId = generateSessionId("sess-ivr");
       state.smsSessionId = generateSessionId("sess-sms");
@@ -1803,9 +1815,10 @@
       updateNpciSettlementCard();
       const maskedSim = formatMaskedSimSuffix(nextPhone);
       const isHindi = getLanguageLocale() === "hi-IN";
+      const labelSuffix = personaLabel ? ` · ${personaLabel}` : "";
       const simNote = isHindi
-        ? `नया किसान सिम सक्रिय (${maskedSim}) — नए आवेदन के लिए तैयार।`
-        : `Active Farmer SIM switched (${maskedSim}) — ready for a fresh conversation.`;
+        ? `किसान सिम सक्रिय (${maskedSim}${labelSuffix}) — नए आवेदन के लिए तैयार।`
+        : `Active Farmer SIM switched (${maskedSim}${labelSuffix}) — ready for a fresh conversation.`;
       resetWhatsAppThread(simNote);
       resetSmsThread();
       resetUssdToDial();
@@ -1813,6 +1826,11 @@
       if (summaryBox) {
         summaryBox.innerHTML = '<span class="kv-label">Status</span><span class="kv-val">Waiting for citizen interaction...</span>';
       }
+    }
+
+    function rotateNewFarmerSim() {
+      const randomSuffix = Math.floor(10000000 + Math.random() * 89999999);
+      switchFarmerSim(`+9198${randomSuffix}`, "Unregistered SIM");
     }
 
     /* =====================================================================
@@ -2838,6 +2856,13 @@
       });
 
       document.getElementById("newFarmerBtn").addEventListener("click", rotateNewFarmerSim);
+      const personaSelectEl = document.getElementById("personaSelect");
+      if (personaSelectEl) {
+        personaSelectEl.addEventListener("change", () => {
+          const selectedOpt = personaSelectEl.options[personaSelectEl.selectedIndex];
+          switchFarmerSim(personaSelectEl.value, selectedOpt ? selectedOpt.text : "");
+        });
+      }
       document.getElementById("localeSelect").addEventListener("change", () => {
         applyUiLocaleToAllChannels(false);
       });

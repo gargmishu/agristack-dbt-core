@@ -40,18 +40,13 @@ from src.data_models.governance import (
     ClaimEvaluationPayload,
     ExtractedEntityPayload,
     GovernanceOutcomePayload,
+    LandVerificationResult,
 )
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator.case_management_service import CaseManagementService
 from src.orchestrator.claim_adjudicator import ClaimAdjudicator
 from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi import PaymentRailService, create_payment_rail_service
-from src.services.dpi.dpi_mock_fixtures import (
-    MOCK_CADASTRAL_REGISTRY,
-    MOCK_DISTRICT_CANONICAL_MAP,
-    MOCK_SURVEY_TO_CADASTRAL_PARCEL,
-    MockCadastralParcel,
-)
 from src.services.persistence import LedgerPersistenceService
 
 logger = logging.getLogger(__name__)
@@ -159,7 +154,9 @@ class ClaimOrchestrator:
     ) -> None:
         """Initializes the claim orchestrator with required governance and DPI dependencies."""
         self._claim_adjudicator = claim_adjudicator or ClaimAdjudicator()
-        self._case_service = case_management_service or CaseManagementService()
+        self._case_service = case_management_service or CaseManagementService(
+            ledger_persistence_service=ledger_persistence_service,
+        )
         self._payment_rail = payment_rail_service or create_payment_rail_service()
         self._persistence = ledger_persistence_service
 
@@ -318,7 +315,7 @@ class ClaimOrchestrator:
             )
 
         verified_village, verified_area_ha, parcel_sdrf_amount = self._resolve_parcel_context(
-            effective_entities
+            governance_outcome.land_verification_result
         )
         final_result = OrchestrationExecutionResult(
             governance_outcome=governance_outcome,
@@ -741,18 +738,17 @@ class ClaimOrchestrator:
         verified_by_officer = (
             str(latest_claim.get("governance_action", "")).strip().upper() == "MANUAL_APPROVE"
         )
-        resolved_village, resolved_area_ha, _ = self._resolve_parcel_context(hydrated_entities)
         stored_village = metadata_dict.get("verified_village")
         stored_area = metadata_dict.get("verified_land_area_ha")
         final_village = (
             str(stored_village).strip()
             if stored_village is not None and str(stored_village).strip()
-            else resolved_village
+            else None
         )
         final_area = (
             float(stored_area)
             if isinstance(stored_area, (int, float)) and not isinstance(stored_area, bool)
-            else resolved_area_ha
+            else None
         )
         stored_escalation_hint = metadata_dict.get("escalation_reason_hint")
         final_escalation_hint = (
@@ -1012,8 +1008,10 @@ class ClaimOrchestrator:
     ) -> GovernanceOutcomePayload:
         """Constructs context and invokes Gate 3 policy adjudication."""
         effective_payouts_ledger: set[tuple[str, str]] = set(approved_payouts_ledger or set())
+        effective_parcels_ledger: set[tuple[str, str, str]] = set()
         if self._persistence is not None:
             effective_payouts_ledger.update(self._persistence.fetch_approved_payouts_ledger())
+            effective_parcels_ledger.update(self._persistence.fetch_approved_parcels_ledger())
 
         claim_payload = ClaimEvaluationPayload(
             session_id=intake.session_id,
@@ -1022,6 +1020,7 @@ class ClaimOrchestrator:
             extracted_payload=extracted_entities,
             active_season=active_season,
             approved_payouts_ledger=effective_payouts_ledger,
+            approved_parcels_ledger=effective_parcels_ledger,
             identity_vc_proof=identity_vc_proof,
             land_vc_proof=land_vc_proof,
         )
@@ -1324,10 +1323,23 @@ class ClaimOrchestrator:
             "reviewer_id": "SYSTEM:GATE3_ADJUDICATOR",
             "active_season": active_season,
         }
+        land_result = outcome.land_verification_result
+        resolved_district = (
+            land_result.district
+            if land_result is not None and land_result.is_entitled and land_result.district
+            else (str(district_value) if district_value else None)
+        )
+        resolved_survey = (
+            land_result.citizen_survey_number
+            if land_result is not None
+            and land_result.is_entitled
+            and land_result.citizen_survey_number
+            else (str(survey_value) if survey_value else None)
+        )
         optional_fields: tuple[tuple[str, object], ...] = (
-            ("verified_district", str(district_value) if district_value else None),
+            ("verified_district", resolved_district),
             ("verified_crop_name", str(crop_value) if crop_value else None),
-            ("verified_survey_number", str(survey_value) if survey_value else None),
+            ("verified_survey_number", resolved_survey),
             (
                 "crop_verification_source",
                 outcome.crop_verification_source.value
@@ -1370,29 +1382,24 @@ class ClaimOrchestrator:
 
     @staticmethod
     def _resolve_parcel_context(
-        extracted_entities: ExtractedEntityPayload,
+        land_result: LandVerificationResult | None,
     ) -> tuple[str | None, float | None, float]:
-        """Resolves verified revenue village, land area (ha), and SDRF payout for a parcel."""
-        raw_survey = extracted_entities.domain_entities.get(DomainEntityKey.SURVEY_NUMBER)
-        if not raw_survey or not str(raw_survey).strip():
+        """Resolves verified revenue village, land area (ha), and SDRF payout from Gate 3."""
+        if land_result is None or not land_result.is_entitled:
             return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
 
-        normalized_survey = str(raw_survey).strip().upper()
-        parcel: MockCadastralParcel | None = MOCK_CADASTRAL_REGISTRY.get(
-            normalized_survey
-        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_survey)
-        if parcel is None:
-            return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
+        village_label: str | None = None
+        if land_result.village and land_result.taluka:
+            village_label = f"{land_result.village} ({land_result.taluka})"
+        elif land_result.village:
+            village_label = land_result.village
 
-        raw_district = extracted_entities.domain_entities.get(DomainEntityKey.DISTRICT)
-        if raw_district and str(raw_district).strip():
-            input_key = str(raw_district).strip().lower()
-            canonical_input = MOCK_DISTRICT_CANONICAL_MAP.get(input_key, input_key)
-            if canonical_input != parcel.district.strip().lower():
-                return None, None, _DEFAULT_APPROVAL_AMOUNT_INR
-
-        village_label = f"{parcel.village} ({parcel.taluka})"
-        return village_label, parcel.land_area_hectares, parcel.sdrf_relief_amount_inr
+        sdrf_amount = (
+            land_result.sdrf_relief_amount_inr
+            if land_result.sdrf_relief_amount_inr is not None
+            else _DEFAULT_APPROVAL_AMOUNT_INR
+        )
+        return village_label, land_result.land_area_hectares, sdrf_amount
 
     @staticmethod
     def _format_masked_farmer_id(tokenized_citizen_id: str) -> str:

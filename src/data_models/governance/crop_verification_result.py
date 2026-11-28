@@ -22,7 +22,10 @@ from src.data_models.common import (
     StrictBaseModel,
 )
 
-__all__ = ["CropVerificationResult"]
+__all__ = ["SDRF_MIN_CROP_LOSS_PERCENTAGE", "CropVerificationResult"]
+
+# Statutory MHA SDRF minimum crop loss percentage threshold for disaster input subsidy.
+SDRF_MIN_CROP_LOSS_PERCENTAGE: Final[float] = 33.0
 
 # Guard against accidental leakage of raw 12-digit Aadhaar UIDs or 10-digit Indian mobile numbers
 # into non-PII registry reference identifiers.
@@ -89,6 +92,22 @@ class CropVerificationResult(StrictBaseModel):
             "(None when block weather feed was not evaluated)"
         ),
     )
+    crop_loss_percentage: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description=(
+            "Assessed plot/block crop damage percentage from Girdawari/CCE/satellite survey "
+            "(statutory MHA SDRF threshold is >= 33.0%)"
+        ),
+    )
+
+    @property
+    def meets_sdrf_loss_threshold(self) -> bool | None:
+        """Returns whether assessed crop loss meets the statutory >= 33% MHA SDRF norm."""
+        if self.crop_loss_percentage is None:
+            return None
+        return self.crop_loss_percentage >= SDRF_MIN_CROP_LOSS_PERCENTAGE
 
     @model_validator(mode="after")
     def validate_zero_pii_identifiers(self) -> "CropVerificationResult":

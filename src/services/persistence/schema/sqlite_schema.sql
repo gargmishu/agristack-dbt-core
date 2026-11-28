@@ -68,6 +68,19 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger_history (
     changed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS caseworker_review_queue (
+    escalation_case_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    payload_id TEXT NOT NULL,
+    tokenized_citizen_id TEXT NOT NULL CHECK (length(tokenized_citizen_id) = 64),
+    case_status TEXT NOT NULL
+        CHECK (case_status IN ('UNDER_REVIEW', 'INFO_REQUESTED', 'APPROVED', 'REJECTED')),
+    case_payload_json TEXT NOT NULL,
+    review_audit_json TEXT NOT NULL DEFAULT '[]',
+    staged_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS trg_audit_governance_ledger_insert
 AFTER INSERT ON application_governance_ledger
 BEGIN

@@ -19,7 +19,10 @@ from urllib.parse import urlsplit
 
 import uvicorn
 
-from src.config.service_settings import get_sandbox_strict_registry_mode
+from src.config.service_settings import (
+    get_fake_sovereign_registry_mode,
+    get_sandbox_strict_registry_mode,
+)
 from src.public_agent import create_public_agent_http_app
 from src.services.ai.slm_extractor import SlmRuntimePreflight, inspect_slm_runtime_preflight
 
@@ -100,8 +103,10 @@ def _configure_sandbox_environment(
     os.environ.setdefault("SANDBOX_ASYNC_SETTLEMENT", "true")
     if permissive_mock_registry:
         os.environ["SANDBOX_STRICT_REGISTRY_MODE"] = "false"
+        os.environ["FAKE_SOVEREIGN_REGISTRY_MODE"] = "false"
     else:
         os.environ.setdefault("SANDBOX_STRICT_REGISTRY_MODE", "true")
+        os.environ.setdefault("FAKE_SOVEREIGN_REGISTRY_MODE", "true")
     if slm_timeout is not None:
         os.environ["SLM_TIMEOUT_SECONDS"] = str(slm_timeout)
 
@@ -143,14 +148,18 @@ def _print_startup_banner(
     print("  AGRISTACK DBT CORE — CITIZEN MULTICHANNEL EXPERIENCE WEBAPP")
     print(f"{'=' * BANNER_WIDTH}")
     print(f"  Citizen Multichannel App   : {base_url}/  (also at {base_url}/sandbox)")
+    print(f"  Record Lifecycle Debugger  : {base_url}/debugger")
     print(f"  Swagger OpenAPI Reference  : {base_url}/docs")
     print(f"  Container Readiness Probe  : {base_url}/readyz  (liveness: {base_url}/healthz)")
     print(f"  Relational Audit Ledger    : {database_url}")
-    registry_mode_label = (
-        "STRICT SEEDED (104/2, 45/1B, 124/2A; unregistered plots fail-closed)"
-        if get_sandbox_strict_registry_mode()
-        else "PERMISSIVE (all non-INVALID survey IDs pass mock verification)"
-    )
+    if get_fake_sovereign_registry_mode():
+        registry_mode_label = (
+            "FAKE SOVEREIGN REGISTRIES (Farmer, Owner-Bound Land, DCS+WINDS >=33%, Policy, Bank)"
+        )
+    elif get_sandbox_strict_registry_mode():
+        registry_mode_label = "STRICT SEEDED (104/2, 45/1B, 124/2A; unregistered plots fail-closed)"
+    else:
+        registry_mode_label = "PERMISSIVE (all non-INVALID survey IDs pass mock verification)"
     print(f"  AgriStack Demo Registry    : {registry_mode_label}")
     if slm_preflight.mode == "LIVE":
         model_label = slm_preflight.model_name or "rpc-default"

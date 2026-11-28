@@ -408,11 +408,11 @@ def test_fetch_prior_session_entities_blocks_tainted_security_zeroed_session() -
         persistence_service.dispose()
 
 
-_EXPECTED_POSTGRES_TABLE_COUNT: Final[int] = 4
+_EXPECTED_POSTGRES_TABLE_COUNT: Final[int] = 5
 _EXPECTED_POSTGRES_FUNCTION_COUNT: Final[int] = 2
 _EXPECTED_POSTGRES_TRIGGER_COUNT: Final[int] = 3
 _EXPECTED_POSTGRES_VIEW_COUNT: Final[int] = 3
-_EXPECTED_SQLITE_TABLE_COUNT: Final[int] = 4
+_EXPECTED_SQLITE_TABLE_COUNT: Final[int] = 5
 _EXPECTED_SQLITE_TRIGGER_COUNT: Final[int] = 4
 _EXPECTED_SQLITE_VIEW_COUNT: Final[int] = 2
 _EXPECTED_DOLLAR_DELIMITERS_PER_FUNCTION: Final[int] = 2
@@ -773,6 +773,7 @@ def test_check_readiness_uses_postgres_information_schema_queries(
             {"table_name": "session_extraction_details"},
             {"table_name": "application_governance_ledger"},
             {"table_name": "application_governance_ledger_history"},
+            {"table_name": "caseworker_review_queue"},
         ],
         "information_schema.triggers": [
             {"trigger_name": "trg_audit_governance_ledger_insert"},

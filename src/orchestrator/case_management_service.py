@@ -14,6 +14,7 @@ See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.3)
 See: roadmap.md (Phase 3 Step 3.3 Layer 4 Brain)
 """
 
+import json
 import logging
 from datetime import UTC, datetime
 
@@ -27,6 +28,7 @@ from src.services.dpi import (
     BeneficiaryRegistryService,
     create_beneficiary_registry_service,
 )
+from src.services.persistence import LedgerPersistenceService
 
 logger = logging.getLogger(__name__)
 
@@ -37,32 +39,28 @@ class CaseManagementService:
     """Service governing caseworker review ticket queues and manual adjudication workflows.
 
     Maintains incident review ticket staging, queue queries, and officer adjudication
-    determinations.
-
-    Operations:
-    - `stage_incident_ticket`: Enqueues an escalated `CaseworkerCaseReviewPayload` into the
-      staged cases ledger.
-    - `get_staged_case`: Retrieves a staged case review ticket by ticket ID.
-    - `process_officer_review`: Evaluates a `CaseworkerReviewOutcomePayload`, transitions
-            the case, and records the officer decision in the audit ledger.
-
-        Audit-log storage:
-        - Current: keeps an in-memory, append-only history of officer outcomes grouped by
-            `escalation_case_id` for lifecycle queries and testable governance behavior.
-        - Future: the dictionary boundary can be replaced by a durable append-only audit
-            repository without changing the case-management API; each case key is the natural
-            partition for retention, retrieval, and compliance export.
+    determinations. When initialized with a `LedgerPersistenceService`, persists all staged
+    tickets, citizen clarifications, and officer review audit outcomes durably in the
+    relational `caseworker_review_queue` table so no tickets are lost across server restarts.
 
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 3.2)
     """
 
-    def __init__(self, beneficiary_service: BeneficiaryRegistryService | None = None) -> None:
-        """Initializes case management service with external beneficiary registry connector.
+    def __init__(
+        self,
+        beneficiary_service: BeneficiaryRegistryService | None = None,
+        *,
+        ledger_persistence_service: LedgerPersistenceService | None = None,
+    ) -> None:
+        """Initializes case management service with external beneficiary and ledger connectors.
 
         Args:
             beneficiary_service: Beneficiary enrollment platform service connector.
+            ledger_persistence_service: Optional relational ledger backing `caseworker_review_queue`
+                for restart-durable officer HITL queues.
         """
         self._beneficiary_service = beneficiary_service or create_beneficiary_registry_service()
+        self._persistence = ledger_persistence_service
         self._staged_cases: dict[str, CaseworkerCaseReviewPayload] = {}
         self._case_records: dict[str, CaseworkerCaseReviewPayload] = {}
         self._case_statuses: dict[str, ApplicationStatus] = {}
@@ -86,6 +84,11 @@ class CaseManagementService:
         self._staged_cases[case_review.escalation_case_id] = case_review
         self._case_records[case_review.escalation_case_id] = case_review
         self._case_statuses[case_review.escalation_case_id] = ApplicationStatus.UNDER_REVIEW
+        self._persist_case_state(
+            case_review=case_review,
+            case_status=ApplicationStatus.UNDER_REVIEW,
+            audit_entries=self._review_audit_log.get(case_review.escalation_case_id, []),
+        )
         return True
 
     def get_staged_case(self, escalation_case_id: str) -> CaseworkerCaseReviewPayload | None:
@@ -97,6 +100,12 @@ class CaseManagementService:
         Returns:
             CaseworkerCaseReviewPayload if found, None otherwise.
         """
+        if self._persistence is not None:
+            hydrated = self._hydrate_case_from_db(escalation_case_id)
+            if hydrated is None:
+                return None
+            case_payload, case_status, _ = hydrated
+            return case_payload if case_status == ApplicationStatus.UNDER_REVIEW else None
         return self._staged_cases.get(escalation_case_id)
 
     def list_staged_cases(self) -> list[CaseworkerCaseReviewPayload]:
@@ -105,6 +114,17 @@ class CaseManagementService:
         Returns:
             List of all staged CaseworkerCaseReviewPayload instances.
         """
+        if self._persistence is not None:
+            rows = self._persistence.fetch_caseworker_tickets(
+                case_status=ApplicationStatus.UNDER_REVIEW.value
+            )
+            return [
+                self._deserialize_case_payload(
+                    row["case_payload_json"],
+                    tokenized_citizen_id=str(row["tokenized_citizen_id"]),
+                )
+                for row in rows
+            ]
         return list(self._staged_cases.values())
 
     def get_case_status(self, escalation_case_id: str) -> ApplicationStatus | None:
@@ -116,6 +136,9 @@ class CaseManagementService:
         Returns:
             Current ApplicationStatus enum value if case exists, None otherwise.
         """
+        if self._persistence is not None:
+            hydrated = self._hydrate_case_from_db(escalation_case_id)
+            return hydrated[1] if hydrated is not None else None
         return self._case_statuses.get(escalation_case_id)
 
     def list_review_audit_entries(
@@ -129,6 +152,9 @@ class CaseManagementService:
         Returns:
             List of CaseworkerReviewOutcomePayload entries in chronological order.
         """
+        if self._persistence is not None:
+            hydrated = self._hydrate_case_from_db(escalation_case_id)
+            return list(hydrated[2]) if hydrated is not None else []
         return list(self._review_audit_log.get(escalation_case_id, []))
 
     def get_citizen_clarification(self, escalation_case_id: str) -> str | None:
@@ -154,6 +180,9 @@ class CaseManagementService:
         Returns:
             List of CitizenClarificationPayload objects in historical order.
         """
+        if self._persistence is not None:
+            hydrated = self._hydrate_case_from_db(escalation_case_id)
+            return list(hydrated[0].clarification_history) if hydrated is not None else []
         case_record = self._case_records.get(escalation_case_id)
         return list(case_record.clarification_history) if case_record else []
 
@@ -171,7 +200,8 @@ class CaseManagementService:
             not staged or the action is unsupported.
         """
         case_id = review_outcome.escalation_case_id
-        if case_id not in self._staged_cases:
+        staged_case = self.get_staged_case(case_id)
+        if staged_case is None:
             logger.warning("Cannot process review for unstaged ticket=%s", case_id)
             return False
 
@@ -190,9 +220,16 @@ class CaseManagementService:
             review_outcome.governance_action,
             review_outcome.reviewer_id,
         )
+        updated_audit_entries = [*self.list_review_audit_entries(case_id), review_outcome]
+        self._case_records[case_id] = staged_case
         self._case_statuses[case_id] = next_status
-        self._review_audit_log.setdefault(case_id, []).append(review_outcome)
-        self._staged_cases.pop(case_id)
+        self._review_audit_log[case_id] = updated_audit_entries
+        self._staged_cases.pop(case_id, None)
+        self._persist_case_state(
+            case_review=staged_case,
+            case_status=next_status,
+            audit_entries=updated_audit_entries,
+        )
         return True
 
     async def resolve_citizen_clarification(
@@ -218,11 +255,16 @@ class CaseManagementService:
                 escalation_case_id,
             )
             return False
-        if self._case_statuses.get(escalation_case_id) != ApplicationStatus.INFO_REQUESTED:
+
+        if self.get_case_status(escalation_case_id) != ApplicationStatus.INFO_REQUESTED:
             logger.warning(
                 "Cannot resolve clarification for ticket=%s: ticket not in INFO_REQUESTED status",
                 escalation_case_id,
             )
+            return False
+
+        case_record = self._get_case_record(escalation_case_id)
+        if case_record is None:
             return False
 
         logger.info(
@@ -231,7 +273,6 @@ class CaseManagementService:
         )
         clarification = citizen_clarification_text.strip()
         clarification_received_at = datetime.now(UTC)
-        case_record = self._case_records[escalation_case_id]
         updated_case = case_record.model_copy(
             update={
                 "clarification_history": [
@@ -243,7 +284,93 @@ class CaseManagementService:
                 ]
             }
         )
+        audit_entries = self.list_review_audit_entries(escalation_case_id)
         self._case_records[escalation_case_id] = updated_case
         self._staged_cases[escalation_case_id] = updated_case
         self._case_statuses[escalation_case_id] = ApplicationStatus.UNDER_REVIEW
+        self._persist_case_state(
+            case_review=updated_case,
+            case_status=ApplicationStatus.UNDER_REVIEW,
+            audit_entries=audit_entries,
+        )
         return True
+
+    # -------------------------------------------------------------------------
+    # Private Helpers (Strictly at Bottom)
+    # -------------------------------------------------------------------------
+
+    def _get_case_record(self, escalation_case_id: str) -> CaseworkerCaseReviewPayload | None:
+        """Returns the full CaseworkerCaseReviewPayload from DB or RAM cache."""
+        if self._persistence is not None:
+            hydrated = self._hydrate_case_from_db(escalation_case_id)
+            return hydrated[0] if hydrated is not None else None
+        return self._case_records.get(escalation_case_id)
+
+    def _persist_case_state(
+        self,
+        *,
+        case_review: CaseworkerCaseReviewPayload,
+        case_status: ApplicationStatus,
+        audit_entries: list[CaseworkerReviewOutcomePayload],
+    ) -> None:
+        """Upserts the ticket payload, status, and audit trail into SQL when DB-backed."""
+        if self._persistence is None:
+            return
+        serialized_case = case_review.model_dump(mode="json")
+        serialized_case.pop("tokenized_citizen_id", None)
+        serialized_audit = json.dumps([entry.model_dump(mode="json") for entry in audit_entries])
+        self._persistence.upsert_caseworker_ticket(
+            escalation_case_id=case_review.escalation_case_id,
+            session_id=str(case_review.session_id),
+            payload_id=case_review.payload_id,
+            tokenized_citizen_id=case_review.tokenized_citizen_id,
+            case_status=case_status.value,
+            case_payload_json=json.dumps(serialized_case),
+            review_audit_json=serialized_audit,
+            staged_at=case_review.staged_at.isoformat(),
+        )
+
+    def _hydrate_case_from_db(
+        self,
+        escalation_case_id: str,
+    ) -> (
+        tuple[
+            CaseworkerCaseReviewPayload,
+            ApplicationStatus,
+            list[CaseworkerReviewOutcomePayload],
+        ]
+        | None
+    ):
+        """Loads and deserializes a ticket, its lifecycle status, and review audit trail."""
+        if self._persistence is None:
+            return None
+        row = self._persistence.fetch_caseworker_ticket(escalation_case_id)
+        if row is None:
+            return None
+        case_payload = self._deserialize_case_payload(
+            row["case_payload_json"],
+            tokenized_citizen_id=str(row["tokenized_citizen_id"]),
+        )
+        case_status = ApplicationStatus(str(row["case_status"]).strip().upper())
+        audit_entries = self._deserialize_audit_entries(row["review_audit_json"])
+        return case_payload, case_status, audit_entries
+
+    @staticmethod
+    def _deserialize_case_payload(
+        raw_payload: object,
+        *,
+        tokenized_citizen_id: str | None = None,
+    ) -> CaseworkerCaseReviewPayload:
+        """Deserializes JSON string or dict into CaseworkerCaseReviewPayload."""
+        parsed: object = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+        if isinstance(parsed, dict) and tokenized_citizen_id is not None:
+            parsed = {**parsed, "tokenized_citizen_id": tokenized_citizen_id}
+        return CaseworkerCaseReviewPayload.model_validate(parsed)
+
+    @staticmethod
+    def _deserialize_audit_entries(raw_audit: object) -> list[CaseworkerReviewOutcomePayload]:
+        """Deserializes JSON list into CaseworkerReviewOutcomePayload entries."""
+        parsed: object = json.loads(raw_audit) if isinstance(raw_audit, str) else raw_audit
+        if not isinstance(parsed, list):
+            return []
+        return [CaseworkerReviewOutcomePayload.model_validate(item) for item in parsed]

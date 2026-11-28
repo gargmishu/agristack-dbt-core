@@ -1888,7 +1888,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
                 GovernanceAction.AUTO_APPROVE
             )
 
-            # 2. Wrong Crop 'Cotton' -> reply only 'rice' -> carries Sangrur+104/2 & AUTO_APPROVEs
+            # 2. Wrong Crop 'Cotton' -> reply only 'rice' -> carries Karnal+45/1B & AUTO_APPROVEs
             phone_crop = "+919812099502"
             await client.post(
                 "/v1/webhooks/whatsapp",
@@ -1897,7 +1897,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
                     "originating_phone_number": phone_crop,
                     "channel_message_id": "wamid.fix.c1",
                     "payload_type": "text",
-                    "text_body": "District Sangrur, Cotton crop damaged, survey 104/2",
+                    "text_body": "District Karnal, Cotton crop damaged, survey 45/1B",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -1916,7 +1916,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
                 GovernanceAction.AUTO_APPROVE
             )
 
-            # 3. Wrong District 'Pune' -> reply only 'Sangrur' -> carries Rice+104/2 & AUTO_APPROVEs
+            # 3. Wrong District 'Sangrur' -> reply only 'Pune' -> carries Onion+124/2A & approves
             phone_dist = "+919812099503"
             await client.post(
                 "/v1/webhooks/whatsapp",
@@ -1925,7 +1925,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
                     "originating_phone_number": phone_dist,
                     "channel_message_id": "wamid.fix.d1",
                     "payload_type": "text",
-                    "text_body": "District Pune, Rice crop damaged, survey 104/2",
+                    "text_body": "District Sangrur, Onion crop damaged, survey 124/2A",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -1936,7 +1936,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
                     "originating_phone_number": phone_dist,
                     "channel_message_id": "wamid.fix.d2",
                     "payload_type": "text",
-                    "text_body": "Sangrur",
+                    "text_body": "Pune",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -2063,17 +2063,17 @@ async def test_e2e_start_from_scratch_clears_saved_slots_mid_flow_and_after_reje
                     "originating_phone_number": post_rej_phone,
                     "channel_message_id": "wamid.postrej.3",
                     "payload_type": "text",
-                    "text_body": "sangrur",
+                    "text_body": "karnal",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
             fresh_district_body = fresh_district.json()
             assert fresh_district_body["requires_reprompt"] is True
             assert fresh_district_body["extracted_entities"]["domain_entities"] == {
-                "district": "Sangrur",
+                "district": "Karnal",
             }
 
-            for idx, reply in enumerate(("rice", "104/2"), start=4):
+            for idx, reply in enumerate(("rice", "45/1B"), start=4):
                 post_rej_final = await client.post(
                     "/v1/webhooks/whatsapp",
                     json={
@@ -2108,7 +2108,7 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
         ) as client:
-            # 1. SMS & WhatsApp comma-separated shorthand 'Sangrur, Dhan, 104/2' -> AUTO_APPROVE
+            # 1. SMS & WhatsApp comma-separated shorthand 'Karnal, Dhan, 45/1B' -> AUTO_APPROVE
             sms_phone = "+919812099601"
             sms_ok = await client.post(
                 "/v1/webhooks/sms",
@@ -2117,7 +2117,7 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
                     "session_id": "sess-r6-sms-01",
                     "originating_phone_number": sms_phone,
                     "channel_message_id": "sms.r6.0001",
-                    "text_body": "Sangrur, Dhan, 104/2",
+                    "text_body": "Karnal, Dhan, 45/1B",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -2181,7 +2181,7 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
                     "originating_phone_number": sms_phone,
                     "channel_message_id": "wamid.r6.dup",
                     "payload_type": "text",
-                    "text_body": "Sangrur, Rice, 104/2",
+                    "text_body": "Karnal, Rice, 45/1B",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -2354,7 +2354,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
                     "originating_phone_number": multi_phone,
                     "channel_message_id": "wamid.r6.m2",
                     "payload_type": "text",
-                    "text_body": "Sangrur, Rice, 104/2",
+                    "text_body": "Pune, Onion, 124/2A",
                     "received_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -2371,7 +2371,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
                 },
             )
             multi_status_text = multi_status.json()["outbound_notification"]["formatted_message"]
-            assert "₹23,800" in multi_status_text
+            assert "₹20,400" in multi_status_text
             assert "इस नंबर के अन्य आवेदन" in multi_status_text
             assert "बरनाला" in multi_status_text
             assert "444" in multi_status_text

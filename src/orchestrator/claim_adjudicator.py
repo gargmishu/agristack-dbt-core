@@ -27,10 +27,12 @@ from src.data_models.common import (
     RejectionReasonCode,
 )
 from src.data_models.governance import (
+    SDRF_MIN_CROP_LOSS_PERCENTAGE,
     ClaimEvaluationPayload,
     CropVerificationResult,
     ExtractedEntityPayload,
     GovernanceOutcomePayload,
+    LandVerificationResult,
 )
 from src.services.dpi import (
     BeneficiaryRegistryService,
@@ -59,6 +61,7 @@ class _RegistryEntitlementOutcome:
     rejection_reason: RejectionReasonCode | None = None
     requires_officer_escalation: bool = False
     crop_result: CropVerificationResult | None = None
+    land_result: LandVerificationResult | None = None
     checks: tuple[dict[str, str], ...] = ()
 
 
@@ -203,23 +206,18 @@ class ClaimAdjudicator:
                 verification_checks=checks,
             )
 
-        # 2. Anti-Double-Dipping Ledger Invariant
-        if (payload.tokenized_citizen_id, payload.active_season) in ledger:
-            checks.append(
-                self._make_check(
-                    step="2",
-                    check_name="Anti-Double-Dipping Seasonal Ledger",
-                    status="FAIL",
-                    mode="DB_RULE",
-                    detail=(
-                        f"Citizen token already has an APPROVED payout in {payload.active_season}."
-                    ),
-                )
-            )
+        # 2. Anti-Double-Dipping Ledger Invariant (Citizen Token + Parcel-Level Cross-SIM)
+        duplicate_check_result = self._evaluate_duplicate_ledger_check(
+            payload=payload,
+            approved_payouts_ledger=ledger,
+        )
+        checks.append(duplicate_check_result)
+        if duplicate_check_result["status"] == "FAIL":
             logger.warning(
-                "Duplicate active claim detected for citizen=%s season=%s; rejecting",
+                "Duplicate active claim detected for citizen=%s season=%s (%s); rejecting",
                 payload.tokenized_citizen_id[:16],
                 payload.active_season,
+                duplicate_check_result["detail"],
             )
             return GovernanceOutcomePayload(
                 session_id=payload.session_id,
@@ -231,18 +229,6 @@ class ClaimAdjudicator:
                 evaluated_at=evaluated_at,
                 verification_checks=checks,
             )
-        checks.append(
-            self._make_check(
-                step="2",
-                check_name="Anti-Double-Dipping Seasonal Ledger",
-                status="PASS",
-                mode="DB_RULE",
-                detail=(
-                    f"No prior APPROVED payout for this mobile token in {payload.active_season} "
-                    "(note: parcel-level cross-SIM dedup not yet enforced)."
-                ),
-            )
-        )
 
         # 3-7. Identity, Cadastral Plot, AgriStack DCS Crop, Scheme Policy & Beneficiary Checks
         entitlement_outcome = await self._verify_registry_and_policy_entitlement(payload)
@@ -270,6 +256,7 @@ class ClaimAdjudicator:
                 crop_verification_status=crop_status,
                 evaluated_at=evaluated_at,
                 verification_checks=checks,
+                land_verification_result=entitlement_outcome.land_result,
             )
 
         # 8. Completeness & Threshold Gate: Mandatory Entities + Confidence (>= 0.85) + DCS Status
@@ -313,6 +300,7 @@ class ClaimAdjudicator:
                 crop_verification_status=crop_status,
                 evaluated_at=evaluated_at,
                 verification_checks=checks,
+                land_verification_result=entitlement_outcome.land_result,
             )
 
         checks.append(
@@ -346,6 +334,7 @@ class ClaimAdjudicator:
             crop_verification_status=crop_status,
             evaluated_at=evaluated_at,
             verification_checks=checks,
+            land_verification_result=entitlement_outcome.land_result,
         )
 
     # -------------------------------------------------------------------------
@@ -389,13 +378,312 @@ class ClaimAdjudicator:
 
     @staticmethod
     def _service_mode(service_instance: object) -> str:
-        """Identifies whether an injected DPI client is a MOCK stub or LIVE service."""
+        """Identifies whether an injected DPI client is LIVE, FAKE_REGISTRY, or MOCK."""
         class_name = type(service_instance).__name__
         if class_name.startswith("Live"):
             return "LIVE"
+        if class_name.startswith("Fake"):
+            return "FAKE_REGISTRY"
         if class_name.startswith("Mock"):
             return "MOCK"
         return "CUSTOM"
+
+    @classmethod
+    def _evaluate_duplicate_ledger_check(
+        cls,
+        *,
+        payload: ClaimEvaluationPayload,
+        approved_payouts_ledger: set[tuple[str, str]],
+    ) -> dict[str, str]:
+        """Checks citizen-level AND parcel-level cross-SIM seasonal anti-double-dipping."""
+        if (payload.tokenized_citizen_id, payload.active_season) in approved_payouts_ledger:
+            return cls._make_check(
+                step="2",
+                check_name="Anti-Double-Dipping Seasonal Ledger",
+                status="FAIL",
+                mode="DB_RULE",
+                detail=(
+                    f"Citizen token already has an APPROVED payout in {payload.active_season}."
+                ),
+            )
+
+        entities = payload.extracted_payload.domain_entities
+        raw_district = str(entities.get(DomainEntityKey.DISTRICT, "")).strip().lower()
+        raw_survey = str(entities.get(DomainEntityKey.SURVEY_NUMBER, "")).strip().upper()
+        if (
+            raw_district
+            and raw_survey
+            and (raw_district, raw_survey, payload.active_season.strip().upper())
+            in payload.approved_parcels_ledger
+        ):
+            return cls._make_check(
+                step="2",
+                check_name="Anti-Double-Dipping Seasonal Ledger",
+                status="FAIL",
+                mode="DB_RULE",
+                detail=(
+                    f"Parcel ({raw_district}, {raw_survey}) already has an APPROVED payout in "
+                    f"{payload.active_season} (cross-SIM parcel dedup triggered)."
+                ),
+            )
+
+        return cls._make_check(
+            step="2",
+            check_name="Anti-Double-Dipping Seasonal Ledger",
+            status="PASS",
+            mode="DB_RULE",
+            detail=(
+                f"No prior APPROVED payout for this mobile token or parcel in "
+                f"{payload.active_season}."
+            ),
+        )
+
+    async def _resolve_land_entitlement(
+        self,
+        *,
+        payload: ClaimEvaluationPayload,
+        survey_number: str,
+        claimed_district: str | None,
+    ) -> LandVerificationResult:
+        """Resolves rich LandVerificationResult, supporting both full and bool-only test doubles."""
+        resolver = getattr(self._land_service, "resolve_land_record", None)
+        if callable(resolver):
+            if payload.land_vc_proof is not None:
+                resolved: LandVerificationResult = await resolver(
+                    payload.tokenized_citizen_id,
+                    survey_number,
+                    district=claimed_district or None,
+                    vc_proof=payload.land_vc_proof,
+                )
+                return resolved
+            resolved_direct: LandVerificationResult = await resolver(
+                payload.tokenized_citizen_id,
+                survey_number,
+                district=claimed_district or None,
+            )
+            return resolved_direct
+
+        is_verified = (
+            await self._land_service.verify_land_record(
+                payload.tokenized_citizen_id,
+                survey_number,
+                district=claimed_district or None,
+                vc_proof=payload.land_vc_proof,
+            )
+            if payload.land_vc_proof is not None
+            else await self._land_service.verify_land_record(
+                payload.tokenized_citizen_id,
+                survey_number,
+                district=claimed_district or None,
+            )
+        )
+        return LandVerificationResult(
+            is_entitled=is_verified,
+            owner_verified=is_verified,
+            land_record_id=survey_number or "UNSPECIFIED",
+            citizen_survey_number=survey_number or None,
+            district=claimed_district,
+            failure_reason=None if is_verified else "LAND_RECORD_NOT_FOUND",
+        )
+
+    async def _verify_cadastral_parcel_step(
+        self,
+        *,
+        payload: ClaimEvaluationPayload,
+        survey_number: str,
+        claimed_district: str | None,
+        land_mode: str,
+    ) -> tuple[LandVerificationResult, RejectionReasonCode | None, list[dict[str, str]]]:
+        """Executes Step 4 cadastral owner-binding and Step 4b canonical parcel cross-SIM dedup."""
+        step_checks: list[dict[str, str]] = []
+        land_result = await self._resolve_land_entitlement(
+            payload=payload,
+            survey_number=survey_number,
+            claimed_district=claimed_district,
+        )
+        if not land_result.is_entitled:
+            step_checks.append(
+                self._make_check(
+                    step="4",
+                    check_name="Cadastral Land Parcel Registry",
+                    status="FAIL",
+                    mode=land_mode,
+                    detail=(
+                        f"Parcel '{survey_number}' rejected for district "
+                        f"'{claimed_district or 'unspecified'}': "
+                        f"{land_result.failure_reason or 'PARCEL_NOT_FOUND'}."
+                    ),
+                )
+            )
+            logger.warning(
+                "Cadastral land record mismatch for survey=%s citizen=%s reason=%s; rejecting",
+                survey_number,
+                payload.tokenized_citizen_id[:16],
+                land_result.failure_reason,
+            )
+            return land_result, RejectionReasonCode.LAND_RECORD_NOT_FOUND, step_checks
+
+        resolved_district = land_result.district or claimed_district or "unspecified"
+        resolved_taluka = land_result.taluka or "none"
+        land_detail = (
+            f"Parcel '{survey_number}' matched district '{resolved_district}' "
+            f"(taluka='{resolved_taluka}', owner_verified={land_result.owner_verified})."
+            if land_mode != "MOCK" or land_result.owner_verified
+            else (
+                f"Parcel '{survey_number}' matched district '{claimed_district or 'unspecified'}' "
+                "in mock registry (NOTE: mock did NOT verify caller owns parcel)."
+            )
+        )
+        step_checks.append(
+            self._make_check(
+                step="4",
+                check_name="Cadastral Land Parcel Registry",
+                status="PASS",
+                mode=land_mode,
+                detail=land_detail,
+            )
+        )
+
+        # 4b. Authoritative Canonical Parcel Anti-Double-Dipping (handles script/alias variants)
+        if (
+            land_result.district
+            and land_result.citizen_survey_number
+            and (
+                land_result.district.strip().lower(),
+                land_result.citizen_survey_number.strip().upper(),
+                payload.active_season.strip().upper(),
+            )
+            in payload.approved_parcels_ledger
+        ):
+            step_checks.append(
+                self._make_check(
+                    step="4b",
+                    check_name="Authoritative Parcel Cross-SIM Dedup",
+                    status="FAIL",
+                    mode="DB_RULE",
+                    detail=(
+                        f"Resolved parcel ({land_result.district}, "
+                        f"{land_result.citizen_survey_number}) already has an APPROVED payout in "
+                        f"{payload.active_season}."
+                    ),
+                )
+            )
+            logger.warning(
+                "Authoritative parcel duplicate district=%s survey=%s season=%s; rejecting",
+                land_result.district,
+                land_result.citizen_survey_number,
+                payload.active_season,
+            )
+            return land_result, RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON, step_checks
+
+        return land_result, None, step_checks
+
+    @classmethod
+    def _evaluate_winds_and_loss_check(
+        cls,
+        *,
+        crop_result: CropVerificationResult,
+        block_lgd_code: str | None,
+        crop_mode: str,
+    ) -> tuple[dict[str, str], RejectionReasonCode | None, bool]:
+        """Evaluates WINDS block trigger and statutory >=33% Girdawari crop-loss norm."""
+        loss_percentage = crop_result.crop_loss_percentage
+        meets_loss = crop_result.meets_sdrf_loss_threshold
+        winds_met = crop_result.winds_weather_trigger_met
+
+        if winds_met is False:
+            return (
+                cls._make_check(
+                    step="6",
+                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                    status="FAIL",
+                    mode=crop_mode,
+                    detail=(f"WINDS block calamity trigger UNMET for block='{block_lgd_code}'."),
+                ),
+                RejectionReasonCode.POLICY_EXCLUSION,
+                False,
+            )
+
+        if meets_loss is False and loss_percentage is not None:
+            return (
+                cls._make_check(
+                    step="6",
+                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                    status="FAIL",
+                    mode=crop_mode,
+                    detail=(
+                        f"Assessed Girdawari crop loss {loss_percentage:.1f}% is below statutory "
+                        f"{SDRF_MIN_CROP_LOSS_PERCENTAGE:.1f}% MHA SDRF threshold "
+                        f"(block='{block_lgd_code or 'unspecified'}')."
+                    ),
+                ),
+                RejectionReasonCode.POLICY_EXCLUSION,
+                False,
+            )
+
+        if winds_met is True and meets_loss is True and loss_percentage is not None:
+            return (
+                cls._make_check(
+                    step="6",
+                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                    status="PASS",
+                    mode=crop_mode,
+                    detail=(
+                        f"WINDS calamity trigger MET for block='{block_lgd_code}'; Girdawari "
+                        f"crop loss {loss_percentage:.1f}% >= {SDRF_MIN_CROP_LOSS_PERCENTAGE:.1f}% "
+                        "MHA SDRF threshold."
+                    ),
+                ),
+                None,
+                False,
+            )
+
+        if crop_mode == "FAKE_REGISTRY":
+            return (
+                cls._make_check(
+                    step="6",
+                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                    status="ESCALATE",
+                    mode=crop_mode,
+                    detail=(
+                        f"Crop-loss assessment pending for block='{block_lgd_code}'; "
+                        "routing to District Agricultural Officer for >=33% Girdawari verification."
+                    ),
+                ),
+                None,
+                True,
+            )
+
+        if winds_met is None:
+            return (
+                cls._make_check(
+                    step="6",
+                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                    status="NOT_CHECKED",
+                    mode="GAP",
+                    detail=(
+                        "Skipped in mock mode: taluka/block_lgd_code not provided and "
+                        "crop_loss_percentage unavailable."
+                    ),
+                ),
+                None,
+                False,
+            )
+
+        return (
+            cls._make_check(
+                step="6",
+                check_name="WINDS Weather Trigger & >=33% Crop Loss",
+                status="PASS",
+                mode=crop_mode,
+                detail=(
+                    f"WINDS block trigger met={winds_met} for block='{block_lgd_code}' "
+                    "(plot-level >=33% loss % not supplied by mock)."
+                ),
+            ),
+            None,
+            False,
+        )
 
     async def _verify_registry_and_policy_entitlement(
         self,
@@ -433,11 +721,15 @@ class ClaimAdjudicator:
                 rejection_reason=RejectionReasonCode.IDENTITY_NOT_VERIFIED,
                 checks=tuple(checks),
             )
-        id_detail = (
-            "Mock checked 64-hex token format only; real MOSIP / Farmer Registry lookup not called."
-            if id_mode == "MOCK"
-            else "Verified citizen token via live MOSIP / Farmer Registry."
-        )
+        if id_mode == "MOCK":
+            id_detail = (
+                "Mock checked 64-hex token format only; real MOSIP / Farmer Registry lookup "
+                "not called."
+            )
+        elif id_mode == "FAKE_REGISTRY":
+            id_detail = "Verified active Farmer ID in Fake AgriStack Farmer Registry."
+        else:
+            id_detail = "Verified citizen token via live MOSIP / Farmer Registry."
         checks.append(
             self._make_check(
                 step="3",
@@ -468,76 +760,43 @@ class ClaimAdjudicator:
                 checks=tuple(checks),
             )
 
-        # 4. Cadastral Plot Ownership Verification (with optional selective-disclosure VC proof)
+        # 4. Cadastral Plot Ownership & Canonical Parcel Dedup
         land_mode = self._service_mode(self._land_service)
         survey_number = str(
             extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "LAND-REC-1002")
         )
         raw_district = extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT)
         claimed_district = str(raw_district).strip() if raw_district is not None else None
-        is_land_verified = (
-            await self._land_service.verify_land_record(
-                payload.tokenized_citizen_id,
-                survey_number,
-                district=claimed_district or None,
-                vc_proof=payload.land_vc_proof,
-            )
-            if payload.land_vc_proof is not None
-            else await self._land_service.verify_land_record(
-                payload.tokenized_citizen_id,
-                survey_number,
-                district=claimed_district or None,
-            )
+        land_result, land_rejection, land_checks = await self._verify_cadastral_parcel_step(
+            payload=payload,
+            survey_number=survey_number,
+            claimed_district=claimed_district,
+            land_mode=land_mode,
         )
-        if not is_land_verified:
-            checks.append(
-                self._make_check(
-                    step="4",
-                    check_name="Cadastral Land Parcel Registry",
-                    status="FAIL",
-                    mode=land_mode,
-                    detail=(
-                        f"Parcel '{survey_number}' not found or ineligible for district "
-                        f"'{claimed_district or 'unspecified'}'."
-                    ),
-                )
-            )
-            logger.warning(
-                "Cadastral land record mismatch for survey=%s citizen=%s; rejecting",
-                survey_number,
-                payload.tokenized_citizen_id[:16],
-            )
+        checks.extend(land_checks)
+        if land_rejection is not None:
             return _RegistryEntitlementOutcome(
-                rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+                rejection_reason=land_rejection,
+                land_result=land_result,
                 checks=tuple(checks),
             )
-        land_detail = (
-            f"Parcel '{survey_number}' matched district '{claimed_district or 'unspecified'}' in "
-            "seeded mock registry (NOTE: mock does NOT verify caller owns parcel)."
-            if land_mode == "MOCK"
-            else f"Verified ownership of parcel '{survey_number}' in '{claimed_district}'."
-        )
-        checks.append(
-            self._make_check(
-                step="4",
-                check_name="Cadastral Land Parcel Registry",
-                status="PASS",
-                mode=land_mode,
-                detail=land_detail,
-            )
-        )
 
-        # 5. Sovereign AgriStack Digital Crop Survey (DCS via UFSI) & Optional WINDS Weather Check
+        # 5. Sovereign AgriStack Digital Crop Survey (DCS via UFSI) & WINDS / >=33% Loss Check
         crop_mode = self._service_mode(self._crop_service)
         crop_name = str(extracted_payload.domain_entities.get(DomainEntityKey.CROP_NAME, "Wheat"))
         raw_taluka = extracted_payload.domain_entities.get(DomainEntityKey.TALUKA)
-        block_lgd_code = str(raw_taluka).strip() if raw_taluka is not None else None
+        claimed_taluka = str(raw_taluka).strip() if raw_taluka is not None else ""
+        # Resolve authoritative revenue taluka/block from Fake/Live Land Registry so WINDS runs.
+        resolved_land_taluka = (
+            (land_result.taluka or "") if (land_mode != "MOCK" or crop_mode != "MOCK") else ""
+        )
+        block_lgd_code = claimed_taluka or resolved_land_taluka or None
         crop_result = await self._crop_service.verify_crop_cultivation(
             payload.tokenized_citizen_id,
             survey_number,
             crop_name,
             payload.active_season,
-            block_lgd_code or None,
+            block_lgd_code,
         )
         crop_rejection = self._resolve_crop_rejection_reason(
             crop_result=crop_result,
@@ -569,43 +828,26 @@ class ClaimAdjudicator:
                 ),
             )
         )
-        if crop_result.winds_weather_trigger_met is None:
-            checks.append(
-                self._make_check(
-                    step="6",
-                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
-                    status="NOT_CHECKED",
-                    mode="GAP",
-                    detail=(
-                        "Skipped: taluka/block_lgd_code not provided, and >=33% plot crop-loss "
-                        "percentage (Girdawari/CCE/satellite) is not verified in this pipeline."
-                    ),
-                )
-            )
-        else:
-            checks.append(
-                self._make_check(
-                    step="6",
-                    check_name="WINDS Weather Trigger & >=33% Crop Loss",
-                    status="PASS" if crop_result.winds_weather_trigger_met else "FAIL",
-                    mode=crop_mode,
-                    detail=(
-                        f"WINDS block trigger met={crop_result.winds_weather_trigger_met} "
-                        f"for block='{block_lgd_code}' (plot-level >=33% loss % not verified)."
-                    ),
-                )
-            )
+        winds_check, loss_rejection, loss_requires_escalation = self._evaluate_winds_and_loss_check(
+            crop_result=crop_result,
+            block_lgd_code=block_lgd_code,
+            crop_mode=crop_mode,
+        )
+        checks.append(winds_check)
 
-        if crop_rejection is not None:
+        effective_crop_rejection = crop_rejection or loss_rejection
+        if effective_crop_rejection is not None:
             return _RegistryEntitlementOutcome(
-                rejection_reason=crop_rejection,
+                rejection_reason=effective_crop_rejection,
                 crop_result=crop_result,
+                land_result=land_result,
                 checks=tuple(checks),
             )
 
         crop_requires_escalation = (
             crop_result.survey_status.requires_human_escalation
             or crop_result.verification_confidence < _AUTO_APPROVE_CONFIDENCE_THRESHOLD
+            or loss_requires_escalation
         )
 
         # 6-7. Scheme Policy Coverage & Beneficiary Enrollment Verification
@@ -618,6 +860,7 @@ class ClaimAdjudicator:
             return _RegistryEntitlementOutcome(
                 rejection_reason=policy_rejection,
                 crop_result=crop_result,
+                land_result=land_result,
                 checks=tuple(checks),
             )
 
@@ -625,6 +868,7 @@ class ClaimAdjudicator:
             rejection_reason=None,
             requires_officer_escalation=crop_requires_escalation,
             crop_result=crop_result,
+            land_result=land_result,
             checks=tuple(checks),
         )
 
@@ -728,12 +972,20 @@ class ClaimAdjudicator:
                 scheme_id,
             )
             return RejectionReasonCode.POLICY_EXCLUSION, policy_checks
-        beneficiary_detail = (
-            f"Mock accepted non-blocked token for '{scheme_id}' "
-            "(bank NPCI APBS seeding not pre-checked)."
-            if beneficiary_mode == "MOCK"
-            else f"Verified beneficiary eligibility for scheme '{scheme_id}' via live OpenSPP."
-        )
+        if beneficiary_mode == "MOCK":
+            beneficiary_detail = (
+                f"Mock accepted non-blocked token for '{scheme_id}' "
+                "(bank NPCI APBS seeding not pre-checked)."
+            )
+        elif beneficiary_mode == "FAKE_REGISTRY":
+            beneficiary_detail = (
+                f"Verified season enrollment and active NPCI APBS bank-DBT seeding for "
+                f"'{scheme_id}' in Fake Beneficiary Registry."
+            )
+        else:
+            beneficiary_detail = (
+                f"Verified beneficiary eligibility for scheme '{scheme_id}' via live OpenSPP."
+            )
         policy_checks.append(
             self._make_check(
                 step="8",

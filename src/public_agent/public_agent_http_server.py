@@ -35,6 +35,7 @@ from src.config import (
     get_carrier_bearer_token,
     get_caseworker_api_token,
     get_enable_sandbox_ui,
+    get_fake_sovereign_registry_mode,
     get_whatsapp_app_secret,
     is_production,
     validate_production_security_settings,
@@ -66,7 +67,7 @@ from src.data_models.raw_ingress import (
 )
 from src.errors import AudioPayloadTooLargeError, validation_exception_handler
 from src.gateway import CarrierAuthValidator, PiiPurgeGuard
-from src.orchestrator import CaseManagementService, ClaimOrchestrator
+from src.orchestrator import CaseManagementService, ClaimAdjudicator, ClaimOrchestrator
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.public_agent.public_agent_api import PublicAgentApi, PublicAgentIntakeResult
 from src.public_agent.public_agent_sandbox_renderer import PublicAgentSandboxRenderer
@@ -75,6 +76,15 @@ from src.services.ai.bhashini_service import (
     BhashiniService,
     MockBhashiniService,
     create_bhashini_service,
+)
+from src.services.dpi import (
+    FakeBeneficiaryRegistryService,
+    FakeCropAndCalamityService,
+    FakeFarmerRegistryService,
+    FakeLandRegistryService,
+    FakeSchemePolicyService,
+    FakeSovereignRegistryStore,
+    build_default_fake_sovereign_registry_store,
 )
 from src.services.dpi.dpi_mock_fixtures import (
     MOCK_CADASTRAL_REGISTRY,
@@ -100,6 +110,7 @@ _METRICS_PATH: Final[str] = "/metrics"
 _SANDBOX_UI_PATH: Final[str] = "/sandbox"
 _DEBUGGER_UI_PATH: Final[str] = "/debugger"
 _DEBUG_RECORDS_PATH: Final[str] = "/v1/debug/records"
+_DEBUG_REGISTRIES_PATH: Final[str] = "/v1/debug/registries"
 _SANDBOX_MEDIA_UPLOAD_PATH: Final[str] = "/sandbox/media"
 _SANDBOX_MEDIA_DOWNLOAD_PATH: Final[str] = "/sandbox/media/{media_id}.wav"
 _WHATSAPP_WEBHOOK_PATH: Final[str] = "/v1/webhooks/whatsapp"
@@ -238,6 +249,7 @@ class PublicAgentHttpServer:
         public_agent_api: PublicAgentApi | None = None,
         case_management_service: CaseManagementService | None = None,
         ledger_persistence_service: LedgerPersistenceService | None = None,
+        fake_registry_store: FakeSovereignRegistryStore | None = None,
         bhashini_service: BhashiniService | None = None,
         sandbox_audio_store: SandboxAudioStore | None = None,
         whatsapp_connector: WhatsAppConnector | None = None,
@@ -259,9 +271,23 @@ class PublicAgentHttpServer:
             audit_api_token=audit_api_token,
             enable_sandbox_ui=enable_sandbox_ui,
         )
-        self._case_management_service = case_management_service or CaseManagementService()
         self._ledger_persistence_service = ledger_persistence_service or LedgerPersistenceService(
             database_url="sqlite:///:memory:"
+        )
+        if fake_registry_store is not None:
+            self._fake_registry_store: FakeSovereignRegistryStore | None = fake_registry_store
+        elif get_fake_sovereign_registry_mode() and not is_production():
+            self._fake_registry_store = build_default_fake_sovereign_registry_store()
+        else:
+            self._fake_registry_store = None
+
+        self._case_management_service = case_management_service or CaseManagementService(
+            beneficiary_service=(
+                FakeBeneficiaryRegistryService(self._fake_registry_store)
+                if self._fake_registry_store is not None
+                else None
+            ),
+            ledger_persistence_service=self._ledger_persistence_service,
         )
         self._bhashini_service: BhashiniService | None = bhashini_service
         self._sandbox_audio_store = sandbox_audio_store or SandboxAudioStore()
@@ -270,7 +296,19 @@ class PublicAgentHttpServer:
         else:
             resolved_bhashini_service = self._bhashini_service or create_bhashini_service()
             self._bhashini_service = resolved_bhashini_service
+            claim_adjudicator = (
+                ClaimAdjudicator(
+                    identity_service=FakeFarmerRegistryService(self._fake_registry_store),
+                    land_service=FakeLandRegistryService(self._fake_registry_store),
+                    crop_service=FakeCropAndCalamityService(self._fake_registry_store),
+                    scheme_policy_service=FakeSchemePolicyService(self._fake_registry_store),
+                    beneficiary_service=FakeBeneficiaryRegistryService(self._fake_registry_store),
+                )
+                if self._fake_registry_store is not None
+                else None
+            )
             orchestrator = ClaimOrchestrator(
+                claim_adjudicator=claim_adjudicator,
                 case_management_service=self._case_management_service,
                 ledger_persistence_service=self._ledger_persistence_service,
             )
@@ -663,6 +701,32 @@ class PublicAgentHttpServer:
             },
         )
 
+    async def _handle_debug_registries(self, incoming_request: Request) -> JSONResponse:
+        """Returns a Zero-PII directory of active Fake Sovereign Registries for inspection."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._audit_api_token,
+            endpoint_role="CAG Audit API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
+        if self._fake_registry_store is not None:
+            return JSONResponse(
+                status_code=HTTPStatus.OK,
+                content=self._fake_registry_store.describe_public_sandbox_roster(),
+            )
+        return JSONResponse(
+            status_code=HTTPStatus.OK,
+            content={
+                "mode": "MOCK",
+                "farmers": [],
+                "parcels": [],
+                "dcs_calamity_records": [],
+                "policy_gazette": [],
+            },
+        )
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
@@ -848,6 +912,13 @@ class PublicAgentHttpServer:
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Inspect complete cross-table Zero-PII lifecycle snapshots for all records",
+        )
+        fastapi_app.add_api_route(
+            _DEBUG_REGISTRIES_PATH,
+            self._handle_debug_registries,
+            methods=["GET"],
+            tags=[_TAG_CASEWORKER_AND_AUDIT],
+            summary="Inspect seeded Zero-PII Fake Sovereign Registries (Farmer, Land, DCS, Policy)",
         )
         return fastapi_app
 

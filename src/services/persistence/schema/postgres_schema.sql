@@ -116,6 +116,19 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger_history (
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS caseworker_review_queue (
+    escalation_case_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    payload_id TEXT NOT NULL,
+    tokenized_citizen_id VARCHAR(64) NOT NULL CHECK (length(tokenized_citizen_id) = 64),
+    case_status TEXT NOT NULL
+        CHECK (case_status IN ('UNDER_REVIEW', 'INFO_REQUESTED', 'APPROVED', 'REJECTED')),
+    case_payload_json JSONB NOT NULL,
+    review_audit_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    staged_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ==============================================================================
 -- 2. INDEXES (Idempotent Operational & Analytical Lookup Indexes)
 -- ==============================================================================

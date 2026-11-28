@@ -51,6 +51,13 @@ class ClaimEvaluationPayload(StrictBaseModel):
             "anti-double-dipping validation"
         ),
     )
+    approved_parcels_ledger: set[tuple[str, str, str]] = Field(
+        default_factory=set,
+        description=(
+            "In-memory ledger of approved (district, survey_number, season) parcels "
+            "preventing cross-SIM double claims on the same Khasra"
+        ),
+    )
     identity_vc_proof: SelectiveDisclosureProofPayload | None = Field(
         default=None,
         description=(
