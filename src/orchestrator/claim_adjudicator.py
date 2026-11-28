@@ -34,6 +34,7 @@ from src.data_models.governance import (
     GovernanceOutcomePayload,
     LandVerificationResult,
 )
+from src.domain.taxonomy import AUTO_APPROVE_CONFIDENCE_THRESHOLD
 from src.services.dpi import (
     BeneficiaryRegistryService,
     CropVerificationService,
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["ClaimAdjudicator"]
 
-_AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = 0.85
+_AUTO_APPROVE_CONFIDENCE_THRESHOLD: Final[float] = AUTO_APPROVE_CONFIDENCE_THRESHOLD
 
 
 @dataclass(frozen=True)

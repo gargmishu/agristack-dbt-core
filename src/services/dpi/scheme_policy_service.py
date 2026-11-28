@@ -27,8 +27,8 @@ from src.config.service_settings import (
     get_scheme_policy_endpoint,
     is_production,
 )
+from src.domain.taxonomy import is_recognized_crop_name
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi.dpi_mock_fixtures import EXCLUDED_POLICY_PREFIX, MOCK_NOTIFIED_DISTRICTS
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -323,9 +323,8 @@ class MockSchemePolicyService:
         if not is_strict:
             return True
 
-        return (
-            district.strip().lower() in MOCK_NOTIFIED_DISTRICTS
-            and VernacularEntityParser.is_recognized_crop(crop_name)
+        return district.strip().lower() in MOCK_NOTIFIED_DISTRICTS and is_recognized_crop_name(
+            crop_name
         )
 
 

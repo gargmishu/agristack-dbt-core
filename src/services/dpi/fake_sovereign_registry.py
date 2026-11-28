@@ -40,8 +40,7 @@ from src.data_models.governance import (
     CropVerificationResult,
     LandVerificationResult,
 )
-from src.services.ai.vernacular_entity_parser import VernacularEntityParser
-from src.services.dpi.dpi_mock_fixtures import MOCK_DISTRICT_CANONICAL_MAP
+from src.domain.taxonomy import canonicalize_crop_key, canonicalize_district_key
 
 __all__ = [
     "FakeBeneficiaryRegistryService",
@@ -253,8 +252,7 @@ class FakeSovereignRegistryStore:
     @staticmethod
     def _canonicalize_district(district: str) -> str:
         """Normalizes Latin or Devanagari district names to lowercase canonical keys."""
-        lowered = district.strip().lower()
-        return MOCK_DISTRICT_CANONICAL_MAP.get(lowered, lowered)
+        return canonicalize_district_key(district)
 
 
 class FakeFarmerRegistryService:
@@ -395,8 +393,7 @@ class FakeLandRegistryService:
     @staticmethod
     def _canonicalize_district(district: str) -> str:
         """Normalizes Latin or Devanagari district names to lowercase canonical keys."""
-        lowered = district.strip().lower()
-        return MOCK_DISTRICT_CANONICAL_MAP.get(lowered, lowered)
+        return canonicalize_district_key(district)
 
 
 class FakeCropAndCalamityService:
@@ -449,10 +446,8 @@ class FakeCropAndCalamityService:
                 crop_loss_percentage=dcs_record.crop_loss_percentage,
             )
 
-        canonical_claimed_crop = VernacularEntityParser.canonicalize_crop_key(cleaned_crop)
-        canonical_sown_crops = {
-            VernacularEntityParser.canonicalize_crop_key(entry) for entry in dcs_record.sown_crops
-        }
+        canonical_claimed_crop = canonicalize_crop_key(cleaned_crop)
+        canonical_sown_crops = {canonicalize_crop_key(entry) for entry in dcs_record.sown_crops}
         if (
             cleaned_crop.upper() not in dcs_record.sown_crops
             and canonical_claimed_crop not in canonical_sown_crops
@@ -521,11 +516,8 @@ class FakeSchemePolicyService:
         if policy_record is None or not policy_record.is_active:
             return False
 
-        canonical_crop = VernacularEntityParser.canonicalize_crop_key(crop_name)
-        covered_canonical = {
-            VernacularEntityParser.canonicalize_crop_key(item)
-            for item in policy_record.covered_crops
-        }
+        canonical_crop = canonicalize_crop_key(crop_name)
+        covered_canonical = {canonicalize_crop_key(item) for item in policy_record.covered_crops}
         return (
             crop_name.strip().upper() in policy_record.covered_crops
             or canonical_crop in covered_canonical

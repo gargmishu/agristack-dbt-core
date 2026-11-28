@@ -233,6 +233,14 @@ class PublicAgentApi:
             if any("\u0900" <= char <= "\u097f" for char in candidate_text):
                 effective_locale = LanguageLocale.HINDI
 
+        land_result = outcome.land_verification_result
+        resolved_survey = (
+            land_result.citizen_survey_number
+            if land_result is not None
+            and land_result.is_entitled
+            and land_result.citizen_survey_number
+            else (str(raw_survey).strip() if raw_survey else None)
+        )
         return NotificationRequestPayload(
             session_id=intake.session_id,
             channel_type=intake.channel_type,
@@ -262,7 +270,7 @@ class PublicAgentApi:
             additional_claim_records=orchestration_result.additional_claim_records,
             verified_district=str(raw_district).strip() if raw_district else None,
             verified_crop_name=str(raw_crop).strip() if raw_crop else None,
-            verified_survey_number=str(raw_survey).strip() if raw_survey else None,
+            verified_survey_number=resolved_survey,
             verified_season=orchestration_result.active_season,
         )
 

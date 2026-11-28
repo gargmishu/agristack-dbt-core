@@ -34,8 +34,8 @@ from src.config.service_settings import (
 )
 from src.data_models.common import CropVerificationSource, CropVerificationStatus
 from src.data_models.governance import CropVerificationResult
+from src.domain.taxonomy import canonicalize_crop_key
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi.dpi_mock_fixtures import (
     INELIGIBLE_CROP_PREFIX,
     INVALID_LAND_RECORD_PREFIX,
@@ -564,10 +564,8 @@ class MockCropVerificationService:
                 winds_weather_trigger_met=winds_triggered,
             )
 
-        canonical_claimed_crop = VernacularEntityParser.canonicalize_crop_key(crop_name)
-        canonical_sown_crops = {
-            VernacularEntityParser.canonicalize_crop_key(entry) for entry in record.sown_crops
-        }
+        canonical_claimed_crop = canonicalize_crop_key(crop_name)
+        canonical_sown_crops = {canonicalize_crop_key(entry) for entry in record.sown_crops}
         if (
             crop_name.upper() not in record.sown_crops
             and canonical_claimed_crop not in canonical_sown_crops

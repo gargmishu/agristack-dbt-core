@@ -403,3 +403,68 @@ def test_src_modules_include_adr_traceability() -> None:
         f"Found {len(missing_adr_modules)} module(s) missing 'See: decisions/...' ADR link:\n"
         + "\n".join(f"  - {item}" for item in missing_adr_modules)
     )
+
+
+def test_no_mock_fixture_imports_outside_owning_service_package() -> None:
+    """Forbids importing dpi_mock_fixtures outside services/dpi or ai_mock_fixtures outside ai."""
+    mock_import_violations: list[str] = []
+
+    for file_path in sorted(_SRC_DIR.rglob("*.py")):
+        relative_posix = file_path.relative_to(_REPO_ROOT).as_posix()
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            imported_module = (
+                node.module or ""
+                if isinstance(node, ast.ImportFrom)
+                else ",".join(alias.name for alias in node.names)
+            )
+            if not imported_module:
+                continue
+            if "dpi_mock_fixtures" in imported_module and not relative_posix.startswith(
+                "src/services/dpi/"
+            ):
+                mock_import_violations.append(
+                    f"{relative_posix}:{node.lineno}: Forbidden import of '{imported_module}'"
+                )
+            if "ai_mock_fixtures" in imported_module and not relative_posix.startswith(
+                "src/services/ai/"
+            ):
+                mock_import_violations.append(
+                    f"{relative_posix}:{node.lineno}: Forbidden import of '{imported_module}'"
+                )
+
+    assert not mock_import_violations, (
+        f"Found {len(mock_import_violations)} mock fixture boundary violation(s):\n"
+        + "\n".join(f"  - {item}" for item in mock_import_violations)
+    )
+
+
+def test_no_cross_service_ai_imports_from_dpi_or_persistence() -> None:
+    """Forbids src/services/dpi/ and src/services/persistence/ from importing src.services.ai."""
+    cross_service_violations: list[str] = []
+
+    for package_prefix in ("src/services/dpi/", "src/services/persistence/"):
+        package_dir = _REPO_ROOT / package_prefix
+        for file_path in sorted(package_dir.rglob("*.py")):
+            relative_posix = file_path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                imported_module = (
+                    node.module or ""
+                    if isinstance(node, ast.ImportFrom)
+                    else ",".join(alias.name for alias in node.names)
+                )
+                if "src.services.ai" in imported_module:
+                    cross_service_violations.append(
+                        f"{relative_posix}:{node.lineno}: Cross-service AI import "
+                        f"'{imported_module}' (use src.domain.taxonomy instead)"
+                    )
+
+    assert not cross_service_violations, (
+        f"Found {len(cross_service_violations)} cross-service AI import violation(s):\n"
+        + "\n".join(f"  - {item}" for item in cross_service_violations)
+    )
