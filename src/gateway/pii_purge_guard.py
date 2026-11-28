@@ -105,29 +105,6 @@ class PiiPurgeGuard:
         return redacted
 
     @classmethod
-    def assert_zero_pii_text(
-        cls,
-        text: str,
-        *,
-        field_name: str = "outbound_content",
-    ) -> None:
-        """Asserts that a text string contains zero cleartext phone, Aadhaar, or bank PII.
-
-        Args:
-            text: Text string to inspect before inter-layer or outbound network transmission.
-            field_name: Logical field path included in error diagnostics (never raw PII).
-
-        Raises:
-            ValueError: If cleartext phone, Aadhaar, or bank identifier patterns are found.
-        """
-        if cls._contains_cleartext_phone(text):
-            raise ValueError(f"Cleartext phone number detected in {field_name}")
-        if cls._contains_cleartext_aadhaar(text):
-            raise ValueError(f"Cleartext Aadhaar number detected in {field_name}")
-        if cls._contains_cleartext_bank_identifier(text):
-            raise ValueError(f"Cleartext bank identifier detected in {field_name}")
-
-    @classmethod
     def assert_zero_pii_outbound_payload(
         cls,
         payload: object,
@@ -179,7 +156,7 @@ class PiiPurgeGuard:
 
         # Scan unprocessed_input_content for cleartext phone, Aadhaar, or bank PII leak
         if payload.payload_type.is_text:
-            cls.assert_zero_pii_text(
+            cls._assert_zero_pii_text(
                 payload.unprocessed_input_content,
                 field_name="unprocessed_input_content",
             )
@@ -193,6 +170,21 @@ class PiiPurgeGuard:
     # -------------------------------------------------------------------------
     # Private Sanitization & Detection Helpers
     # -------------------------------------------------------------------------
+
+    @classmethod
+    def _assert_zero_pii_text(
+        cls,
+        text: str,
+        *,
+        field_name: str = "outbound_content",
+    ) -> None:
+        """Asserts that a text string contains zero cleartext phone, Aadhaar, or bank PII."""
+        if cls._contains_cleartext_phone(text):
+            raise ValueError(f"Cleartext phone number detected in {field_name}")
+        if cls._contains_cleartext_aadhaar(text):
+            raise ValueError(f"Cleartext Aadhaar number detected in {field_name}")
+        if cls._contains_cleartext_bank_identifier(text):
+            raise ValueError(f"Cleartext bank identifier detected in {field_name}")
 
     @staticmethod
     def _is_low_entropy_padded_token(token: str) -> bool:
@@ -249,7 +241,7 @@ class PiiPurgeGuard:
     def _scan_outbound_node(cls, node: object, *, field_path: str) -> None:
         """Recursively scans an outbound payload tree for cleartext PII strings."""
         if isinstance(node, str):
-            cls.assert_zero_pii_text(node, field_name=field_path)
+            cls._assert_zero_pii_text(node, field_name=field_path)
             return
         if isinstance(node, dict):
             for key, value in node.items():

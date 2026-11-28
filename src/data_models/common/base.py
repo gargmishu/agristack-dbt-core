@@ -1,4 +1,7 @@
-"""Shared base Pydantic model configuration across all layers."""
+"""Shared base Pydantic model configuration across all layers.
+
+See: decisions/step2.0_canonical_domain_schemas.md
+"""
 
 from pydantic import BaseModel, ConfigDict
 

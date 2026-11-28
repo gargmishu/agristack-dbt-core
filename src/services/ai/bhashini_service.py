@@ -175,23 +175,6 @@ async def probe_remote_audio_size(
     return content_length
 
 
-def _estimate_data_uri_decoded_bytes(data_uri: str) -> int:
-    """Estimates exact decoded byte length of a base64 data URI without allocating raw bytes."""
-    encoded_segment = "".join(data_uri.split(",", maxsplit=1)[1].split())
-    if not encoded_segment:
-        return 0
-    if encoded_segment.endswith("=="):
-        padding = _BASE64_DOUBLE_PADDING_BYTES
-    elif encoded_segment.endswith("="):
-        padding = 1
-    else:
-        padding = 0
-    return max(
-        0,
-        (len(encoded_segment) * _BASE64_BYTES_PER_QUANTUM) // _BASE64_CHARS_PER_QUANTUM - padding,
-    )
-
-
 class BhashiniService(Protocol):
     """Protocol interface for multi-lingual Indic speech and translation perception.
 
@@ -637,3 +620,25 @@ def create_bhashini_service(
         )
 
     return MockBhashiniService()
+
+
+# -----------------------------------------------------------------------------
+# Private Module Helpers (Strictly at Bottom)
+# -----------------------------------------------------------------------------
+
+
+def _estimate_data_uri_decoded_bytes(data_uri: str) -> int:
+    """Estimates exact decoded byte length of a base64 data URI without allocating raw bytes."""
+    encoded_segment = "".join(data_uri.split(",", maxsplit=1)[1].split())
+    if not encoded_segment:
+        return 0
+    if encoded_segment.endswith("=="):
+        padding = _BASE64_DOUBLE_PADDING_BYTES
+    elif encoded_segment.endswith("="):
+        padding = 1
+    else:
+        padding = 0
+    return max(
+        0,
+        (len(encoded_segment) * _BASE64_BYTES_PER_QUANTUM) // _BASE64_CHARS_PER_QUANTUM - padding,
+    )

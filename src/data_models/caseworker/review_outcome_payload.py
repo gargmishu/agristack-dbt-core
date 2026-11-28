@@ -1,4 +1,8 @@
-"""Caseworker portal review outcome and adjudication payload schema."""
+"""Caseworker portal review outcome and adjudication payload schema.
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step2.3_governance_flows_and_state_transitions.md
+"""
 
 from pydantic import Field, model_validator
 

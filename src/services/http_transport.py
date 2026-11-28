@@ -115,29 +115,6 @@ async def http_client_lifespan() -> AsyncIterator[AsyncClient]:
         await close_shared_http_client()
 
 
-def _sync_close_client() -> None:
-    """Best-effort process exit cleanup for unclosed HTTP client instances."""
-    if _pool_state.client is not None:
-        client = _pool_state.client
-        _pool_state.client = None
-        if not client.is_closed:
-            try:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    loop = None
-
-                if loop is not None and loop.is_running():
-                    loop.create_task(client.aclose())
-                else:
-                    asyncio.run(client.aclose())
-            except Exception as error:
-                logger.debug("Failed to gracefully close HTTP client at process exit: %s", error)
-
-
-atexit.register(_sync_close_client)
-
-
 @dataclass(frozen=True, slots=True)
 class ServiceTransportConfig:
     """Configuration descriptor for service HTTP transport client.
@@ -333,3 +310,31 @@ class ServiceHttpTransport:
                 f"Live {self._config.service_title} call failed for '{context_label}': {error}",
                 service_name=self._config.service_name,
             ) from error
+
+
+# -----------------------------------------------------------------------------
+# Private Module Helpers (Strictly at Bottom)
+# -----------------------------------------------------------------------------
+
+
+def _sync_close_client() -> None:
+    """Best-effort process exit cleanup for unclosed HTTP client instances."""
+    if _pool_state.client is not None:
+        client = _pool_state.client
+        _pool_state.client = None
+        if not client.is_closed:
+            try:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
+
+                if loop is not None and loop.is_running():
+                    loop.create_task(client.aclose())
+                else:
+                    asyncio.run(client.aclose())
+            except Exception as error:
+                logger.debug("Failed to gracefully close HTTP client at process exit: %s", error)
+
+
+atexit.register(_sync_close_client)

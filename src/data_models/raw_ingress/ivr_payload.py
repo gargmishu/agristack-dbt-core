@@ -1,4 +1,8 @@
-"""IVR Telephony SIP gateway ingress payload schema (Layer 1 -> Layer 2)."""
+"""IVR Telephony SIP gateway ingress payload schema (Layer 1 -> Layer 2).
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step4.1_multichannel_ingress_and_modality_convergence.md
+"""
 
 from typing import Final, Literal
 

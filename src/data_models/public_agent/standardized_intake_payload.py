@@ -1,4 +1,8 @@
-"""Normalized zero-PII standardized intake payload schema (Layer 2 -> Layer 3)."""
+"""Normalized zero-PII standardized intake payload schema (Layer 2 -> Layer 3).
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step3.2_security_and_ingestion_firewalls.md
+"""
 
 import re
 from typing import Final

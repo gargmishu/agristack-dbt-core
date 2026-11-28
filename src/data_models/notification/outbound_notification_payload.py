@@ -1,4 +1,8 @@
-"""Outbound multichannel notification delivery payload schema (Step 12)."""
+"""Outbound multichannel notification delivery payload schema (Step 12).
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
+"""
 
 from typing import Final
 

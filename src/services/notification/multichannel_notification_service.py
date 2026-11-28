@@ -583,12 +583,14 @@ class MultichannelNotificationService:
         case_label = "केस संदर्भ संख्या" if is_hindi else "Case Reference"
 
         if request.is_appeal_submission:
-            is_mh = bool(
+            is_maharashtra = bool(
                 request.verified_district
                 and request.verified_district.strip().lower() in _MAHARASHTRA_DISTRICTS
             )
-            doc_hi = "7/12 (सातबारा) उतारा" if is_mh else "जमाबंदी / खतौनी"
-            doc_en = "7/12 (Satbara) land extract" if is_mh else "Jamabandi / Khatauni extract"
+            doc_hi = "7/12 (सातबारा) उतारा" if is_maharashtra else "जमाबंदी / खतौनी"
+            doc_en = (
+                "7/12 (Satbara) land extract" if is_maharashtra else "Jamabandi / Khatauni extract"
+            )
             if is_hindi:
                 return (
                     "⚖️ *अपील दर्ज की गई*\n\n"
@@ -1935,12 +1937,12 @@ class MultichannelNotificationService:
             raw_survey = record.get("survey")
             citizen_survey = self._format_citizen_survey_number(raw_survey)
             parcel_term = self._parcel_term_for_district(raw_district, is_hindi=is_hindi)
-            district_txt = (
+            district_display = (
                 self._to_spoken_devanagari(raw_district)
                 if is_hindi
                 else self._to_ascii_gsm_district(raw_district)
             )
-            crop_txt = (
+            crop_display = (
                 self._to_spoken_devanagari(raw_crop)
                 if is_hindi
                 else self._to_ascii_gsm_crop(raw_crop, is_hindi=False)
@@ -1948,14 +1950,14 @@ class MultichannelNotificationService:
             parts = [badge]
             if record.get("amount"):
                 parts.append(f"₹{int(record['amount']):,}")
-            if district_txt:
-                parts.append(district_txt)
-            if crop_txt:
-                parts.append(crop_txt)
+            if district_display:
+                parts.append(district_display)
+            if crop_display:
+                parts.append(crop_display)
             if citizen_survey:
                 parts.append(f"{parcel_term} `{citizen_survey}`")
-            season_txt = self._format_season_label(record.get("season"), is_hindi=is_hindi)
-            season_suffix = f" ({season_txt})" if season_txt else ""
+            season_display = self._format_season_label(record.get("season"), is_hindi=is_hindi)
+            season_suffix = f" ({season_display})" if season_display else ""
             ref_suffix = f" · `{record['reference']}`" if record.get("reference") else ""
             bullet_lines.append(f"• {' · '.join(parts)}{season_suffix}{ref_suffix}")
         return "\n".join(bullet_lines)
@@ -2058,11 +2060,12 @@ class MultichannelNotificationService:
         if missing_entity == DomainEntityKey.SURVEY_NUMBER:
             parcel_term_hi = cls._parcel_term_for_district(district, is_hindi=True)
             parcel_term_en = cls._parcel_term_for_district(district, is_hindi=False)
-            example_val = "124/2A" if parcel_term_en == "Survey No." else "104/2 या 45/1B"
+            parcel_example_hindi = "124/2A" if parcel_term_en == "Survey No." else "104/2 या 45/1B"
             if is_hindi:
                 return (
-                    f"💡 _उदाहरण: {example_val}। यदि {parcel_term_hi} याद नहीं है तो *पता नहीं* "
-                    "(don't know) लिखें या बोलें ताकि कृषि अधिकारी भूमि रिकॉर्ड से जांच कर सकें।_\n\n"
+                    f"💡 _उदाहरण: {parcel_example_hindi}। यदि {parcel_term_hi} याद नहीं है तो "
+                    "*पता नहीं* (don't know) लिखें या बोलें ताकि कृषि अधिकारी भूमि रिकॉर्ड से "
+                    "जांच कर सकें।_\n\n"
                 )
             example_en = "124/2A" if parcel_term_en == "Survey No." else "104/2 or 45/1B"
             return (
@@ -2083,10 +2086,10 @@ class MultichannelNotificationService:
         if entity_key is None:
             return "आवश्यक विवरण" if is_hindi else "required details"
         if entity_key == DomainEntityKey.SURVEY_NUMBER:
-            is_mh = bool(district and district.strip().lower() in _MAHARASHTRA_DISTRICTS)
+            is_maharashtra = bool(district and district.strip().lower() in _MAHARASHTRA_DISTRICTS)
             if is_hindi:
-                return "सर्वे / गट नंबर" if is_mh else "खसरा नंबर"
-            return "survey / Gat number" if is_mh else "Khasra / survey number"
+                return "सर्वे / गट नंबर" if is_maharashtra else "खसरा नंबर"
+            return "survey / Gat number" if is_maharashtra else "Khasra / survey number"
         if is_hindi:
             return _HINDI_ENTITY_LABELS.get(entity_key, "आवश्यक विवरण")
         return entity_key.value.replace("_", " ")

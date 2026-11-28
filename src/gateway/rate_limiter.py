@@ -40,8 +40,8 @@ class RateLimiter:
         if capacity <= 0:
             raise ValueError("capacity must be a positive integer.")
 
-        self.rate_per_second: float = rate_per_minute / 60.0
-        self.capacity: int = capacity
+        self._rate_per_second: float = rate_per_minute / 60.0
+        self._capacity: int = capacity
         self._tokens: dict[str, float] = {}
         self._last_update: dict[str, float] = {}
 
@@ -63,15 +63,15 @@ class RateLimiter:
 
         now = time.monotonic()
         if clean_key not in self._tokens:
-            self._tokens[clean_key] = float(self.capacity)
+            self._tokens[clean_key] = float(self._capacity)
             self._last_update[clean_key] = now
         else:
             elapsed = now - self._last_update[clean_key]
             self._last_update[clean_key] = now
             # Refill tokens based on elapsed time capped at maximum burst capacity
             self._tokens[clean_key] = min(
-                float(self.capacity),
-                self._tokens[clean_key] + elapsed * self.rate_per_second,
+                float(self._capacity),
+                self._tokens[clean_key] + elapsed * self._rate_per_second,
             )
 
         if self._tokens[clean_key] >= 1.0:

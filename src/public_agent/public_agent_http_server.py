@@ -306,14 +306,18 @@ class PublicAgentHttpServer:
         """Returns the configured FastAPI ASGI application instance."""
         return self._app
 
-    async def handle_health_check(self) -> JSONResponse:
+    # -------------------------------------------------------------------------
+    # Private Route Handlers & Helpers (Strictly at Bottom)
+    # -------------------------------------------------------------------------
+
+    async def _handle_health_check(self) -> JSONResponse:
         """Returns liveness status for State Data Centre and load balancer health probes."""
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content={"status": "healthy", "service": "agristack-dbt-core"},
         )
 
-    async def handle_readiness_check(self) -> JSONResponse:
+    async def _handle_readiness_check(self) -> JSONResponse:
         """Verifies DB connectivity (SELECT 1) and immutable governance audit tables/triggers."""
         readiness_report = self._ledger_persistence_service.check_readiness()
         database_status: dict[str, object] = {
@@ -346,7 +350,7 @@ class PublicAgentHttpServer:
             },
         )
 
-    async def handle_metrics(self, incoming_request: Request) -> Response:
+    async def _handle_metrics(self, incoming_request: Request) -> Response:
         """Returns dependency-free Prometheus text metrics (protected by AUDIT_API_TOKEN)."""
         auth_error_response = self._verify_endpoint_bearer_token(
             incoming_request=incoming_request,
@@ -362,7 +366,7 @@ class PublicAgentHttpServer:
             media_type=_PROMETHEUS_CONTENT_TYPE,
         )
 
-    async def handle_sandbox_dashboard(self) -> HTMLResponse:
+    async def _handle_sandbox_dashboard(self) -> HTMLResponse:
         """Renders the interactive citizen multichannel webapp (non-production)."""
         rendered_html = self._sandbox_renderer.render_sandbox_html(
             whatsapp_auth_enabled=self._whatsapp_app_secret is not None,
@@ -370,14 +374,14 @@ class PublicAgentHttpServer:
         )
         return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
 
-    async def handle_record_debugger(self) -> HTMLResponse:
+    async def _handle_record_debugger(self) -> HTMLResponse:
         """Renders the standalone Record Lifecycle Debugger UI (non-production)."""
         rendered_html = self._sandbox_renderer.render_debugger_html(
             audit_auth_enabled=self._audit_api_token is not None,
         )
         return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
 
-    async def handle_sandbox_media_upload(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_sandbox_media_upload(self, incoming_request: Request) -> JSONResponse:
         """Stores an ephemeral RAM-only voice recording and registers its Zero-PII transcript."""
         payload_mapping = await self._parse_json_mapping(incoming_request)
         raw_transcript = payload_mapping.get("transcript_text", "")
@@ -427,7 +431,7 @@ class PublicAgentHttpServer:
             },
         )
 
-    async def handle_sandbox_media_download(self, media_id: str) -> Response:
+    async def _handle_sandbox_media_download(self, media_id: str) -> Response:
         """Streams an ephemeral RAM-only voice clip by media_id for browser audio playback."""
         audio_clip = self._sandbox_audio_store.get_audio_clip(media_id)
         if audio_clip is None:
@@ -443,7 +447,7 @@ class PublicAgentHttpServer:
             status_code=HTTPStatus.OK,
         )
 
-    async def handle_whatsapp_webhook(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_whatsapp_webhook(self, incoming_request: Request) -> JSONResponse:
         """Processes inbound Meta WhatsApp Business API webhook events."""
         raw_body_bytes = await incoming_request.body()
         if self._whatsapp_app_secret is not None:
@@ -462,7 +466,7 @@ class PublicAgentHttpServer:
         validated_payload = await self._whatsapp_connector.process_webhook(payload_mapping)
         return await self._execute_ingress_pipeline(incoming_request, validated_payload)
 
-    async def handle_ivr_webhook(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_ivr_webhook(self, incoming_request: Request) -> JSONResponse:
         """Processes inbound SIP telephony IVR voice session webhooks."""
         auth_error_response = self._verify_bearer_token_if_configured(incoming_request)
         if auth_error_response is not None:
@@ -472,7 +476,7 @@ class PublicAgentHttpServer:
         validated_payload = await self._ivr_connector.process_call_session(payload_mapping)
         return await self._execute_ingress_pipeline(incoming_request, validated_payload)
 
-    async def handle_ussd_webhook(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_ussd_webhook(self, incoming_request: Request) -> JSONResponse:
         """Processes inbound SS7/SIGTRAN USSD menu signaling webhooks."""
         auth_error_response = self._verify_bearer_token_if_configured(incoming_request)
         if auth_error_response is not None:
@@ -482,7 +486,7 @@ class PublicAgentHttpServer:
         validated_payload = await self._ussd_connector.process_ussd_session(payload_mapping)
         return await self._execute_ingress_pipeline(incoming_request, validated_payload)
 
-    async def handle_sms_webhook(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_sms_webhook(self, incoming_request: Request) -> JSONResponse:
         """Processes inbound TRAI DLT transactional SMS webhooks."""
         auth_error_response = self._verify_bearer_token_if_configured(incoming_request)
         if auth_error_response is not None:
@@ -492,7 +496,7 @@ class PublicAgentHttpServer:
         validated_payload = await self._sms_connector.process_inbound_sms(payload_mapping)
         return await self._execute_ingress_pipeline(incoming_request, validated_payload)
 
-    async def handle_list_staged_cases(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_list_staged_cases(self, incoming_request: Request) -> JSONResponse:
         """Lists all escalated claims currently staged in the district caseworker queue."""
         auth_error_response = self._verify_endpoint_bearer_token(
             incoming_request=incoming_request,
@@ -511,7 +515,7 @@ class PublicAgentHttpServer:
             content={"staged_cases": staged_cases},
         )
 
-    async def handle_caseworker_review(
+    async def _handle_caseworker_review(
         self, escalation_case_id: str, incoming_request: Request
     ) -> JSONResponse:
         """Processes a district officer manual review decision on a staged escalation ticket."""
@@ -567,7 +571,7 @@ class PublicAgentHttpServer:
             content=response_payload,
         )
 
-    async def handle_payment_callback(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_payment_callback(self, incoming_request: Request) -> JSONResponse:
         """Processes asynchronous NPCI APBS / PFMS payment clearing callback webhooks."""
         auth_error_response = self._verify_bearer_token_if_configured(incoming_request)
         if auth_error_response is not None:
@@ -577,7 +581,7 @@ class PublicAgentHttpServer:
         callback_payload = DisbursementCallbackPayload.model_validate(payload_mapping)
         return self._reconcile_and_build_callback_response(callback_payload)
 
-    async def handle_audit_funnel(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_audit_funnel(self, incoming_request: Request) -> JSONResponse:
         """Returns the window-deduplicated Citizen Journey Funnel analytical rows."""
         auth_error_response = self._verify_endpoint_bearer_token(
             incoming_request=incoming_request,
@@ -593,7 +597,7 @@ class PublicAgentHttpServer:
             content={"funnel_rows": funnel_rows},
         )
 
-    async def handle_audit_history(self, claim_id: str, incoming_request: Request) -> JSONResponse:
+    async def _handle_audit_history(self, claim_id: str, incoming_request: Request) -> JSONResponse:
         """Returns the immutable SQL trigger governance audit trail for a specific claim."""
         auth_error_response = self._verify_endpoint_bearer_token(
             incoming_request=incoming_request,
@@ -611,7 +615,7 @@ class PublicAgentHttpServer:
             content={"claim_id": claim_id, "audit_history": audit_history},
         )
 
-    async def handle_debug_records(self, incoming_request: Request) -> JSONResponse:
+    async def _handle_debug_records(self, incoming_request: Request) -> JSONResponse:
         """Returns full Zero-PII lifecycle snapshots across all 4 ledger tables for debugging."""
         auth_error_response = self._verify_endpoint_bearer_token(
             incoming_request=incoming_request,
@@ -696,21 +700,21 @@ class PublicAgentHttpServer:
 
         fastapi_app.add_api_route(
             _HEALTH_PATH,
-            self.handle_health_check,
+            self._handle_health_check,
             methods=["GET"],
             tags=[_TAG_SYSTEM_READINESS],
             summary="Verify State Data Centre & container liveness",
         )
         fastapi_app.add_api_route(
             _READY_PATH,
-            self.handle_readiness_check,
+            self._handle_readiness_check,
             methods=["GET"],
             tags=[_TAG_SYSTEM_READINESS],
             summary="Verify DB connectivity (SELECT 1) and immutable CAG audit tables/triggers",
         )
         fastapi_app.add_api_route(
             _METRICS_PATH,
-            self.handle_metrics,
+            self._handle_metrics,
             methods=["GET"],
             tags=[_TAG_SYSTEM_READINESS],
             summary="Export Prometheus metrics for requests, Gate-3, firewall, and latency",
@@ -718,14 +722,14 @@ class PublicAgentHttpServer:
         if self._enable_sandbox_ui:
             fastapi_app.add_api_route(
                 _ROOT_UI_PATH,
-                self.handle_sandbox_dashboard,
+                self._handle_sandbox_dashboard,
                 methods=["GET"],
                 response_class=HTMLResponse,
                 include_in_schema=False,
             )
             fastapi_app.add_api_route(
                 _SANDBOX_UI_PATH,
-                self.handle_sandbox_dashboard,
+                self._handle_sandbox_dashboard,
                 methods=["GET"],
                 tags=[_TAG_SYSTEM_READINESS],
                 response_class=HTMLResponse,
@@ -733,7 +737,7 @@ class PublicAgentHttpServer:
             )
             fastapi_app.add_api_route(
                 _DEBUGGER_UI_PATH,
-                self.handle_record_debugger,
+                self._handle_record_debugger,
                 methods=["GET"],
                 tags=[_TAG_CASEWORKER_AND_AUDIT],
                 response_class=HTMLResponse,
@@ -741,19 +745,19 @@ class PublicAgentHttpServer:
             )
             fastapi_app.add_api_route(
                 _SANDBOX_MEDIA_UPLOAD_PATH,
-                self.handle_sandbox_media_upload,
+                self._handle_sandbox_media_upload,
                 methods=["POST"],
                 include_in_schema=False,
             )
             fastapi_app.add_api_route(
                 _SANDBOX_MEDIA_DOWNLOAD_PATH,
-                self.handle_sandbox_media_download,
+                self._handle_sandbox_media_download,
                 methods=["GET"],
                 include_in_schema=False,
             )
         fastapi_app.add_api_route(
             _WHATSAPP_WEBHOOK_PATH,
-            self.handle_whatsapp_webhook,
+            self._handle_whatsapp_webhook,
             methods=["POST"],
             tags=[_TAG_MULTICHANNEL_WEBHOOKS],
             summary="Process Glific / Meta WhatsApp Cloud API citizen webhook",
@@ -764,7 +768,7 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _IVR_WEBHOOK_PATH,
-            self.handle_ivr_webhook,
+            self._handle_ivr_webhook,
             methods=["POST"],
             tags=[_TAG_MULTICHANNEL_WEBHOOKS],
             summary="Process SIP telephony IVR voice session webhook",
@@ -775,7 +779,7 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _USSD_WEBHOOK_PATH,
-            self.handle_ussd_webhook,
+            self._handle_ussd_webhook,
             methods=["POST"],
             tags=[_TAG_MULTICHANNEL_WEBHOOKS],
             summary="Process SS7/SIGTRAN USSD (*99# / *147#) fast-path menu webhook",
@@ -786,7 +790,7 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _SMS_WEBHOOK_PATH,
-            self.handle_sms_webhook,
+            self._handle_sms_webhook,
             methods=["POST"],
             tags=[_TAG_MULTICHANNEL_WEBHOOKS],
             summary="Process TRAI DLT transactional SMS citizen webhook",
@@ -797,7 +801,7 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _PAYMENT_CALLBACK_WEBHOOK_PATH,
-            self.handle_payment_callback,
+            self._handle_payment_callback,
             methods=["POST"],
             tags=[_TAG_DISBURSEMENT_CALLBACKS],
             summary="Reconcile asynchronous NPCI APBS / PFMS settlement callback",
@@ -808,14 +812,14 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _CASEWORKER_LIST_PATH,
-            self.handle_list_staged_cases,
+            self._handle_list_staged_cases,
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="List staged OpenG2P / OpenSPP caseworker escalation tickets",
         )
         fastapi_app.add_api_route(
             _CASEWORKER_REVIEW_PATH,
-            self.handle_caseworker_review,
+            self._handle_caseworker_review,
             methods=["POST"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Submit district officer manual adjudication for an escalated claim",
@@ -826,21 +830,21 @@ class PublicAgentHttpServer:
         )
         fastapi_app.add_api_route(
             _AUDIT_FUNNEL_PATH,
-            self.handle_audit_funnel,
+            self._handle_audit_funnel,
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Export window-deduplicated Zero-PII Citizen Journey Funnel rows",
         )
         fastapi_app.add_api_route(
             _AUDIT_HISTORY_PATH,
-            self.handle_audit_history,
+            self._handle_audit_history,
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Export append-only SQL trigger CAG audit history for a claim",
         )
         fastapi_app.add_api_route(
             _DEBUG_RECORDS_PATH,
-            self.handle_debug_records,
+            self._handle_debug_records,
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Inspect complete cross-table Zero-PII lifecycle snapshots for all records",
@@ -1284,19 +1288,19 @@ class PublicAgentHttpServer:
                 counts["pending_input"] += 1
                 continue
             counts["total_claims"] += 1
-            app_status = str(claim.get("application_status") or "").upper()
-            if app_status == "APPROVED":
+            application_status = str(claim.get("application_status") or "").upper()
+            if application_status == "APPROVED":
                 counts["approved"] += 1
-            elif app_status == "UNDER_REVIEW":
+            elif application_status == "UNDER_REVIEW":
                 counts["under_review"] += 1
-            elif app_status == "REJECTED":
+            elif application_status == "REJECTED":
                 counts["rejected"] += 1
-            disb_status = str(claim.get("disbursement_status") or "").upper()
-            if disb_status == "SUCCESS":
+            disbursement_status = str(claim.get("disbursement_status") or "").upper()
+            if disbursement_status == "SUCCESS":
                 counts["disbursement_success"] += 1
-            elif disb_status in {"PENDING", "INITIATED"}:
+            elif disbursement_status in {"PENDING", "INITIATED"}:
                 counts["disbursement_pending"] += 1
-            elif disb_status in {"FAILED", "RETURNED"}:
+            elif disbursement_status in {"FAILED", "RETURNED"}:
                 counts["disbursement_failed"] += 1
         return counts
 

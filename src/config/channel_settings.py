@@ -2,6 +2,9 @@
 
 Defines carrier-neutral defaults and environment variable bindings for Layer 1
 connectors and Layer 4 outbound delivery services.
+
+See: decisions/step3.4_layer3_intake_gateway_and_connectors.md
+See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
 """
 
 import os

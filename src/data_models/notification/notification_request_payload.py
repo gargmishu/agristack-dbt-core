@@ -1,4 +1,7 @@
-"""Outbound multichannel notification request payload schema."""
+"""Outbound multichannel notification request payload schema.
+
+See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
+"""
 
 from pydantic import Field, model_validator
 

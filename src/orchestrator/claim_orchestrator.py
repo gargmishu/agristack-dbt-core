@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
+from src.config.channel_settings import get_helpline_number
 from src.config.service_settings import (
     get_active_crop_season,
     get_sandbox_strict_registry_mode,
@@ -490,9 +491,9 @@ class ClaimOrchestrator:
             ("verified_crop_name", DomainEntityKey.CROP_NAME),
             ("verified_survey_number", DomainEntityKey.SURVEY_NUMBER),
         ):
-            stored_val = raw_metadata.get(metadata_key)
-            if stored_val is not None and str(stored_val).strip():
-                prior_slots[entity_key] = str(stored_val).strip()
+            stored_value = raw_metadata.get(metadata_key)
+            if stored_value is not None and str(stored_value).strip():
+                prior_slots[entity_key] = str(stored_value).strip()
         if not prior_slots:
             return None
 
@@ -784,26 +785,26 @@ class ClaimOrchestrator:
     @staticmethod
     def _summarize_additional_claim(claim_row: dict[str, object]) -> dict[str, str]:
         """Builds a compact non-PII summary dict for secondary claims on the same mobile."""
-        raw_meta = claim_row.get("governance_metadata")
-        meta = raw_meta if isinstance(raw_meta, dict) else {}
+        raw_metadata = claim_row.get("governance_metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         summary: dict[str, str] = {
             "status": str(claim_row.get("application_status", "")).strip().upper(),
         }
-        for target_key, meta_key in (
+        for target_key, metadata_key in (
             ("district", "verified_district"),
             ("crop", "verified_crop_name"),
             ("survey", "verified_survey_number"),
             ("season", "active_season"),
             ("reference", "disbursement_txn_id"),
         ):
-            val = meta.get(meta_key)
-            if val is not None and str(val).strip():
-                summary[target_key] = str(val).strip()
-        if "reference" not in summary and meta.get("escalation_case_id"):
-            summary["reference"] = str(meta["escalation_case_id"]).strip()
-        raw_amt = meta.get("approval_amount")
-        if isinstance(raw_amt, (int, float)) and not isinstance(raw_amt, bool):
-            summary["amount"] = str(int(round(raw_amt)))
+            metadata_value = metadata.get(metadata_key)
+            if metadata_value is not None and str(metadata_value).strip():
+                summary[target_key] = str(metadata_value).strip()
+        if "reference" not in summary and metadata.get("escalation_case_id"):
+            summary["reference"] = str(metadata["escalation_case_id"]).strip()
+        raw_amount = metadata.get("approval_amount")
+        if isinstance(raw_amount, (int, float)) and not isinstance(raw_amount, bool):
+            summary["amount"] = str(int(round(raw_amount)))
         return summary
 
     @staticmethod
@@ -1037,8 +1038,10 @@ class ClaimOrchestrator:
     ) -> OrchestrationExecutionResult:
         """Constructs a non-consuming greeting menu or warm polite closing result."""
         resolved_season = get_active_crop_season() if active_season is None else active_season
+        helpline_number = get_helpline_number()
         greeting_message = (
-            "You're welcome! Message us anytime (1 to apply, 2 for status) or dial 1800-180-1551."
+            f"You're welcome! Message us anytime (1 to apply, 2 for status) or dial "
+            f"{helpline_number}."
             if is_polite_closing
             else (
                 "Namaste! Reply 1 to apply for crop loss relief "

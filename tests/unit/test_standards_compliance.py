@@ -34,6 +34,19 @@ _BANNED_EXACT_IDENTIFIERS: Final[frozenset[str]] = frozenset(
         "carrier_ref",
         "bank_ref",
         "std_payload",
+        "val",
+        "amt",
+        "txt",
+        "meta",
+        "meta_key",
+        "raw_meta",
+        "raw_amt",
+        "stored_val",
+        "disb_status",
+        "gov_action",
+        "is_mh",
+        "datasets_res",
+        "meta_res",
     }
 )
 
@@ -297,4 +310,96 @@ def test_flat_control_flow_in_source() -> None:
     assert not flat_control_flow_violations, (
         f"Found {len(flat_control_flow_violations)} flat control flow violation(s):\n"
         + "\n".join(f"  - {item}" for item in flat_control_flow_violations)
+    )
+
+
+def test_class_method_ordering_public_before_private() -> None:
+    """Verifies 4-tier class method ordering: public methods appear strictly before _private."""
+    ordering_violations: list[str] = []
+
+    for file_path in sorted(_SRC_DIR.rglob("*.py")):
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            methods = [
+                member
+                for member in node.body
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            first_private: tuple[str, int] | None = None
+            for method in methods:
+                method_name = method.name
+                is_dunder = method_name.startswith("__") and method_name.endswith("__")
+                if is_dunder:
+                    continue
+                if method_name.startswith("_"):
+                    if first_private is None:
+                        first_private = (method_name, method.lineno)
+                elif first_private is not None:
+                    relative_path = file_path.relative_to(_REPO_ROOT)
+                    ordering_violations.append(
+                        f"{relative_path}:{method.lineno}: Public method "
+                        f"'{node.name}.{method_name}()' appears after private "
+                        f"'{first_private[0]}()' at line {first_private[1]}"
+                    )
+
+    assert not ordering_violations, (
+        f"Found {len(ordering_violations)} class method ordering violation(s):\n"
+        + "\n".join(f"  - {item}" for item in ordering_violations)
+    )
+
+
+def test_module_level_ordering_public_before_private() -> None:
+    """Verifies top-level public classes/functions appear before private _helpers in src/."""
+    module_ordering_violations: list[str] = []
+
+    for file_path in sorted(_SRC_DIR.rglob("*.py")):
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        first_private_function: tuple[str, int] | None = None
+        for statement in tree.body:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if statement.name.startswith("_"):
+                    if first_private_function is None:
+                        first_private_function = (statement.name, statement.lineno)
+                elif first_private_function is not None:
+                    relative_path = file_path.relative_to(_REPO_ROOT)
+                    module_ordering_violations.append(
+                        f"{relative_path}:{statement.lineno}: Public function "
+                        f"'{statement.name}()' appears after private "
+                        f"'{first_private_function[0]}()' at line {first_private_function[1]}"
+                    )
+            elif (
+                isinstance(statement, ast.ClassDef)
+                and not statement.name.startswith("_")
+                and first_private_function is not None
+            ):
+                relative_path = file_path.relative_to(_REPO_ROOT)
+                module_ordering_violations.append(
+                    f"{relative_path}:{statement.lineno}: Public class "
+                    f"'{statement.name}' appears after private "
+                    f"'{first_private_function[0]}()' at line {first_private_function[1]}"
+                )
+
+    assert not module_ordering_violations, (
+        f"Found {len(module_ordering_violations)} module-level ordering violation(s):\n"
+        + "\n".join(f"  - {item}" for item in module_ordering_violations)
+    )
+
+
+def test_src_modules_include_adr_traceability() -> None:
+    """Verifies every non-package module in src/ cites its governing ADR in decisions/."""
+    missing_adr_modules: list[str] = []
+
+    for file_path in sorted(_SRC_DIR.rglob("*.py")):
+        if file_path.name == "__init__.py":
+            continue
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        module_docstring = ast.get_docstring(tree) or ""
+        if "decisions/" not in module_docstring:
+            missing_adr_modules.append(str(file_path.relative_to(_REPO_ROOT)))
+
+    assert not missing_adr_modules, (
+        f"Found {len(missing_adr_modules)} module(s) missing 'See: decisions/...' ADR link:\n"
+        + "\n".join(f"  - {item}" for item in missing_adr_modules)
     )

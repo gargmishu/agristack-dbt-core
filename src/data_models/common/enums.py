@@ -1,4 +1,7 @@
-"""Standardized domain enumeration types for inter-layer payload validation."""
+"""Standardized domain enumeration types for inter-layer payload validation.
+
+See: decisions/step2.0_canonical_domain_schemas.md
+"""
 
 from enum import StrEnum
 from typing import Final

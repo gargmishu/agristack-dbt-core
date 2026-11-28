@@ -45,39 +45,6 @@ _ALLOWED_AUDIO_MEDIA_TYPES: Final[frozenset[str]] = frozenset(
 )
 
 
-def _build_minimal_silent_wav_bytes() -> bytes:
-    """Builds a valid 16-bit 8kHz mono PCM WAV buffer containing 0.1s of silence."""
-    sample_rate_hz = 8000
-    sample_count = 800
-    bits_per_sample = 16
-    channel_count = 1
-    byte_rate = sample_rate_hz * channel_count * (bits_per_sample // 8)
-    block_align = channel_count * (bits_per_sample // 8)
-    pcm_data = b"\x00\x00" * sample_count
-    data_size = len(pcm_data)
-    riff_chunk_size = 36 + data_size
-    wav_header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        riff_chunk_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channel_count,
-        sample_rate_hz,
-        byte_rate,
-        block_align,
-        bits_per_sample,
-        b"data",
-        data_size,
-    )
-    return wav_header + pcm_data
-
-
-_MINIMAL_SILENT_WAV_BYTES: Final[bytes] = _build_minimal_silent_wav_bytes()
-
-
 @dataclass(frozen=True)
 class SandboxAudioClip:
     """Immutable in-memory voice recording and Zero-PII sanitized speech transcript."""
@@ -212,3 +179,41 @@ class SandboxAudioStore:
         if base_mime in _ALLOWED_AUDIO_MEDIA_TYPES:
             return base_mime
         return "audio/wav"
+
+
+# -----------------------------------------------------------------------------
+# Private Module Helpers (Strictly at Bottom)
+# -----------------------------------------------------------------------------
+
+
+def _build_minimal_silent_wav_bytes() -> bytes:
+    """Builds a valid 16-bit 8kHz mono PCM WAV buffer containing 0.1s of silence."""
+    sample_rate_hz = 8000
+    sample_count = 800
+    bits_per_sample = 16
+    channel_count = 1
+    byte_rate = sample_rate_hz * channel_count * (bits_per_sample // 8)
+    block_align = channel_count * (bits_per_sample // 8)
+    pcm_data = b"\x00\x00" * sample_count
+    data_size = len(pcm_data)
+    riff_chunk_size = 36 + data_size
+    wav_header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        riff_chunk_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channel_count,
+        sample_rate_hz,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        data_size,
+    )
+    return wav_header + pcm_data
+
+
+_MINIMAL_SILENT_WAV_BYTES: Final[bytes] = _build_minimal_silent_wav_bytes()

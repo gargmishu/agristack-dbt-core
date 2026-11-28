@@ -1,4 +1,8 @@
-"""Asynchronous payment rail clearing status callback schema."""
+"""Asynchronous payment rail clearing status callback schema.
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step4.4_outbound_confirmation_and_financial_callbacks.md
+"""
 
 from pydantic import Field, model_validator
 

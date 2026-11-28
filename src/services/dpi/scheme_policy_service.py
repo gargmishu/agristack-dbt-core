@@ -141,7 +141,7 @@ class LiveSchemePolicyService:
 
     async def search_datasets(
         self,
-        q: str = "",
+        query: str = "",
         metadata_id: str = "",
         limit: int = 50,
         offset: int = 0,
@@ -150,12 +150,12 @@ class LiveSchemePolicyService:
         return await self._call_mcp_tool(
             tool_name=_MCP_TOOL_SEARCH_DATASETS,
             arguments={
-                "q": q,
+                "q": query,
                 "metadata_id": metadata_id,
                 "limit": limit,
                 "offset": offset,
             },
-            context_label=q or metadata_id or "all_datasets",
+            context_label=query or metadata_id or "all_datasets",
         )
 
     async def get_metadata(self, dataset_id: str) -> dict[str, Any]:

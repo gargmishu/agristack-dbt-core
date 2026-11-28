@@ -736,8 +736,8 @@ def test_postgresql_dialect_initializes_postgres_ddl_and_executes_compatible_que
 
 def test_cross_dialect_sql_templates_avoid_sqlite_only_rowid() -> None:
     """Verifies shared query templates avoid SQLite-specific rowid references."""
-    assert "rowid" not in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL.lower()
-    assert "claim_id DESC" in persistence_module.FETCH_LATEST_CITIZEN_CLAIM_SQL
+    assert "rowid" not in persistence_module._FETCH_LATEST_CITIZEN_CLAIM_SQL.lower()
+    assert "claim_id DESC" in persistence_module._FETCH_LATEST_CITIZEN_CLAIM_SQL
 
 
 def test_check_readiness_verifies_sqlite_tables_and_immutable_triggers() -> None:

@@ -1,4 +1,8 @@
-"""Carrier transmission acknowledgment receipt data model."""
+"""Carrier transmission acknowledgment receipt data model.
+
+See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
+See: decisions/step4.4_outbound_confirmation_and_financial_callbacks.md
+"""
 
 from datetime import UTC, datetime
 
@@ -36,10 +40,7 @@ class TransmissionAck(StrictBaseModel):
         ...,
         description="Ingress/egress communication channel type",
     )
-    session_id: SessionId = Field(
-        ...,
-        description="Canonical session tracking identifier",
-    )
+    session_id: SessionId
     status: NotificationDeliveryStatus = Field(
         default=NotificationDeliveryStatus.DELIVERED,
         description="Transmission delivery status outcome",

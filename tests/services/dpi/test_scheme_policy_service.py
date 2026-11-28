@@ -142,10 +142,10 @@ async def test_live_scheme_policy_mcp_tools_and_coverage() -> None:
     )
     assert await service.verify_scheme_policy_coverage("Pune", "Onion", "KHARIF-2026") is False
 
-    datasets_res = await service.search_datasets(q="KHARIF-2026")
-    assert datasets_res["total"] == 1
-    meta_res = await service.get_metadata("KHARIF-2026")
-    assert meta_res["dataset"]["metadata_standard"] == "NMDS 2.0"
+    datasets_response = await service.search_datasets(query="KHARIF-2026")
+    assert datasets_response["total"] == 1
+    metadata_response = await service.get_metadata("KHARIF-2026")
+    assert metadata_response["dataset"]["metadata_standard"] == "NMDS 2.0"
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,8 @@
-"""USSD Menu signaling ingress payload schema (Layer 1 -> Layer 2)."""
+"""USSD Menu signaling ingress payload schema (Layer 1 -> Layer 2).
+
+See: decisions/step2.0_canonical_domain_schemas.md
+See: decisions/step4.1_multichannel_ingress_and_modality_convergence.md
+"""
 
 from pydantic import Field
 
