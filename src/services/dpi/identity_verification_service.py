@@ -4,9 +4,9 @@ Connects to the national Modular Open Source Identity Platform (MOSIP) to verify
 citizen identity tokens without transmitting raw PII across network boundaries.
 
 In production environments, LiveIdentityVerificationService enforces live HTTPS communication with
-strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockIdentityVerificationService provides deterministic simulation for
-offline testing.
+strict fail-fast configuration and fail-closed error handling (no fake fallback).
+In non-production, FakeFarmerRegistryService provides stateful in-memory Farmer Registry
+verification backed by FakeSovereignRegistryStore.
 
 See: decisions/step0.3_zero_trust_tokenization.md
 See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.1)
@@ -31,12 +31,11 @@ from src.data_models.dpi.verifiable_credential_proof import (
     VerifiableCredentialVerifierProtocol,
 )
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    UNVERIFIED_IDENTITY_PREFIX,
-    UNVERIFIED_IDENTITY_TOKEN_ZERO,
+from src.services.dpi.fake_sovereign_registry import (
+    FakeFarmerRegistryService,
+    FakeSovereignRegistryStore,
 )
 from src.services.dpi.verifiable_credential_verifier import (
-    MockVerifiableCredentialVerifier,
     create_verifiable_credential_verifier,
 )
 from src.services.http_transport import (
@@ -50,12 +49,10 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "IdentityVerificationService",
     "LiveIdentityVerificationService",
-    "MockIdentityVerificationService",
     "create_identity_verification_service",
 ]
 
 _DEFAULT_DPI_TIMEOUT_SECONDS: Final[float] = 3.0
-_HMAC_TOKEN_HEX_LENGTH: Final[int] = 64
 _IDENTITY_VERIFY_PATH: Final[str] = "/v1/identity/verify"
 
 
@@ -197,55 +194,6 @@ class LiveIdentityVerificationService:
         return get_enable_vc_proof_verification()
 
 
-class MockIdentityVerificationService:
-    """Deterministic local identity verification simulation for offline testing."""
-
-    def __init__(
-        self,
-        *,
-        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
-        enable_vc_verification: bool | None = None,
-    ) -> None:
-        """Initializes offline identity simulator with optional VC selective-disclosure verifier."""
-        self._vc_verifier = vc_verifier
-        self._enable_vc_verification = enable_vc_verification
-
-    async def verify_identity_token(
-        self,
-        tokenized_citizen_id: str,
-        *,
-        vc_proof: SelectiveDisclosureProofPayload | None = None,
-    ) -> bool:
-        """Simulates identity verification via opt-in VC proof or deterministic HMAC rules."""
-        if not tokenized_citizen_id.strip():
-            return False
-
-        if vc_proof is not None and self._is_vc_verification_enabled():
-            verifier = self._vc_verifier or MockVerifiableCredentialVerifier()
-            verification_result = await verifier.verify_predicate_proof(
-                proof=vc_proof,
-                expected_predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
-                expected_subject_token=tokenized_citizen_id,
-            )
-            return verification_result.is_valid
-
-        if (
-            tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
-            or tokenized_citizen_id.startswith(UNVERIFIED_IDENTITY_PREFIX)
-        ):
-            return False
-
-        return len(tokenized_citizen_id) == _HMAC_TOKEN_HEX_LENGTH
-
-    def _is_vc_verification_enabled(self) -> bool:
-        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
-        if self._enable_vc_verification is not None:
-            return self._enable_vc_verification
-        if self._vc_verifier is not None:
-            return True
-        return get_enable_vc_proof_verification()
-
-
 def create_identity_verification_service(  # noqa: PLR0913
     *,
     endpoint_url: str | None = None,
@@ -255,6 +203,7 @@ def create_identity_verification_service(  # noqa: PLR0913
     require_live: bool | None = None,
     vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
     enable_vc_verification: bool | None = None,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> IdentityVerificationService:
     """Factory creating appropriate identity service implementation based on environment.
 
@@ -263,11 +212,9 @@ def create_identity_verification_service(  # noqa: PLR0913
        constructs LiveIdentityVerificationService via environment settings, failing fast if
        credentials are missing.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
-       constructs LiveIdentityVerificationService targeting those coordinates (useful for local
-       WireMock, stub proxies, or sandbox integration without enforcing production invariants).
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed
-       (even if present in environment variables), returns MockIdentityVerificationService to
-       guarantee offline test isolation for local development and CI pipelines.
+       constructs LiveIdentityVerificationService targeting those coordinates.
+    3. Offline Fake Registry: Otherwise returns stateful FakeFarmerRegistryService backed by
+       FakeSovereignRegistryStore.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -290,7 +237,8 @@ def create_identity_verification_service(  # noqa: PLR0913
             enable_vc_verification=enable_vc_verification,
         )
 
-    return MockIdentityVerificationService(
+    return FakeFarmerRegistryService(
+        store=store,
         vc_verifier=vc_verifier,
         enable_vc_verification=enable_vc_verification,
     )

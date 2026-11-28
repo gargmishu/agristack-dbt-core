@@ -30,7 +30,7 @@ async def test_record_lifecycle_debugger_tracks_multiturn_checks_settlement_and_
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
         ) as client:
-            farmer_phone = "+919812099801"
+            farmer_phone = "+919812044102"
             session_id = "sess-debug-life-001"
             for turn_index, reply_text in enumerate(("sangrur", "rice", "104/2"), start=1):
                 turn_response = await client.post(
@@ -86,8 +86,11 @@ async def test_record_lifecycle_debugger_tracks_multiturn_checks_settlement_and_
             checks = claim["governance_metadata"]["verification_checks"]
             assert len(checks) >= MIN_EXPECTED_GATE3_CHECKS
             check_by_name = {item["check_name"]: item for item in checks}
-            assert check_by_name["Identity Registry (MOSIP / Farmer ID)"]["mode"] == "MOCK"
-            assert check_by_name["WINDS Weather Trigger & >=33% Crop Loss"]["mode"] == "GAP"
+            assert check_by_name["Identity Registry (MOSIP / Farmer ID)"]["mode"] == "FAKE_REGISTRY"
+            assert (
+                check_by_name["WINDS Weather Trigger & >=33% Crop Loss"]["mode"] == "FAKE_REGISTRY"
+            )
+            assert check_by_name["WINDS Weather Trigger & >=33% Crop Loss"]["status"] == "PASS"
 
             stage_states = {stage["stage"]: stage["state"] for stage in record["lifecycle_stages"]}
             assert stage_states["5. NPCI / PFMS Payout"] == "DONE"
@@ -152,7 +155,6 @@ async def test_fake_sovereign_registries_enforce_all_four_hardened_approval_gate
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verifies owner binding, >=33% loss, bank seeding, parcel dedup, and DB officer queue."""
-    monkeypatch.setenv("FAKE_SOVEREIGN_REGISTRY_MODE", "true")
     monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:

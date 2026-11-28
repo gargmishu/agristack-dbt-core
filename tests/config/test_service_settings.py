@@ -23,7 +23,6 @@ from src.config.service_settings import (
     get_enable_sandbox_ui,
     get_enable_vc_proof_verification,
     get_environment,
-    get_fake_sovereign_registry_mode,
     get_identity_endpoint,
     get_max_audio_payload_bytes,
     get_openspp_endpoint,
@@ -437,20 +436,3 @@ def test_get_sandbox_strict_registry_mode_defaults_and_validation(
     monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "maybe")
     with pytest.raises(ServiceConfigurationError, match="SANDBOX_STRICT_REGISTRY_MODE"):
         get_sandbox_strict_registry_mode()
-
-
-def test_get_fake_sovereign_registry_mode_defaults_and_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("FAKE_SOVEREIGN_REGISTRY_MODE", raising=False)
-    assert get_fake_sovereign_registry_mode() is False
-
-    monkeypatch.setenv("FAKE_SOVEREIGN_REGISTRY_MODE", "true")
-    assert get_fake_sovereign_registry_mode() is True
-
-    monkeypatch.setenv("FAKE_SOVEREIGN_REGISTRY_MODE", "false")
-    assert get_fake_sovereign_registry_mode() is False
-
-    monkeypatch.setenv("FAKE_SOVEREIGN_REGISTRY_MODE", "invalid")
-    with pytest.raises(ServiceConfigurationError, match="FAKE_SOVEREIGN_REGISTRY_MODE"):
-        get_fake_sovereign_registry_mode()

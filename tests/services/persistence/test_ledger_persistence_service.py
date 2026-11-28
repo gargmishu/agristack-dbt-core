@@ -36,6 +36,7 @@ from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
+from src.services.dpi import FakeSovereignRegistryStore
 from src.services.persistence import (
     DatabaseDialect,
     LedgerPersistenceService,
@@ -58,7 +59,18 @@ async def test_live_orchestrator_relational_persistence_and_deduplication() -> N
     """Verifies ClaimOrchestrator writes multi-turn sessions and audit history to DB."""
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:
-        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        fake_store = FakeSovereignRegistryStore()
+        fake_store.register_eligible_farmer_bundle(
+            tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+            farmer_id="AGRI-PERS-001",
+            survey_number="101/2",
+            district="Karnal",
+            crop_name="Wheat",
+        )
+        orchestrator = ClaimOrchestrator(
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=fake_store,
+        )
 
         session_identifier = "sess-pilot-karnal-001"
         intake_payload = PublicAgentStandardizedIntakePayload(
@@ -119,7 +131,7 @@ async def test_live_orchestrator_relational_persistence_and_deduplication() -> N
         assert session_funnel["extracted_crop_type"] == "Wheat"
         assert session_funnel["application_status"] == "APPROVED"
         assert session_funnel["governance_action"] == "AUTO_APPROVE"
-        assert session_funnel["crop_verification_source"] == "AGRISTACK_DCS"
+        assert session_funnel["crop_verification_source"] == "AGRISTACK_DCS_WINDS"
 
         # Verify immutable audit history trigger recorded the governance ledger insertion
         audit_history = persistence_service.fetch_governance_audit_history(
@@ -178,7 +190,19 @@ async def test_persistent_anti_double_dipping_and_payment_callback_reconciliatio
     """Verifies DB-backed seasonal anti-double-dipping and monotonic payment reconciliation."""
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:
-        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        fake_store = FakeSovereignRegistryStore()
+        fake_store.register_eligible_farmer_bundle(
+            tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+            farmer_id="AGRI-PERS-002",
+            survey_number="LAND-REC-1002",
+            district="Karnal",
+            crop_name="Wheat",
+            season="KHARIF-2026",
+        )
+        orchestrator = ClaimOrchestrator(
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=fake_store,
+        )
         complete_entities = ExtractedEntityPayload(
             application_intent=ApplicationIntent.APPLY_SUBSIDY,
             domain_entities={

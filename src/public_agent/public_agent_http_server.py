@@ -33,7 +33,6 @@ from src.config import (
     get_carrier_bearer_token,
     get_caseworker_api_token,
     get_enable_sandbox_ui,
-    get_fake_sovereign_registry_mode,
     get_whatsapp_app_secret,
     is_production,
     validate_production_security_settings,
@@ -97,6 +96,7 @@ from src.services.dpi import (
     FakeCropAndCalamityService,
     FakeFarmerRegistryService,
     FakeLandRegistryService,
+    FakePaymentRailService,
     FakeSchemePolicyService,
     FakeSovereignRegistryStore,
     build_default_fake_sovereign_registry_store,
@@ -178,7 +178,7 @@ class PublicAgentHttpServer:
         )
         if fake_registry_store is not None:
             self._fake_registry_store: FakeSovereignRegistryStore | None = fake_registry_store
-        elif get_fake_sovereign_registry_mode() and not is_production():
+        elif not is_production():
             self._fake_registry_store = build_default_fake_sovereign_registry_store()
         else:
             self._fake_registry_store = None
@@ -205,14 +205,22 @@ class PublicAgentHttpServer:
                     crop_service=FakeCropAndCalamityService(self._fake_registry_store),
                     scheme_policy_service=FakeSchemePolicyService(self._fake_registry_store),
                     beneficiary_service=FakeBeneficiaryRegistryService(self._fake_registry_store),
+                    fake_registry_store=self._fake_registry_store,
                 )
+                if self._fake_registry_store is not None
+                else None
+            )
+            payment_rail_service = (
+                FakePaymentRailService(self._fake_registry_store)
                 if self._fake_registry_store is not None
                 else None
             )
             orchestrator = ClaimOrchestrator(
                 claim_adjudicator=claim_adjudicator,
                 case_management_service=self._case_management_service,
+                payment_rail_service=payment_rail_service,
                 ledger_persistence_service=self._ledger_persistence_service,
+                fake_registry_store=self._fake_registry_store,
             )
             extractor = IntakeEntityExtractor(bhashini_service=resolved_bhashini_service)
             delivery_service = MultichannelNotificationService(
@@ -245,6 +253,11 @@ class PublicAgentHttpServer:
     def app(self) -> FastAPI:
         """Returns the configured FastAPI ASGI application instance."""
         return self._app
+
+    @property
+    def fake_registry_store(self) -> FakeSovereignRegistryStore | None:
+        """Returns the live in-memory FakeSovereignRegistryStore in non-production mode."""
+        return self._fake_registry_store
 
     # -------------------------------------------------------------------------
     # Private Route Handlers & Helpers (Strictly at Bottom)
@@ -621,11 +634,12 @@ class PublicAgentHttpServer:
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content={
-                "mode": "MOCK",
+                "mode": "LIVE_SOVEREIGN_DPI",
                 "farmers": [],
                 "parcels": [],
                 "dcs_calamity_records": [],
                 "policy_gazette": [],
+                "disbursements_recorded": 0,
             },
         )
 
@@ -1345,6 +1359,7 @@ def create_public_agent_http_app(  # noqa: PLR0913
     enable_sandbox_ui: bool | None = None,
     caseworker_api_token: str | None = None,
     audit_api_token: str | None = None,
+    fake_registry_store: FakeSovereignRegistryStore | None = None,
 ) -> FastAPI:
     """Factory function constructing the FastAPI application for Uvicorn ASGI workers.
 
@@ -1363,6 +1378,7 @@ def create_public_agent_http_app(  # noqa: PLR0913
     persistence_service = LedgerPersistenceService(database_url=database_url)
     server = PublicAgentHttpServer(
         ledger_persistence_service=persistence_service,
+        fake_registry_store=fake_registry_store,
         whatsapp_app_secret=security_settings.whatsapp_app_secret,
         carrier_bearer_token=security_settings.carrier_bearer_token,
         caseworker_api_token=security_settings.caseworker_api_token,

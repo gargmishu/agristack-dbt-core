@@ -5,8 +5,9 @@ Streamable HTTP endpoints (`POST /mcp`) to verify whether a district and crop va
 covered under active calamity relief and subsidy rules.
 
 In production environments, LiveSchemePolicyService enforces live HTTPS communication with
-strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockSchemePolicyService provides deterministic simulation for offline testing.
+strict fail-fast configuration and fail-closed error handling (no fake fallback).
+In non-production, FakeSchemePolicyService evaluates active relief gazettes backed by
+FakeSovereignRegistryStore.
 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 4.3)
 See: decisions/step2.3_governance_flows_and_state_transitions.md
@@ -22,14 +23,15 @@ from httpx import AsyncClient
 
 from src.config.service_settings import (
     get_active_crop_season,
-    get_sandbox_strict_registry_mode,
     get_scheme_policy_api_key,
     get_scheme_policy_endpoint,
     is_production,
 )
-from src.domain.taxonomy import is_recognized_crop_name
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import EXCLUDED_POLICY_PREFIX, MOCK_NOTIFIED_DISTRICTS
+from src.services.dpi.fake_sovereign_registry import (
+    FakeSchemePolicyService,
+    FakeSovereignRegistryStore,
+)
 from src.services.http_transport import (
     ServiceHttpTransport,
     ServiceTransportConfig,
@@ -40,7 +42,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "LiveSchemePolicyService",
-    "MockSchemePolicyService",
     "SchemePolicyService",
     "create_scheme_policy_service",
 ]
@@ -288,52 +289,14 @@ class LiveSchemePolicyService:
         )
 
 
-class MockSchemePolicyService:
-    """Deterministic local simulation of harmonized Data DHARA scheme policy coverage rules."""
-
-    def __init__(self, *, strict_registry_mode: bool | None = None) -> None:
-        """Initializes offline scheme policy simulator with optional strict-registry mode."""
-        self._strict_registry_mode = strict_registry_mode
-
-    async def verify_scheme_policy_coverage(
-        self,
-        district: str,
-        crop_name: str,
-        active_season: str | None = None,
-    ) -> bool:
-        """Simulates harmonized scheme policy table coverage rules for offline testing."""
-        resolved_season = get_active_crop_season() if active_season is None else active_season
-        normalized_district = district.strip().upper()
-        normalized_crop = crop_name.strip().upper()
-        base_valid = bool(
-            normalized_district
-            and normalized_crop
-            and resolved_season.strip()
-            and not normalized_district.startswith(EXCLUDED_POLICY_PREFIX)
-            and not normalized_crop.startswith(EXCLUDED_POLICY_PREFIX)
-        )
-        if not base_valid:
-            return False
-
-        is_strict = (
-            self._strict_registry_mode
-            if self._strict_registry_mode is not None
-            else get_sandbox_strict_registry_mode()
-        )
-        if not is_strict:
-            return True
-
-        return district.strip().lower() in MOCK_NOTIFIED_DISTRICTS and is_recognized_crop_name(
-            crop_name
-        )
-
-
-def create_scheme_policy_service(
+def create_scheme_policy_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    *,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> SchemePolicyService:
     """Factory creating appropriate scheme policy service implementation based on environment.
 
@@ -343,8 +306,8 @@ def create_scheme_policy_service(
        are missing.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
        constructs LiveSchemePolicyService targeting those coordinates.
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed,
-       returns MockSchemePolicyService to guarantee offline test isolation.
+    3. Offline Fake Registry: Otherwise returns stateful FakeSchemePolicyService backed by
+       FakeSovereignRegistryStore.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -363,4 +326,4 @@ def create_scheme_policy_service(
             timeout_seconds=timeout_seconds,
         )
 
-    return MockSchemePolicyService()
+    return FakeSchemePolicyService(store=store)

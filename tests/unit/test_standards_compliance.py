@@ -406,38 +406,61 @@ def test_src_modules_include_adr_traceability() -> None:
 
 
 def test_no_mock_fixture_imports_outside_owning_service_package() -> None:
-    """Forbids importing dpi_mock_fixtures outside services/dpi or ai_mock_fixtures outside ai."""
+    """Forbids deleted dpi_mock_fixtures anywhere and ai_mock_fixtures outside services/ai."""
     mock_import_violations: list[str] = []
 
-    for file_path in sorted(_SRC_DIR.rglob("*.py")):
-        relative_posix = file_path.relative_to(_REPO_ROOT).as_posix()
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                continue
-            imported_module = (
-                node.module or ""
-                if isinstance(node, ast.ImportFrom)
-                else ",".join(alias.name for alias in node.names)
-            )
-            if not imported_module:
-                continue
-            if "dpi_mock_fixtures" in imported_module and not relative_posix.startswith(
-                "src/services/dpi/"
-            ):
-                mock_import_violations.append(
-                    f"{relative_posix}:{node.lineno}: Forbidden import of '{imported_module}'"
+    for directory_path in [_SRC_DIR, _TESTS_DIR]:
+        for file_path in sorted(directory_path.rglob("*.py")):
+            relative_posix = file_path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                imported_module = (
+                    node.module or ""
+                    if isinstance(node, ast.ImportFrom)
+                    else ",".join(alias.name for alias in node.names)
                 )
-            if "ai_mock_fixtures" in imported_module and not relative_posix.startswith(
-                "src/services/ai/"
-            ):
-                mock_import_violations.append(
-                    f"{relative_posix}:{node.lineno}: Forbidden import of '{imported_module}'"
-                )
+                if not imported_module:
+                    continue
+                if "dpi_mock_fixtures" in imported_module:
+                    mock_import_violations.append(
+                        f"{relative_posix}:{node.lineno}: Forbidden import of deleted "
+                        f"'{imported_module}' (seed FakeSovereignRegistryStore explicitly)"
+                    )
+                if (
+                    "ai_mock_fixtures" in imported_module
+                    and relative_posix.startswith("src/")
+                    and not relative_posix.startswith("src/services/ai/")
+                ):
+                    mock_import_violations.append(
+                        f"{relative_posix}:{node.lineno}: Forbidden import of '{imported_module}'"
+                    )
 
     assert not mock_import_violations, (
         f"Found {len(mock_import_violations)} mock fixture boundary violation(s):\n"
         + "\n".join(f"  - {item}" for item in mock_import_violations)
+    )
+
+
+def test_no_legacy_mock_classes_in_dpi_services() -> None:
+    """Prevents reintroducing permissive Mock* DPI classes alongside stateful Fake* registries."""
+    dpi_mock_violations: list[str] = []
+    dpi_package_dir = _SRC_DIR / "services" / "dpi"
+
+    for file_path in sorted(dpi_package_dir.rglob("*.py")):
+        relative_posix = file_path.relative_to(_REPO_ROOT).as_posix()
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        for statement in tree.body:
+            if isinstance(statement, ast.ClassDef) and statement.name.startswith("Mock"):
+                dpi_mock_violations.append(
+                    f"{relative_posix}:{statement.lineno}: Legacy DPI class '{statement.name}' "
+                    "is forbidden; use stateful Fake* services backed by FakeSovereignRegistryStore"
+                )
+
+    assert not dpi_mock_violations, (
+        f"Found {len(dpi_mock_violations)} forbidden Mock* DPI class(es):\n"
+        + "\n".join(f"  - {item}" for item in dpi_mock_violations)
     )
 
 

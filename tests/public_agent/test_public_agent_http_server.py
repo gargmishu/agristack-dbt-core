@@ -19,6 +19,7 @@ from sqlalchemy import text
 from src.config import DEV_DEFAULT_PEPPER_SECRET
 from src.data_models.common import (
     ChannelType,
+    CropVerificationStatus,
     GovernanceAction,
     PayloadType,
     RejectionReasonCode,
@@ -26,6 +27,11 @@ from src.data_models.common import (
 from src.errors.service_errors import ServiceConfigurationError
 from src.orchestrator import CaseManagementService, ClaimOrchestrator
 from src.public_agent import PublicAgentApi, PublicAgentHttpServer, create_public_agent_http_app
+from src.services.dpi import (
+    FakeSovereignRegistryStore,
+    build_default_fake_sovereign_registry_store,
+    tokenize_citizen_identifier,
+)
 from src.services.persistence import LedgerPersistenceService
 
 TEST_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
@@ -38,6 +44,40 @@ BASE_TEST_URL: Final[str] = "http://testserver"
 EXPECTED_AUDIT_ENTRIES_AFTER_REVIEW: Final[int] = 2
 EXPECTED_MULTITURN_CONVERSATIONAL_TURNS: Final[int] = 2
 EXPECTED_SLM_SUBSIDY_CONFIDENCE: Final[float] = 0.96
+SEEDED_HARPREET_PHONE: Final[str] = "+919812044102"
+SEEDED_RAJESH_PHONE: Final[str] = "+919812044103"
+SEEDED_SUNITA_PHONE: Final[str] = "+919812044104"
+
+
+def _seed_test_farmer(  # noqa: PLR0913
+    store: FakeSovereignRegistryStore | None,
+    *,
+    phone_number: str,
+    district: str,
+    crop_name: str,
+    survey_number: str,
+    land_record_key: str | None = None,
+    survey_status: CropVerificationStatus = CropVerificationStatus.VERIFIED,
+    verification_confidence: float = 0.96,
+    crop_loss_percentage: float | None = 45.0,
+    land_area_hectares: float = 1.4,
+    sdrf_rate_per_ha_inr: float = 17000.0,
+) -> None:
+    """Seeds an eligible farmer/parcel/DCS/policy bundle on a FakeSovereignRegistryStore."""
+    assert store is not None
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier(phone_number, TEST_PEPPER_SECRET),
+        farmer_id=f"AGRI-HTTP-{phone_number[-4:]}",
+        survey_number=survey_number,
+        land_record_key=land_record_key,
+        district=district,
+        crop_name=crop_name,
+        survey_status=survey_status,
+        verification_confidence=verification_confidence,
+        crop_loss_percentage=crop_loss_percentage,
+        land_area_hectares=land_area_hectares,
+        sdrf_rate_per_ha_inr=sdrf_rate_per_ha_inr,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +114,13 @@ async def test_whatsapp_webhook_hmac_authentication_and_approval() -> None:
         server = PublicAgentHttpServer(
             ledger_persistence_service=persistence_service,
             whatsapp_app_secret=TEST_WHATSAPP_SECRET,
+        )
+        _seed_test_farmer(
+            server.fake_registry_store,
+            phone_number="+919812011111",
+            district="Pune",
+            crop_name="Wheat",
+            survey_number="124/2A",
         )
         payload_dict = {
             "session_id": "sess-http-wa-001",
@@ -131,6 +178,14 @@ async def test_ivr_and_ussd_webhooks_with_bearer_authentication() -> None:
         server = PublicAgentHttpServer(
             ledger_persistence_service=persistence_service,
             carrier_bearer_token=TEST_BEARER_TOKEN,
+        )
+        _seed_test_farmer(
+            server.fake_registry_store,
+            phone_number="+919812055555",
+            district="Karnal",
+            crop_name="Wheat",
+            survey_number="45/1B",
+            land_record_key="LAND-REC-2004",
         )
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
@@ -297,6 +352,14 @@ async def test_payment_callback_webhook_reconciliation_and_conflict() -> None:
             ledger_persistence_service=persistence_service,
             carrier_bearer_token=TEST_BEARER_TOKEN,
         )
+        _seed_test_farmer(
+            server.fake_registry_store,
+            phone_number="+919812055555",
+            district="Karnal",
+            crop_name="Wheat",
+            survey_number="45/1B",
+            land_record_key="LAND-REC-2004",
+        )
         auth_headers = {"Authorization": f"Bearer {TEST_BEARER_TOKEN}"}
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
@@ -453,6 +516,13 @@ async def test_e2e_multiturn_reprompt_completion_and_xray_extracted_entities() -
         server = PublicAgentHttpServer(ledger_persistence_service=persistence_service)
         shared_session_id = "sess-http-multiturn-008"
         originating_phone = "+919812088888"
+        _seed_test_farmer(
+            server.fake_registry_store,
+            phone_number=originating_phone,
+            district="Pune",
+            crop_name="Wheat",
+            survey_number="124/2A",
+        )
 
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
@@ -519,6 +589,15 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
             enable_sandbox_ui=True,
         )
         farmer_phone = "+919812077111"
+        _seed_test_farmer(
+            server.fake_registry_store,
+            phone_number=farmer_phone,
+            district="Barabanki",
+            crop_name="Makhana",
+            survey_number="204/2",
+            land_area_hectares=1.0,
+            sdrf_rate_per_ha_inr=15000.0,
+        )
         session_id = "sess-citizen-multiturn-001"
 
         async with AsyncClient(
@@ -611,11 +690,11 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
                 GovernanceAction.AUTO_APPROVE
             )
             approved_message = turn_three_json["outbound_notification"]["formatted_message"]
-            assert "Barabanki" in approved_message
-            assert "Makhana" in approved_message
-            assert "Khasra `204/2`" in approved_message
+            assert all(
+                expected in approved_message
+                for expected in ("Barabanki", "Makhana", "Khasra `204/2`", "₹15,000")
+            )
             assert "Aadhaar Farmer ID" not in approved_message
-            assert "₹15,000" in approved_message
             approved_txn_id = turn_three_json["governance_outcome"]["disbursement_txn_id"]
             assert approved_txn_id is not None
 
@@ -673,7 +752,7 @@ async def test_e2e_voice_media_upload_ivr_speech_and_appeal_manual_approval() ->
                 "/v1/webhooks/ivr",
                 json={
                     "session_id": "sess-ivr-voice-real-001",
-                    "originating_phone_number": "+919812099222",
+                    "originating_phone_number": SEEDED_HARPREET_PHONE,
                     "audio_recording_url": audio_url,
                     "audio_duration_seconds": 6,
                     "sample_rate_hz": 8000,
@@ -985,7 +1064,19 @@ async def test_payment_callback_endpoint_enforces_bearer_token_401_and_200(
     monkeypatch.setenv("CARRIER_BEARER_TOKEN", TEST_BEARER_TOKEN)
     monkeypatch.setenv("CASEWORKER_API_TOKEN", TEST_CASEWORKER_TOKEN)
 
-    fastapi_app = create_public_agent_http_app(database_url="sqlite:///:memory:")
+    fake_store = build_default_fake_sovereign_registry_store(pepper_secret=TEST_PEPPER_SECRET)
+    _seed_test_farmer(
+        fake_store,
+        phone_number="+919812055555",
+        district="Karnal",
+        crop_name="Wheat",
+        survey_number="45/1B",
+        land_record_key="LAND-REC-2004",
+    )
+    fastapi_app = create_public_agent_http_app(
+        database_url="sqlite:///:memory:",
+        fake_registry_store=fake_store,
+    )
     valid_carrier_headers = {"Authorization": f"Bearer {TEST_BEARER_TOKEN}"}
     async with AsyncClient(
         transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
@@ -1366,7 +1457,20 @@ async def test_prometheus_metrics_endpoint_auth_and_telemetry_counters(
     monkeypatch.setenv("CASEWORKER_API_TOKEN", TEST_CASEWORKER_TOKEN)
     monkeypatch.delenv("CARRIER_BEARER_TOKEN", raising=False)
 
-    fastapi_app = create_public_agent_http_app(database_url="sqlite:///:memory:")
+    duplicate_phone = "+919877700001"
+    fake_store = build_default_fake_sovereign_registry_store(pepper_secret=TEST_PEPPER_SECRET)
+    _seed_test_farmer(
+        fake_store,
+        phone_number=duplicate_phone,
+        district="Karnal",
+        crop_name="Wheat",
+        survey_number="45/1B",
+        land_record_key="LAND-REC-2004",
+    )
+    fastapi_app = create_public_agent_http_app(
+        database_url="sqlite:///:memory:",
+        fake_registry_store=fake_store,
+    )
     async with AsyncClient(
         transport=ASGITransport(app=fastapi_app), base_url=BASE_TEST_URL
     ) as client:
@@ -1381,7 +1485,6 @@ async def test_prometheus_metrics_endpoint_auth_and_telemetry_counters(
             assert unauthorized.json()["status"] == HTTPStatus.UNAUTHORIZED
 
         # 2. Exercise AUTO_APPROVE, AUTO_REJECT (duplicate), and adversarial ROUTE_FOR_MANUAL_REVIEW
-        duplicate_phone = "+919877700001"
         ussd_first = await client.post(
             "/v1/webhooks/ussd",
             json={
@@ -1479,7 +1582,7 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             ledger_persistence_service=persistence_service,
             enable_sandbox_ui=True,
         )
-        farmer_phone = "+919812099445"
+        farmer_phone = SEEDED_HARPREET_PHONE
 
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
@@ -1502,7 +1605,7 @@ async def test_e2e_strict_sandbox_no_claim_status_typo_reprompt_and_unregistered
             status_text = status_body["outbound_notification"]["formatted_message"]
             assert "No active crop loss relief claim was found" in status_text
             assert "registered mobile number" in status_text
-            assert "••••••9445" in status_text
+            assert "••••••4102" in status_text
             assert farmer_phone not in status_text
             assert ", Kharif" not in status_text
             assert "Please provide your *district*" not in status_text
@@ -1672,7 +1775,7 @@ async def test_e2e_strict_sandbox_blocks_emoji_xss_cross_district_and_unregister
                 "/v1/webhooks/whatsapp",
                 json={
                     "session_id": "sess-strict-xdist-007",
-                    "originating_phone_number": "+919812099448",
+                    "originating_phone_number": SEEDED_RAJESH_PHONE,
                     "channel_message_id": "wamid.strict.xdist1",
                     "payload_type": "text",
                     "text_body": "District Pune, Wheat crop damaged, survey 45/1B",
@@ -1707,6 +1810,14 @@ async def test_e2e_strict_sandbox_blocks_emoji_xss_cross_district_and_unregister
                 assert turn_response.json()["requires_reprompt"] is True
 
             # 4. Strict USSD rejects unregistered parcel '445' and approves aligned '1*2*101'
+            _seed_test_farmer(
+                server.fake_registry_store,
+                phone_number="+919812099450",
+                district="Karnal",
+                crop_name="Wheat",
+                survey_number="45/1B",
+                land_record_key="LAND-REC-2004",
+            )
             ussd_unregistered = await client.post(
                 "/v1/webhooks/ussd",
                 json={
@@ -1766,6 +1877,16 @@ async def test_e2e_malformed_json_returns_400_and_officer_approval_preserves_par
 
             # 2. Pending DCS plot -> Officer MANUAL_APPROVE -> NPCI SUCCESS -> Status '2'
             farmer_phone = "+919812099451"
+            _seed_test_farmer(
+                server.fake_registry_store,
+                phone_number=farmer_phone,
+                district="Karnal",
+                crop_name="Paddy",
+                survey_number="DCS-PLOT-PENDING-202",
+                survey_status=CropVerificationStatus.PENDING_SURVEY,
+                verification_confidence=0.70,
+                crop_loss_percentage=None,
+            )
             pending_response = await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -1849,7 +1970,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
         ) as client:
             # 1. Wrong Khasra '444' -> reply only '104/2' -> carries Sangrur+Rice & AUTO_APPROVEs
-            phone_khasra = "+919812099501"
+            phone_khasra = SEEDED_HARPREET_PHONE
             rej_khasra = await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -1889,7 +2010,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
             )
 
             # 2. Wrong Crop 'Cotton' -> reply only 'rice' -> carries Karnal+45/1B & AUTO_APPROVEs
-            phone_crop = "+919812099502"
+            phone_crop = SEEDED_RAJESH_PHONE
             await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -1917,7 +2038,7 @@ async def test_e2e_targeted_single_field_correction_after_rejection(
             )
 
             # 3. Wrong District 'Sangrur' -> reply only 'Pune' -> carries Onion+124/2A & approves
-            phone_dist = "+919812099503"
+            phone_dist = SEEDED_SUNITA_PHONE
             await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -1959,7 +2080,7 @@ async def test_e2e_start_from_scratch_clears_saved_slots_mid_flow_and_after_reje
             ledger_persistence_service=persistence_service,
             enable_sandbox_ui=True,
         )
-        phone = "+919812099504"
+        phone = SEEDED_HARPREET_PHONE
         sess = "sess-midflow-restart-1"
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
@@ -2025,7 +2146,7 @@ async def test_e2e_start_from_scratch_clears_saved_slots_mid_flow_and_after_reje
             }
 
             # Post-rejection '1' -> 'sangrur' must NOT resurrect old rejected Wheat/444!
-            post_rej_phone = "+919812099505"
+            post_rej_phone = SEEDED_RAJESH_PHONE
             rej_resp = await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -2109,7 +2230,7 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
             transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
         ) as client:
             # 1. SMS & WhatsApp comma-separated shorthand 'Karnal, Dhan, 45/1B' -> AUTO_APPROVE
-            sms_phone = "+919812099601"
+            sms_phone = SEEDED_RAJESH_PHONE
             sms_ok = await client.post(
                 "/v1/webhooks/sms",
                 headers={"X-Language-Locale": "hi-IN"},
@@ -2193,7 +2314,7 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
             assert "❌" not in dup_text
 
             # 2. Agronomic accuracy: Wheat (Rabi) on Sangrur 104/2 in Kharif -> INELIGIBLE_CROP_TYPE
-            wheat_phone = "+919812099602"
+            wheat_phone = SEEDED_HARPREET_PHONE
             wheat_rej = await client.post(
                 "/v1/webhooks/whatsapp",
                 json={
@@ -2249,7 +2370,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
                 headers={"X-Language-Locale": "hi-IN"},
                 json={
                     "session_id": "sess-r6-ussd-01",
-                    "originating_phone_number": "+919812099603",
+                    "originating_phone_number": SEEDED_HARPREET_PHONE,
                     "ussd_service_code": "*147#",
                     "ussd_user_digit_selection": "1*1*1*445",
                     "received_at": datetime.now(UTC).isoformat(),
@@ -2260,7 +2381,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
             assert "Karnal" not in ussd_text
 
             # 2. IVR Voice parity: bare 'Sangrur' & '104/2' targeted corrections
-            ivr_phone = "+919812099604"
+            ivr_phone = SEEDED_HARPREET_PHONE
 
             async def upload_clip(spoken: str) -> str:
                 upload_resp = await client.post(
@@ -2295,7 +2416,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
             )
 
             # 3. Enriched Officer HITL Queue evidence & preserved status review reason
-            hitl_phone = "+919812099605"
+            hitl_phone = SEEDED_RAJESH_PHONE
             await client.post(
                 "/v1/webhooks/whatsapp",
                 headers={"X-Language-Locale": "hi-IN"},
@@ -2333,7 +2454,7 @@ async def test_e2e_ivr_voice_parity_ussd_district_and_enriched_officer_evidence(
             assert "डिजिटल फसल सर्वेक्षण अभी लंबित है" in hitl_status_text
 
             # 4. Multi-claim status lookup returns ALL claims for that mobile across attempts
-            multi_phone = "+919812099606"
+            multi_phone = SEEDED_SUNITA_PHONE
             await client.post(
                 "/v1/webhooks/whatsapp",
                 headers={"X-Language-Locale": "hi-IN"},
@@ -2400,7 +2521,7 @@ async def test_e2e_bilingual_whatsapp_cards_and_devanagari_auto_detection(
                 headers={"X-Language-Locale": "en-IN"},
                 json={
                     "session_id": "sess-bi-dev-1",
-                    "originating_phone_number": "+919812099701",
+                    "originating_phone_number": SEEDED_HARPREET_PHONE,
                     "channel_message_id": "wamid.bi.dev1",
                     "payload_type": "text",
                     "text_body": "बरनाला, गेहूं, खसरा 432",
@@ -2422,7 +2543,7 @@ async def test_e2e_bilingual_whatsapp_cards_and_devanagari_auto_detection(
                 headers={"X-Language-Locale": "en-IN"},
                 json={
                     "session_id": "sess-bi-en-1",
-                    "originating_phone_number": "+919812099702",
+                    "originating_phone_number": SEEDED_RAJESH_PHONE,
                     "channel_message_id": "wamid.bi.en1",
                     "payload_type": "text",
                     "text_body": "Barnala, Wheat, 432",

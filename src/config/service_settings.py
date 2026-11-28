@@ -51,7 +51,6 @@ __all__ = [
     "get_enable_sandbox_ui",
     "get_enable_vc_proof_verification",
     "get_environment",
-    "get_fake_sovereign_registry_mode",
     "get_identity_api_key",
     "get_identity_endpoint",
     "get_max_audio_payload_bytes",
@@ -384,42 +383,13 @@ def get_max_audio_payload_bytes() -> int:
     return parsed_limit
 
 
-def get_fake_sovereign_registry_mode() -> bool:
-    """Returns whether stateful Fake Sovereign Registries enforce ownership, loss %, and seeding.
-
-    Reads the optional 'FAKE_SOVEREIGN_REGISTRY_MODE' boolean environment variable and defaults
-    to False for backward compatibility with synthetic unit tests. Enabled by default in the
-    interactive sandbox launcher so claims run against swappable Fake Farmer, Cadastral Land
-    (with owner binding), DCS + WINDS + >=33% Girdawari loss, Policy Gazette, and NPCI Bank
-    Seeding registries.
-
-    Raises:
-        ServiceConfigurationError: If 'FAKE_SOVEREIGN_REGISTRY_MODE' is not a valid boolean.
-    """
-    raw_flag = os.getenv("FAKE_SOVEREIGN_REGISTRY_MODE")
-    if raw_flag is None or not raw_flag.strip():
-        return False
-
-    normalized_flag = raw_flag.strip().lower()
-    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
-        return True
-    if normalized_flag in _FALSY_BOOLEAN_VALUES:
-        return False
-
-    raise ServiceConfigurationError(
-        "Environment variable 'FAKE_SOVEREIGN_REGISTRY_MODE' has invalid boolean value "
-        f"'{raw_flag.strip()}'.",
-        service_name="agristack_sandbox",
-    )
-
-
 def get_sandbox_strict_registry_mode() -> bool:
-    """Returns whether offline mock DPI registries fail closed on unseeded parcels and crops.
+    """Returns whether sandbox SLM/USSD intake enforces strict parsing without synthetic defaults.
 
     Reads the optional 'SANDBOX_STRICT_REGISTRY_MODE' boolean environment variable and defaults
     to False for backward compatibility with unit tests and synthetic replay benchmarks. The
-    interactive sandbox launcher enables strict mode by default so unregistered parcels (such as
-    random Khasra numbers) reject or escalate realistically instead of auto-approving.
+    interactive sandbox launcher enables strict mode by default so unrecognized chatter and
+    unknown USSD parcel codes do not synthesize fallback claims.
 
     Raises:
         ServiceConfigurationError: If 'SANDBOX_STRICT_REGISTRY_MODE' is not a valid boolean.
@@ -442,7 +412,7 @@ def get_sandbox_strict_registry_mode() -> bool:
 
 
 def get_sandbox_async_settlement() -> bool:
-    """Returns whether MockPaymentRailService leaves initial disbursements PENDING for async NPCI.
+    """Returns whether FakePaymentRailService leaves initial disbursements PENDING for async NPCI.
 
     Reads the optional 'SANDBOX_ASYNC_SETTLEMENT' boolean environment variable and defaults to
     False for backward compatibility with existing unit tests. Enabled by the interactive sandbox

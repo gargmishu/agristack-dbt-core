@@ -1,7 +1,7 @@
 """Integration tests for Opt-In W3C Verifiable Credential Gate-3 Flow & Zero SQL VC Persistence.
 
-Verifies end-to-end across ClaimOrchestrator, ClaimAdjudicator, IdentityVerificationService,
-LandRegistryService, and SQLite LedgerPersistenceService that:
+Verifies end-to-end across ClaimOrchestrator, ClaimAdjudicator, FakeFarmerRegistryService,
+FakeLandRegistryService, and SQLite LedgerPersistenceService that:
 1. Valid selective-disclosure proofs (`is_verified_adult_farmer` + `is_entitled_to_land_parcel`)
    approve eligible claims without exposing raw VC identity or 7/12 land title attributes.
 2. Expired, revoked, and tampered proofs fail closed to `AUTO_REJECT` with deterministic
@@ -34,10 +34,11 @@ from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
 from src.orchestrator import ClaimAdjudicator, ClaimOrchestrator
 from src.services.dpi import (
-    MockIdentityVerificationService,
-    MockLandRegistryService,
-    MockVerifiableCredentialVerifier,
-    build_mock_selective_disclosure_proof,
+    FakeFarmerRegistryService,
+    FakeLandRegistryService,
+    FakeSovereignRegistryStore,
+    FakeVerifiableCredentialVerifier,
+    build_fake_selective_disclosure_proof,
 )
 from src.services.persistence import LedgerPersistenceService
 
@@ -75,15 +76,26 @@ def _build_intake_and_entities(
 def _build_vc_orchestrator(
     database_path: Path,
 ) -> tuple[ClaimOrchestrator, LedgerPersistenceService]:
-    verifier = MockVerifiableCredentialVerifier()
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=_FARMER_HMAC_DIGEST,
+        farmer_id="AGRI-VC-9001",
+        survey_number=_SURVEY_NUMBER,
+        district="Karnal",
+        crop_name="Wheat",
+        season="KHARIF-2026",
+    )
+    verifier = FakeVerifiableCredentialVerifier()
     adjudicator = ClaimAdjudicator(
-        identity_service=MockIdentityVerificationService(vc_verifier=verifier),
-        land_service=MockLandRegistryService(vc_verifier=verifier),
+        identity_service=FakeFarmerRegistryService(store, vc_verifier=verifier),
+        land_service=FakeLandRegistryService(store, vc_verifier=verifier),
+        fake_registry_store=store,
     )
     persistence = LedgerPersistenceService(database_url=f"sqlite:///{database_path}")
     orchestrator = ClaimOrchestrator(
         claim_adjudicator=adjudicator,
         ledger_persistence_service=persistence,
+        fake_registry_store=store,
     )
     return orchestrator, persistence
 
@@ -94,13 +106,13 @@ async def test_vc_selective_disclosure_approves_valid_proofs_and_persists_zero_v
 ) -> None:
     database_path = tmp_path / "vc_zero_persistence.db"
     orchestrator, persistence = _build_vc_orchestrator(database_path)
-    identity_proof = build_mock_selective_disclosure_proof(
+    identity_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_FARMER_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
         credential_id="urn:uuid:vc-ephemeral-farmer-9001",
         issuer_did="did:web:inji.mosip.gov.in",
     )
-    land_proof = build_mock_selective_disclosure_proof(
+    land_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_FARMER_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id=_SURVEY_NUMBER,
@@ -161,11 +173,11 @@ async def test_vc_selective_disclosure_rejects_expired_revoked_and_tampered_proo
     now = datetime.now(UTC)
     database_path = tmp_path / "vc_rejections.db"
     orchestrator, persistence = _build_vc_orchestrator(database_path)
-    valid_identity = build_mock_selective_disclosure_proof(
+    valid_identity = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_FARMER_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
     )
-    valid_land = build_mock_selective_disclosure_proof(
+    valid_land = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_FARMER_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id=_SURVEY_NUMBER,
@@ -173,7 +185,7 @@ async def test_vc_selective_disclosure_rejects_expired_revoked_and_tampered_proo
 
     try:
         # 1. Expired identity VC -> AUTO_REJECT (IDENTITY_NOT_VERIFIED)
-        expired_identity = build_mock_selective_disclosure_proof(
+        expired_identity = build_fake_selective_disclosure_proof(
             subject_tokenized_id=_FARMER_HMAC_DIGEST,
             predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
             issued_at=now - timedelta(days=20),
@@ -194,7 +206,7 @@ async def test_vc_selective_disclosure_rejects_expired_revoked_and_tampered_proo
         )
 
         # 2. Revoked land VC -> AUTO_REJECT (LAND_RECORD_NOT_FOUND)
-        revoked_land = build_mock_selective_disclosure_proof(
+        revoked_land = build_fake_selective_disclosure_proof(
             subject_tokenized_id=_FARMER_HMAC_DIGEST,
             predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
             scoped_land_record_id=_SURVEY_NUMBER,
@@ -215,7 +227,7 @@ async def test_vc_selective_disclosure_rejects_expired_revoked_and_tampered_proo
         )
 
         # 3. Tampered identity VC -> AUTO_REJECT (IDENTITY_NOT_VERIFIED)
-        tampered_identity = build_mock_selective_disclosure_proof(
+        tampered_identity = build_fake_selective_disclosure_proof(
             subject_tokenized_id=_FARMER_HMAC_DIGEST,
             predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
             tampered=True,

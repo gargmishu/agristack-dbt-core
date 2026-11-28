@@ -8,15 +8,30 @@ from src.data_models.common import (
 )
 from src.data_models.raw_ingress import WhatsAppIngressPayload
 from src.gateway import IngestionFirewall, RateLimiter, ZeroTrustIdentityTokenizer
+from src.orchestrator import ClaimOrchestrator
 from src.public_agent import IntakeEntityExtractor, PublicAgentApi
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
+
+
+def _build_seeded_orchestrator(phone_number: str, pepper_secret: str) -> ClaimOrchestrator:
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier(phone_number, pepper_secret),
+        farmer_id="AGRI-API-001",
+        survey_number="101/2",
+        district="Meerut",
+        crop_name="Wheat",
+    )
+    return ClaimOrchestrator(fake_registry_store=store)
 
 
 @pytest.mark.asyncio
 async def test_public_agent_api_process_raw_ingress_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", "test_pepper_public_agent_123")
-    api = PublicAgentApi()
+    pepper = "test_pepper_public_agent_123"
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", pepper)
+    api = PublicAgentApi(orchestrator=_build_seeded_orchestrator("+919876543210", pepper))
     raw_whatsapp = WhatsAppIngressPayload(
         session_id="sess_e2e_100",
         originating_phone_number="+919876543210",
@@ -70,8 +85,9 @@ async def test_public_agent_api_process_raw_ingress_reprompt(
 
 @pytest.mark.asyncio
 async def test_public_agent_api_process_raw_ingress_e2e(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", "test_pepper_public_agent_123")
-    api = PublicAgentApi()
+    pepper = "test_pepper_public_agent_123"
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", pepper)
+    api = PublicAgentApi(orchestrator=_build_seeded_orchestrator("+919876543210", pepper))
     raw_whatsapp = WhatsAppIngressPayload(
         session_id="sess_raw_200",
         originating_phone_number="+919876543210",
@@ -113,9 +129,13 @@ async def test_public_agent_api_with_custom_firewall_injection() -> None:
 async def test_public_agent_api_with_custom_extractor_injection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", "test_pepper_public_agent_123")
+    pepper = "test_pepper_public_agent_123"
+    monkeypatch.setenv("AGRISTACK_PEPPER_SECRET", pepper)
     custom_extractor = IntakeEntityExtractor()
-    api = PublicAgentApi(extractor=custom_extractor)
+    api = PublicAgentApi(
+        extractor=custom_extractor,
+        orchestrator=_build_seeded_orchestrator("+919876543210", pepper),
+    )
     raw_whatsapp = WhatsAppIngressPayload(
         session_id="sess_custom_ext_1",
         originating_phone_number="+919876543210",

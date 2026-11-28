@@ -36,6 +36,7 @@ from src.data_models.raw_ingress import (
 from src.gateway import IngestionFirewall
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
 from src.services.persistence import LedgerPersistenceService
 
 PILOT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
@@ -207,6 +208,34 @@ def _print_audit_reports(persistence_service: LedgerPersistenceService) -> None:
     print(f"{'=' * BANNER_WIDTH}\n")
 
 
+def _build_pilot_fake_registry_store() -> FakeSovereignRegistryStore:
+    """Seeds the three pilot simulation farmers and their owned parcels in the Fake DPI store."""
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier("+919812011111"),
+        farmer_id="AGRI-PILOT-001",
+        survey_number="124/2A",
+        district="Pune",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier("+919812022222"),
+        farmer_id="AGRI-PILOT-002",
+        survey_number="45/1B",
+        land_record_key="LAND-REC-2004",
+        district="Karnal",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier("+919876543210"),
+        farmer_id="AGRI-PILOT-003",
+        survey_number="104/2B",
+        district="Karnal",
+        crop_name="Wheat",
+    )
+    return store
+
+
 async def run_pilot_simulation() -> None:
     """Executes the 4-scenario single-district pilot simulation and prints the CAG audit report."""
     os.environ.setdefault("AGRISTACK_PEPPER_SECRET", PILOT_PEPPER_SECRET)
@@ -215,7 +244,11 @@ async def run_pilot_simulation() -> None:
 
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:
-        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        fake_store = _build_pilot_fake_registry_store()
+        orchestrator = ClaimOrchestrator(
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=fake_store,
+        )
         firewall = IngestionFirewall.from_env()
         public_agent = PublicAgentApi(orchestrator=orchestrator, firewall=firewall)
 

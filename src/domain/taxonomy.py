@@ -199,6 +199,7 @@ CANONICAL_DISTRICT_ALIASES: Final[dict[str, str]] = {
     "पुणे": "pune",
     "nashik": "nashik",
     "नाशिक": "nashik",
+    "नासिक": "nashik",
     "barabanki": "barabanki",
     "बाराबंकी": "barabanki",
     "barnala": "barnala",

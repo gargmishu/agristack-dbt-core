@@ -8,8 +8,9 @@ Financial states move strictly forward (`PENDING` -> `INITIATED` -> `SUCCESS`/`F
 Reversion is strictly forbidden to prevent double-payouts.
 
 In production environments, enforces live HTTPS communication via LivePaymentRailService with
-strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockPaymentRailService provides deterministic simulation for offline testing.
+strict fail-fast configuration and fail-closed error handling (no fake fallback).
+In non-production, FakePaymentRailService provides stateful in-memory NPCI APBS / PFMS
+clearing simulation backed by FakeSovereignRegistryStore.
 
 See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 2.2 & 3.3)
 See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.4)
@@ -18,7 +19,6 @@ See: roadmap.md (Phase 2 Step 2.2 Service Abstractions)
 """
 
 import logging
-from datetime import UTC, datetime
 from typing import Any, Final, Protocol, Self
 
 from httpx import AsyncClient
@@ -26,16 +26,14 @@ from httpx import AsyncClient
 from src.config.service_settings import (
     get_payment_api_key,
     get_payment_endpoint,
-    get_sandbox_async_settlement,
     is_production,
 )
-from src.data_models.common import DisbursementStatus
 from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.governance import GovernanceOutcomePayload
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    MOCK_PAYMENT_FAIL_TRIGGER,
-    MOCK_PAYMENT_FAILURE_REASON,
+from src.services.dpi.fake_sovereign_registry import (
+    FakePaymentRailService,
+    FakeSovereignRegistryStore,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -47,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "LivePaymentRailService",
-    "MockPaymentRailService",
     "PaymentRailService",
     "create_payment_rail_service",
 ]
@@ -168,60 +165,14 @@ class LivePaymentRailService:
             ) from error
 
 
-class MockPaymentRailService:
-    """Deterministic local payment clearing simulation for offline testing."""
-
-    async def initiate_disbursement(
-        self, outcome: GovernanceOutcomePayload
-    ) -> DisbursementCallbackPayload | None:
-        """Simulates payment clearing with deterministic transaction ID rules."""
-        if outcome.disbursement_txn_id is None:
-            logger.debug(
-                "Skipping payment clearing for session=%s: disbursement_txn_id is None",
-                outcome.session_id,
-            )
-            return None
-
-        logger.info(
-            "Mock payment clearing for session=%s, txn=%s",
-            outcome.session_id,
-            outcome.disbursement_txn_id,
-        )
-
-        if MOCK_PAYMENT_FAIL_TRIGGER in str(outcome.disbursement_txn_id).upper():
-            status = DisbursementStatus.FAILED
-            failure_reason = MOCK_PAYMENT_FAILURE_REASON
-            bank_reference_id = f"NPCI-REJ-{str(outcome.disbursement_txn_id)[-6:]}"
-            logger.warning(
-                "Payment clearing failed for session=%s, txn=%s, reason=%s",
-                outcome.session_id,
-                outcome.disbursement_txn_id,
-                failure_reason,
-            )
-        elif get_sandbox_async_settlement():
-            status = DisbursementStatus.PENDING
-            failure_reason = None
-            bank_reference_id = f"NPCI-QUEUED-{str(outcome.disbursement_txn_id)[-6:]}"
-        else:
-            status = DisbursementStatus.SUCCESS
-            failure_reason = None
-            bank_reference_id = f"NPCI-UTR-{str(outcome.disbursement_txn_id)[-6:]}"
-
-        return DisbursementCallbackPayload(
-            disbursement_txn_id=outcome.disbursement_txn_id,
-            bank_reference_id=bank_reference_id,
-            disbursement_status=status,
-            cleared_at=datetime.now(UTC),
-            failure_reason_code=failure_reason,
-        )
-
-
-def create_payment_rail_service(
+def create_payment_rail_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_PAYMENT_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    *,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> PaymentRailService:
     """Factory creating appropriate payment rail service implementation based on environment.
 
@@ -230,11 +181,9 @@ def create_payment_rail_service(
        constructs LivePaymentRailService via environment settings, failing fast if credentials
        are missing.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
-       constructs LivePaymentRailService targeting those coordinates (useful for local WireMock,
-       stub proxies, or partial sandbox integration without enforcing production invariants).
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed
-       (even if present in environment variables), returns MockPaymentRailService to
-       guarantee offline test isolation for local development and CI pipelines.
+       constructs LivePaymentRailService targeting those coordinates.
+    3. Offline Fake Registry: Otherwise returns stateful FakePaymentRailService backed by
+       FakeSovereignRegistryStore.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -253,4 +202,4 @@ def create_payment_rail_service(
             timeout_seconds=timeout_seconds,
         )
 
-    return MockPaymentRailService()
+    return FakePaymentRailService(store=store)

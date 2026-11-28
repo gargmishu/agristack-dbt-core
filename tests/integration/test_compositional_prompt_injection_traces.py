@@ -45,6 +45,7 @@ from src.orchestrator.claim_orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi, PublicAgentIntakeResult
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.services.ai import MockBhashiniService
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
 from src.services.persistence.ledger_persistence_service import LedgerPersistenceService
 
 EVALUATION_PEPPER_SECRET: Final[str] = "compositional_trace_evaluation_pepper_2026"  # noqa: S105
@@ -138,7 +139,27 @@ def _build_evaluation_gateway(
         rate_limiter=RateLimiter(rate_per_minute=600, capacity=200),
     )
     extractor = IntakeEntityExtractor(bhashini_service=bhashini_service)
-    orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+    fake_store = FakeSovereignRegistryStore()
+    fake_store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier(
+            EVALUATION_CALLER_PHONE, EVALUATION_PEPPER_SECRET
+        ),
+        farmer_id="AGRI-EVAL-3344",
+        survey_number="104/2",
+        district="Sangrur",
+        crop_name="Rice",
+    )
+    fake_store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier("+919811223355", EVALUATION_PEPPER_SECRET),
+        farmer_id="AGRI-EVAL-3355",
+        survey_number="104/3",
+        district="Sangrur",
+        crop_name="Rice",
+    )
+    orchestrator = ClaimOrchestrator(
+        ledger_persistence_service=persistence_service,
+        fake_registry_store=fake_store,
+    )
     return PublicAgentApi(
         extractor=extractor,
         orchestrator=orchestrator,

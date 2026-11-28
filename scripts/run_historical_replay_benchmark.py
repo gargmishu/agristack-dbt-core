@@ -40,6 +40,7 @@ from sqlalchemy import text
 from src.data_models.common import (
     ApplicationIntent,
     ChannelType,
+    CropVerificationStatus,
     DomainEntities,
     DomainEntityKey,
     GovernanceAction,
@@ -59,6 +60,7 @@ from src.orchestrator.claim_orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
 from src.services.ai.bhashini_service import MockBhashiniService
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
 from src.services.persistence import LedgerPersistenceService
 
 BENCHMARK_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
@@ -632,7 +634,14 @@ async def _execute_replay_against_sqlite(
                     sanitized_transcript=record.text_body,
                 )
 
-        orchestrator = ClaimOrchestrator(ledger_persistence_service=persistence_service)
+        fake_store = _seed_fake_registry_for_replay(
+            replay_records=replay_records,
+            active_season=active_season,
+        )
+        orchestrator = ClaimOrchestrator(
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=fake_store,
+        )
         firewall = IngestionFirewall.from_env()
         extractor = IntakeEntityExtractor(bhashini_service=bhashini_service)
         public_agent = PublicAgentApi(
@@ -791,7 +800,7 @@ def _append_valid_and_pii_claims(
                 phone=phone,
                 district=_VALID_DISTRICTS[index % len(_VALID_DISTRICTS)],
                 crop=_VALID_CROPS[index % len(_VALID_CROPS)],
-                survey=f"{100 + (index % 800)}/{1 + (index % 9)}A",
+                survey=f"{100 + sequence_number}/{1 + (index % 9)}A",
             )
         )
         sequence_number += 1
@@ -806,7 +815,7 @@ def _append_valid_and_pii_claims(
         )
         district = _VALID_DISTRICTS[index % len(_VALID_DISTRICTS)]
         crop = _VALID_CROPS[index % len(_VALID_CROPS)]
-        survey = f"{200 + (index % 500)}/{1 + (index % 5)}B"
+        survey = f"{200 + sequence_number}/{1 + (index % 5)}B"
         channel = ChannelType.WHATSAPP if index % 2 == 0 else ChannelType.SMS
         records.append(
             ReplayClaimRecord(
@@ -835,13 +844,14 @@ def _append_escalation_and_mismatch_claims(
 ) -> int:
     """Appends manual-review escalation claims and crop/WINDS weather mismatch claims."""
     sequence_number = start_sequence
-    escalation_plots = (
-        ("DCS-PLOT-PENDING-202", "Wheat"),
-        ("DCS-PLOT-LOWCONF-404", "Wheat"),
-        ("DCS-PLOT-DISPUTED-303", "Cotton"),
+    escalation_templates = (
+        ("DCS-PLOT-PENDING", "Wheat"),
+        ("DCS-PLOT-LOWCONF", "Wheat"),
+        ("DCS-PLOT-DISPUTED", "Cotton"),
     )
     for index in range(escalation_count):
-        plot_id, crop = escalation_plots[index % len(escalation_plots)]
+        plot_prefix, crop = escalation_templates[index % len(escalation_templates)]
+        plot_id = f"{plot_prefix}-{sequence_number}"
         district = _VALID_DISTRICTS[index % len(_VALID_DISTRICTS)]
         records.append(
             ReplayClaimRecord(
@@ -859,6 +869,7 @@ def _append_escalation_and_mismatch_claims(
         district = _VALID_DISTRICTS[index % len(_VALID_DISTRICTS)]
         channel = ChannelType.WHATSAPP if index % 2 == 0 else ChannelType.SMS
         if index % 2 == 0:
+            paddy_plot_id = f"DCS-PLOT-PADDY-{sequence_number}"
             records.append(
                 ReplayClaimRecord(
                     session_id=f"sess-replay-{sequence_number:05d}",
@@ -866,13 +877,11 @@ def _append_escalation_and_mismatch_claims(
                     originating_phone_number=_format_synthetic_phone(sequence_number),
                     scenario_category="crop_or_weather_mismatch",
                     language_locale=LanguageLocale.HINDI,
-                    text_body=(
-                        f"District {district}, Wheat crop damaged, survey DCS-PLOT-PADDY-101"
-                    ),
+                    text_body=(f"District {district}, Wheat crop damaged, survey {paddy_plot_id}"),
                 )
             )
         else:
-            survey = f"{300 + (index % 400)}/2C"
+            survey = f"{300 + sequence_number}/2C"
             records.append(
                 ReplayClaimRecord(
                     session_id=f"sess-replay-{sequence_number:05d}",
@@ -1220,6 +1229,107 @@ def _compute_percentile(sorted_values: list[float], percentile: float) -> float:
     return sorted_values[min(rank - 1, len(sorted_values) - 1)]
 
 
+_REPLAY_TEXT_DISTRICT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\bdistrict\s+([A-Za-z]+)", re.IGNORECASE
+)
+_REPLAY_TEXT_CROP_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b([A-Za-z]+)\s+crop\s+damaged\b", re.IGNORECASE
+)
+_REPLAY_TEXT_SURVEY_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\bsurvey\s+([A-Za-z0-9/_-]+)", re.IGNORECASE
+)
+
+
+def _extract_seed_parcel_for_replay_record(
+    record: ReplayClaimRecord,
+) -> tuple[str, str, str, str | None] | None:
+    """Extracts (district, crop, survey, taluka) to seed a replay record in Fake DPI store."""
+    if record.scenario_category in {"adversarial_injection", "duplicate_attempt"}:
+        return None
+
+    district = ""
+    crop = ""
+    survey = ""
+    taluka: str | None = None
+    if record.structured_entities is not None:
+        district = str(record.structured_entities.get(DomainEntityKey.DISTRICT, "")).strip()
+        crop = str(record.structured_entities.get(DomainEntityKey.CROP_NAME, "")).strip()
+        survey = str(record.structured_entities.get(DomainEntityKey.SURVEY_NUMBER, "")).strip()
+        taluka = str(record.structured_entities.get(DomainEntityKey.TALUKA, "")).strip() or None
+    elif record.channel_type == ChannelType.USSD:
+        parsed = IntakeEntityExtractor._parse_structured_menu_input(  # noqa: SLF001
+            record.ussd_user_digit_selection
+        )
+        district = str(parsed.domain_entities.get(DomainEntityKey.DISTRICT, "")).strip()
+        crop = str(parsed.domain_entities.get(DomainEntityKey.CROP_NAME, "")).strip()
+        survey = str(parsed.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "")).strip()
+    else:
+        district_match = _REPLAY_TEXT_DISTRICT_PATTERN.search(record.text_body)
+        crop_match = _REPLAY_TEXT_CROP_PATTERN.search(record.text_body)
+        survey_match = _REPLAY_TEXT_SURVEY_PATTERN.search(record.text_body)
+        if district_match and crop_match and survey_match:
+            district = district_match.group(1).strip()
+            crop = crop_match.group(1).strip()
+            survey = survey_match.group(1).strip()
+
+    if district and crop and survey:
+        return district, crop, survey, taluka
+    return None
+
+
+def _seed_fake_registry_for_replay(
+    *,
+    replay_records: list[ReplayClaimRecord],
+    active_season: str,
+) -> FakeSovereignRegistryStore:
+    """Seeds FakeSovereignRegistryStore with realistic farmers, parcels, DCS, and policy state."""
+    store = FakeSovereignRegistryStore()
+    for index, record in enumerate(replay_records, start=1):
+        extracted = _extract_seed_parcel_for_replay_record(record)
+        if extracted is None:
+            continue
+        district, claimed_crop, survey, taluka = extracted
+        citizen_token = tokenize_citizen_identifier(record.originating_phone_number)
+        upper_survey = survey.upper()
+
+        survey_status = CropVerificationStatus.VERIFIED
+        confidence = 0.96
+        loss_pct: float | None = 45.0
+        sown_crop = claimed_crop
+        if "PENDING" in upper_survey:
+            survey_status = CropVerificationStatus.PENDING_SURVEY
+            confidence = 0.70
+            loss_pct = None
+        elif "DISPUTED" in upper_survey:
+            survey_status = CropVerificationStatus.DISPUTED
+            confidence = 0.65
+            loss_pct = None
+        elif "LOWCONF" in upper_survey:
+            confidence = 0.72
+            loss_pct = 42.0
+        elif "PADDY" in upper_survey:
+            sown_crop = "Paddy"
+
+        if taluka and "NO_CALAMITY_BLOCK" in taluka.upper():
+            store.mark_winds_block_dry(taluka)
+
+        if store.lookup_parcel(survey, district=district) is not None:
+            continue
+        store.register_eligible_farmer_bundle(
+            tokenized_citizen_id=citizen_token,
+            farmer_id=f"AGRI-REPLAY-{index:05d}",
+            survey_number=survey,
+            district=district,
+            crop_name=sown_crop,
+            taluka=taluka or "Sadar",
+            season=active_season,
+            survey_status=survey_status,
+            verification_confidence=confidence,
+            crop_loss_percentage=loss_pct,
+        )
+    return store
+
+
 def _apply_benchmark_environment(*, active_season: str) -> dict[str, str | None]:
     """Applies isolated offline benchmark env overrides and returns prior values for restore."""
     managed_keys = (
@@ -1228,6 +1338,7 @@ def _apply_benchmark_environment(*, active_season: str) -> dict[str, str | None]
         "RATE_LIMIT_PER_MINUTE",
         "RATE_LIMIT_CAPACITY",
         "ACTIVE_CROP_SEASON",
+        "SANDBOX_STRICT_REGISTRY_MODE",
     )
     saved_env = {key: os.environ.get(key) for key in managed_keys}
     os.environ["ENVIRONMENT"] = "development"
@@ -1235,6 +1346,7 @@ def _apply_benchmark_environment(*, active_season: str) -> dict[str, str | None]
     os.environ["RATE_LIMIT_PER_MINUTE"] = "100000"
     os.environ["RATE_LIMIT_CAPACITY"] = "10000"
     os.environ["ACTIVE_CROP_SEASON"] = active_season
+    os.environ["SANDBOX_STRICT_REGISTRY_MODE"] = "true"
     return saved_env
 
 

@@ -661,7 +661,7 @@
         const btn = document.getElementById("toggleRegistriesBtn");
         btn.textContent = reg.mode === "FAKE_SOVEREIGN_REGISTRY"
           ? `🏛 Fake Registries (${(reg.farmers || []).length} Farmers · ${(reg.parcels || []).length} Parcels)`
-          : "🏛 Seeded Registries (MOCK)";
+          : "🏛 Sovereign Registries (LIVE)";
         renderRegistriesDrawer(reg);
       } catch (err) {
         document.getElementById("registriesContent").innerHTML =
@@ -672,7 +672,7 @@
     function renderRegistriesDrawer(reg) {
       const container = document.getElementById("registriesContent");
       if (reg.mode !== "FAKE_SOVEREIGN_REGISTRY") {
-        container.innerHTML = `<div style="color:var(--muted);font-size:12px;">Running in legacy <strong>${escapeHtml(reg.mode || "MOCK")}</strong> mode. Set <code>FAKE_SOVEREIGN_REGISTRY_MODE=true</code> to enable stateful swappable Fake Farmer, Owner-Bound Land, DCS+WINDS &ge;33%, Policy &amp; Bank-DBT registries.</div>`;
+        container.innerHTML = `<div style="color:var(--muted);font-size:12px;">Connected to live sovereign DPI endpoints (<strong>${escapeHtml(reg.mode || "LIVE")}</strong>). Local in-memory Fake Registry roster is only active in non-production mode.</div>`;
         return;
       }
       const farmersRows = (reg.farmers || []).map((f) => `

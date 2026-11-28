@@ -15,14 +15,11 @@ from src.errors.service_errors import (
     ServiceUnavailableError,
 )
 from src.services.dpi import (
+    FakeCropAndCalamityService,
+    FakeDcsCalamityRecord,
+    FakeSovereignRegistryStore,
     LiveCropVerificationService,
-    MockCropVerificationService,
     create_crop_verification_service,
-)
-from src.services.dpi.dpi_mock_fixtures import (
-    INELIGIBLE_CROP_PREFIX,
-    UNMET_WINDS_BLOCK_PREFIX,
-    UNVERIFIED_IDENTITY_PREFIX,
 )
 
 _CITIZEN_HASH: Final[str] = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
@@ -30,24 +27,73 @@ _APPROVAL_THRESHOLD: Final[float] = 0.85
 
 
 @pytest.mark.asyncio
-async def test_mock_crop_verification_service_and_seeded_dcs_registry() -> None:
-    service = MockCropVerificationService()
-
-    # Standard plot passes offline via sovereign AgriStack DCS
-    standard = await service.verify_crop_cultivation(
-        _CITIZEN_HASH, "LAND-REC-1002", "Onion", "KHARIF-2026"
+async def test_fake_crop_verification_service_and_seeded_dcs_registry() -> None:
+    store = FakeSovereignRegistryStore()
+    store.register_dcs_record(
+        FakeDcsCalamityRecord(
+            summary_id="UFSI-FSS-2026-PADDY-101",
+            survey_number="DCS-PLOT-PADDY-101",
+            district="Karnal",
+            taluka="Indri",
+            season="KHARIF-2026",
+            sown_crops=("PADDY", "RICE"),
+            survey_status=CropVerificationStatus.VERIFIED,
+            verification_confidence=0.96,
+            winds_weather_trigger_met=True,
+            crop_loss_percentage=46.0,
+        )
     )
-    assert standard.is_crop_verified is True
-    assert standard.survey_status == CropVerificationStatus.VERIFIED
-    assert standard.verification_source == CropVerificationSource.AGRISTACK_DCS
-    assert standard.verification_confidence >= _APPROVAL_THRESHOLD
+    store.register_dcs_record(
+        FakeDcsCalamityRecord(
+            summary_id="UFSI-FSS-2026-PENDING-202",
+            survey_number="DCS-PLOT-PENDING-202",
+            district="Karnal",
+            taluka="Indri",
+            season="KHARIF-2026",
+            sown_crops=("WHEAT",),
+            survey_status=CropVerificationStatus.PENDING_SURVEY,
+            verification_confidence=0.70,
+            winds_weather_trigger_met=True,
+            crop_loss_percentage=None,
+        )
+    )
+    store.register_dcs_record(
+        FakeDcsCalamityRecord(
+            summary_id="UFSI-FSS-2026-DISPUTED-303",
+            survey_number="DCS-PLOT-DISPUTED-303",
+            district="Karnal",
+            taluka="Indri",
+            season="KHARIF-2026",
+            sown_crops=("SOYBEAN",),
+            survey_status=CropVerificationStatus.DISPUTED,
+            verification_confidence=0.65,
+            winds_weather_trigger_met=True,
+            crop_loss_percentage=None,
+        )
+    )
+    store.register_dcs_record(
+        FakeDcsCalamityRecord(
+            summary_id="UFSI-FSS-2026-LOWCONF-404",
+            survey_number="DCS-PLOT-LOWCONF-404",
+            district="Karnal",
+            taluka="Indri",
+            season="KHARIF-2026",
+            sown_crops=("ONION",),
+            survey_status=CropVerificationStatus.VERIFIED,
+            verification_confidence=0.72,
+            winds_weather_trigger_met=True,
+            crop_loss_percentage=40.0,
+        )
+    )
+    service = FakeCropAndCalamityService(store)
 
-    # Seeded OpenG2P FARMER_SEASON_SUMMARY plot: matching crop verifies, non-sown crop mismatches
     paddy_match = await service.verify_crop_cultivation(
         _CITIZEN_HASH, "DCS-PLOT-PADDY-101", "Paddy", "KHARIF-2026"
     )
     assert paddy_match.is_crop_verified is True
     assert paddy_match.survey_status == CropVerificationStatus.VERIFIED
+    assert paddy_match.verification_source == CropVerificationSource.AGRISTACK_DCS_WINDS
+    assert paddy_match.verification_confidence >= _APPROVAL_THRESHOLD
     assert paddy_match.dcs_farmer_season_summary_id == "UFSI-FSS-2026-PADDY-101"
 
     cotton_mismatch = await service.verify_crop_cultivation(
@@ -56,7 +102,6 @@ async def test_mock_crop_verification_service_and_seeded_dcs_registry() -> None:
     assert cotton_mismatch.is_crop_verified is False
     assert cotton_mismatch.survey_status == CropVerificationStatus.CROP_MISMATCH
 
-    # Pending, disputed, and partial-confidence DCS records preserve non-rejection escalation status
     pending = await service.verify_crop_cultivation(
         _CITIZEN_HASH, "DCS-PLOT-PENDING-202", "Wheat", "KHARIF-2026"
     )
@@ -78,27 +123,37 @@ async def test_mock_crop_verification_service_and_seeded_dcs_registry() -> None:
     assert low_conf.survey_status == CropVerificationStatus.VERIFIED
     assert low_conf.verification_confidence < _APPROVAL_THRESHOLD
 
-    # Deterministic rejection markers for ineligible crop, blank input, and unverified citizen
-    ineligible = await service.verify_crop_cultivation(
-        _CITIZEN_HASH, "LAND-REC-1002", f"{INELIGIBLE_CROP_PREFIX}_TOBACCO", "KHARIF-2026"
+    unseeded = await service.verify_crop_cultivation(
+        _CITIZEN_HASH, "UNSEEDED-PLOT-999", "Onion", "KHARIF-2026"
     )
-    assert ineligible.survey_status == CropVerificationStatus.CROP_MISMATCH
+    assert unseeded.is_crop_verified is False
+    assert unseeded.survey_status == CropVerificationStatus.PENDING_SURVEY
 
     blank_crop = await service.verify_crop_cultivation(
-        _CITIZEN_HASH, "LAND-REC-1002", "   ", "KHARIF-2026"
+        _CITIZEN_HASH, "DCS-PLOT-PADDY-101", "   ", "KHARIF-2026"
     )
     assert blank_crop.survey_status == CropVerificationStatus.CROP_MISMATCH
 
-    unverified_hash = UNVERIFIED_IDENTITY_PREFIX + "a" * (64 - len(UNVERIFIED_IDENTITY_PREFIX))
-    unverified_citizen = await service.verify_crop_cultivation(
-        unverified_hash, "LAND-REC-1002", "Onion", "KHARIF-2026"
-    )
-    assert unverified_citizen.survey_status == CropVerificationStatus.CROP_MISMATCH
-
 
 @pytest.mark.asyncio
-async def test_mock_dcs_winds_block_weather_trigger_provenance() -> None:
-    service = MockCropVerificationService()
+async def test_fake_dcs_winds_block_weather_trigger_provenance() -> None:
+    store = FakeSovereignRegistryStore()
+    store.register_dcs_record(
+        FakeDcsCalamityRecord(
+            summary_id="UFSI-FSS-2026-WINDS-101",
+            survey_number="LAND-REC-1002",
+            district="Karnal",
+            taluka="Indri",
+            season="KHARIF-2026",
+            sown_crops=("PADDY",),
+            survey_status=CropVerificationStatus.VERIFIED,
+            verification_confidence=0.96,
+            winds_weather_trigger_met=True,
+            crop_loss_percentage=45.0,
+        )
+    )
+    store.mark_winds_block_dry("LGD-BLOCK-DRY-09")
+    service = FakeCropAndCalamityService(store)
 
     met_result = await service.verify_crop_cultivation(
         _CITIZEN_HASH,
@@ -117,7 +172,7 @@ async def test_mock_dcs_winds_block_weather_trigger_provenance() -> None:
         "LAND-REC-1002",
         "Paddy",
         "KHARIF-2026",
-        block_lgd_code=f"{UNMET_WINDS_BLOCK_PREFIX}_09",
+        block_lgd_code="LGD-BLOCK-DRY-09",
     )
     assert unmet_result.is_crop_verified is False
     assert unmet_result.survey_status == CropVerificationStatus.WEATHER_TRIGGER_NOT_MET
@@ -236,7 +291,6 @@ async def test_live_ufsi_dcs_inline_winds_weather_trigger_and_error_handling() -
     assert unmet_weather.verification_source == CropVerificationSource.AGRISTACK_DCS_WINDS
     assert unmet_weather.winds_weather_trigger_met is False
 
-    # Schema & HTTP error handling for LiveCropVerificationService
     bad_schema_service = LiveCropVerificationService(
         endpoint_url="https://ufsi.agristack.gov.in",
         api_key="ufsi_key",
@@ -297,29 +351,27 @@ async def test_live_ufsi_dcs_inline_winds_weather_trigger_and_error_handling() -
 
 
 @pytest.mark.asyncio
-async def test_create_crop_verification_service_factory_three_tier_precedence(
+async def test_create_crop_verification_service_factory_precedence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.delenv("AGRISTACK_DCS_API_ENDPOINT", raising=False)
     monkeypatch.delenv("AGRISTACK_DCS_API_KEY", raising=False)
 
-    # Default offline service returns MockCropVerificationService
     default_service = create_crop_verification_service()
-    assert isinstance(default_service, MockCropVerificationService)
-    default_res = await default_service.verify_crop_cultivation(
-        _CITIZEN_HASH, "LAND-REC-1002", "Wheat"
+    assert isinstance(default_service, FakeCropAndCalamityService)
+    default_outcome = await default_service.verify_crop_cultivation(
+        _CITIZEN_HASH, "104/2", "Rice", "KHARIF-2026"
     )
-    assert default_res.verification_source == CropVerificationSource.AGRISTACK_DCS
+    assert default_outcome.verification_source == CropVerificationSource.AGRISTACK_DCS_WINDS
+    assert default_outcome.survey_status == CropVerificationStatus.VERIFIED
 
-    # Explicit endpoint_url + api_key returns LiveCropVerificationService
     explicit_live = create_crop_verification_service(
         endpoint_url="https://ufsi.agristack.gov.in",
         api_key="explicit_token",
     )
     assert isinstance(explicit_live, LiveCropVerificationService)
 
-    # Production fail-fast requires strictly sovereign AgriStack DCS credentials
     monkeypatch.setenv("ENVIRONMENT", "production")
     with pytest.raises(ServiceConfigurationError, match="AGRISTACK_DCS_API_ENDPOINT"):
         create_crop_verification_service()

@@ -1,5 +1,8 @@
+"""Unit tests for Fake & Live Cadastral Land Registry services."""
+
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
+from typing import Final
 
 import httpx
 import pytest
@@ -13,71 +16,77 @@ from src.errors.service_errors import (
     ServiceUnavailableError,
 )
 from src.services.dpi import (
+    FakeLandParcelRecord,
+    FakeLandRegistryService,
+    FakeSovereignRegistryStore,
+    FakeVerifiableCredentialVerifier,
     LiveLandRegistryService,
-    MockLandRegistryService,
-    MockVerifiableCredentialVerifier,
-    build_mock_selective_disclosure_proof,
+    build_default_fake_sovereign_registry_store,
+    build_fake_selective_disclosure_proof,
     create_land_registry_service,
-)
-from src.services.dpi.dpi_mock_fixtures import (
-    INVALID_SURVEY_NUMBER,
-    UNVERIFIED_IDENTITY_PREFIX,
+    tokenize_citizen_identifier,
 )
 
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_verify_land_record() -> None:
-    service = MockLandRegistryService()
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    is_valid = await service.verify_land_record(citizen_hash, "LAND-REC-1002")
-    assert is_valid is True
+_OWNER_HASH: Final[str] = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
+_OTHER_OWNER_HASH: Final[str] = "b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5ea1"
 
 
 @pytest.mark.asyncio
-async def test_mock_land_registry_reject_unentitled_parcel() -> None:
-    service = MockLandRegistryService()
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    is_valid = await service.verify_land_record(citizen_hash, "LAND-REC-3006")
-    assert is_valid is False
+async def test_fake_land_registry_enforces_owner_entitlement_and_district() -> None:
+    store = FakeSovereignRegistryStore()
+    store.register_parcel(
+        FakeLandParcelRecord(
+            land_record_key="LAND-REC-1002",
+            survey_number="104/2",
+            district="Sangrur",
+            taluka="Sunam",
+            village="Chhajli",
+            owner_tokenized_citizen_id=_OWNER_HASH,
+            owner_farmer_id="AGRI-TEST-001",
+            is_entitled=True,
+            land_area_hectares=1.4,
+            sdrf_rate_per_ha_inr=17000.0,
+        )
+    )
+    store.register_parcel(
+        FakeLandParcelRecord(
+            land_record_key="LAND-REC-3006",
+            survey_number="306/1",
+            district="Sangrur",
+            taluka="Sunam",
+            village="Chhajli",
+            owner_tokenized_citizen_id=_OWNER_HASH,
+            owner_farmer_id="AGRI-TEST-001",
+            is_entitled=False,
+            land_area_hectares=1.0,
+            sdrf_rate_per_ha_inr=17000.0,
+        )
+    )
+    service = FakeLandRegistryService(store)
+
+    assert await service.verify_land_record(_OWNER_HASH, "LAND-REC-1002") is True
+    assert await service.verify_land_record(_OWNER_HASH, "104/2", district="Sangrur") is True
+    assert await service.verify_land_record(_OWNER_HASH, "104/2", district="संगरूर") is True
+    assert await service.verify_land_record(_OWNER_HASH, "104/2", district="Pune") is False
+    assert await service.verify_land_record(_OTHER_OWNER_HASH, "LAND-REC-1002") is False
+    assert await service.verify_land_record(_OWNER_HASH, "LAND-REC-3006") is False
+    assert await service.verify_land_record(_OWNER_HASH, "UNKNOWN-PARCEL") is False
+    assert await service.verify_land_record(_OWNER_HASH, "   ") is False
 
 
 @pytest.mark.asyncio
-async def test_mock_land_registry_reject_zero_token() -> None:
-    service = MockLandRegistryService()
-    zero_hash = "0" * 64
-    is_valid = await service.verify_land_record(zero_hash, "LAND-REC-1002")
-    assert is_valid is False
+async def test_fake_land_registry_default_roster_enforces_district_jurisdiction() -> None:
+    default_store = build_default_fake_sovereign_registry_store()
+    service = FakeLandRegistryService(default_store)
+    harpreet_token = tokenize_citizen_identifier("+919812044102")
+    rajesh_token = tokenize_citizen_identifier("+919812044103")
 
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_reject_invalid_prefix() -> None:
-    service = MockLandRegistryService()
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    is_valid = await service.verify_land_record(citizen_hash, "INVALID-REC-999")
-    assert is_valid is False
-
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_reject_unverified_identity_prefix() -> None:
-    service = MockLandRegistryService()
-    unverified_hash = UNVERIFIED_IDENTITY_PREFIX + "a" * (64 - len(UNVERIFIED_IDENTITY_PREFIX))
-    is_valid = await service.verify_land_record(unverified_hash, "LAND-REC-1002")
-    assert is_valid is False
-
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_reject_invalid_survey_number() -> None:
-    service = MockLandRegistryService()
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    is_valid = await service.verify_land_record(citizen_hash, f"LAND-{INVALID_SURVEY_NUMBER}")
-    assert is_valid is False
-
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_reject_empty_record_id() -> None:
-    service = MockLandRegistryService()
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    assert await service.verify_land_record(citizen_hash, "   ") is False
+    assert await service.verify_land_record(rajesh_token, "45/1B", district="Karnal") is True
+    assert await service.verify_land_record(rajesh_token, "45/1B", district="करनाल") is True
+    assert await service.verify_land_record(harpreet_token, "104/2", district="संगरूर") is True
+    assert await service.verify_land_record(rajesh_token, "45/1B", district="Pune") is False
+    assert await service.verify_land_record(harpreet_token, "104/2", district="पुणे") is False
+    assert await service.verify_land_record(harpreet_token, "445", district="Sangrur") is False
 
 
 @pytest.mark.asyncio
@@ -221,7 +230,7 @@ async def test_create_land_registry_service_factory(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("AGRISTACK_REGISTRY_API_KEY", raising=False)
 
     service = create_land_registry_service()
-    assert isinstance(service, MockLandRegistryService)
+    assert isinstance(service, FakeLandRegistryService)
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     with pytest.raises(ServiceConfigurationError, match="AGRISTACK_REGISTRY_API_ENDPOINT"):
@@ -238,41 +247,55 @@ async def test_land_registry_opt_in_vc_proofs_and_default_ufsi_compatibility(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verifies opt-in land VC proofs (valid/expired/revoked/tampered/scope) and opt-out."""
-    citizen_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
     now = datetime.now(UTC)
+    store = FakeSovereignRegistryStore()
+    store.register_parcel(
+        FakeLandParcelRecord(
+            land_record_key="LAND-REC-1002",
+            survey_number="LAND-REC-1002",
+            district="Karnal",
+            taluka="Indri",
+            village="Ramba",
+            owner_tokenized_citizen_id=_OWNER_HASH,
+            owner_farmer_id="AGRI-VC-001",
+            is_entitled=True,
+            land_area_hectares=1.2,
+            sdrf_rate_per_ha_inr=17000.0,
+        )
+    )
 
-    valid_land_proof = build_mock_selective_disclosure_proof(
-        subject_tokenized_id=citizen_hash,
+    valid_land_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_OWNER_HASH,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
         issuer_did="did:web:cadastral.agristack.gov.in",
     )
-    expired_land_proof = build_mock_selective_disclosure_proof(
-        subject_tokenized_id=citizen_hash,
+    expired_land_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_OWNER_HASH,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
         issued_at=now - timedelta(days=10),
         expires_at=now - timedelta(seconds=10),
     )
-    revoked_land_proof = build_mock_selective_disclosure_proof(
-        subject_tokenized_id=citizen_hash,
+    revoked_land_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_OWNER_HASH,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
         credential_id="urn:uuid:vc-revoked-land-001",
     )
-    tampered_land_proof = build_mock_selective_disclosure_proof(
-        subject_tokenized_id=citizen_hash,
+    tampered_land_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_OWNER_HASH,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
         tampered=True,
     )
 
-    # Opt-out by default preserves standard AgriStack cadastral flow
+    # Opt-out by default preserves standard Fake AgriStack cadastral flow
     monkeypatch.delenv("ENABLE_VC_PROOF_VERIFICATION", raising=False)
-    default_mock = MockLandRegistryService()
+    default_fake = FakeLandRegistryService(store)
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=tampered_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=tampered_land_proof
         )
         is True
     )
@@ -280,32 +303,32 @@ async def test_land_registry_opt_in_vc_proofs_and_default_ufsi_compatibility(
     # Opt-in via ENABLE_VC_PROOF_VERIFICATION=true validates parcel scope & cryptographic proofs
     monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "true")
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=valid_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=valid_land_proof
         )
         is True
     )
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-2004", vc_proof=valid_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-2004", vc_proof=valid_land_proof
         )
         is False
     )
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=expired_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=expired_land_proof
         )
         is False
     )
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=revoked_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=revoked_land_proof
         )
         is False
     )
     assert (
-        await default_mock.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=tampered_land_proof
+        await default_fake.verify_land_record(
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=tampered_land_proof
         )
         is False
     )
@@ -322,34 +345,21 @@ async def test_land_registry_opt_in_vc_proofs_and_default_ufsi_compatibility(
         endpoint_url="https://agristack.gov.in",
         api_key="agristack_key",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(ufsi_handler)),
-        vc_verifier=MockVerifiableCredentialVerifier(),
+        vc_verifier=FakeVerifiableCredentialVerifier(),
     )
     assert (
         await live_service.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=valid_land_proof
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=valid_land_proof
         )
         is True
     )
     assert (
         await live_service.verify_land_record(
-            citizen_hash, "LAND-REC-1002", vc_proof=revoked_land_proof
+            _OWNER_HASH, "LAND-REC-1002", vc_proof=revoked_land_proof
         )
         is False
     )
     assert ufsi_calls == 0
 
-    assert await live_service.verify_land_record(citizen_hash, "LAND-REC-1002") is True
+    assert await live_service.verify_land_record(_OWNER_HASH, "LAND-REC-1002") is True
     assert ufsi_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_mock_land_registry_strict_mode_enforces_district_jurisdiction() -> None:
-    strict_service = MockLandRegistryService(strict_registry_mode=True)
-    citizen_hash = "a" * 64
-
-    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="Karnal") is True
-    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="करनाल") is True
-    assert await strict_service.verify_land_record(citizen_hash, "104/2", district="संगरूर") is True
-    assert await strict_service.verify_land_record(citizen_hash, "45/1B", district="Pune") is False
-    assert await strict_service.verify_land_record(citizen_hash, "104/2", district="पुणे") is False
-    assert await strict_service.verify_land_record(citizen_hash, "445", district="Sangrur") is False

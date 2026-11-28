@@ -38,9 +38,11 @@ from src.domain.taxonomy import AUTO_APPROVE_CONFIDENCE_THRESHOLD
 from src.services.dpi import (
     BeneficiaryRegistryService,
     CropVerificationService,
+    FakeSovereignRegistryStore,
     IdentityVerificationService,
     LandRegistryService,
     SchemePolicyService,
+    build_default_fake_sovereign_registry_store,
     create_beneficiary_registry_service,
     create_crop_verification_service,
     create_identity_verification_service,
@@ -89,29 +91,52 @@ class ClaimAdjudicator:
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 3.1 & 4.1)
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         identity_service: IdentityVerificationService | None = None,
         land_service: LandRegistryService | None = None,
         crop_service: CropVerificationService | None = None,
         scheme_policy_service: SchemePolicyService | None = None,
         beneficiary_service: BeneficiaryRegistryService | None = None,
+        *,
+        fake_registry_store: FakeSovereignRegistryStore | None = None,
     ) -> None:
         """Initializes the claim adjudicator with required sovereign registry services.
 
-        Args:
-            identity_service: Identity verification client (defaults to standard factory).
-            land_service: Cadastral land ownership registry client (defaults to standard factory).
-            crop_service: Sovereign AgriStack DCS (UFSI) crop verification client (defaults to
-                standard factory).
-            scheme_policy_service: Scheme policy metadata client (defaults to standard factory).
-            beneficiary_service: Beneficiary enrollment client (defaults to standard factory).
+        When any service is omitted in non-production, all default offline Fake services share
+        a single `FakeSovereignRegistryStore` instance for relational consistency across Farmer,
+        Land, DCS/WINDS, Policy Gazette, and Beneficiary checks.
         """
-        self._identity_service = identity_service or create_identity_verification_service()
-        self._land_service = land_service or create_land_registry_service()
-        self._crop_service = crop_service or create_crop_verification_service()
-        self._scheme_policy_service = scheme_policy_service or create_scheme_policy_service()
-        self._beneficiary_service = beneficiary_service or create_beneficiary_registry_service()
+        needs_default_service = any(
+            service is None
+            for service in (
+                identity_service,
+                land_service,
+                crop_service,
+                scheme_policy_service,
+                beneficiary_service,
+            )
+        )
+        shared_store = fake_registry_store
+        if shared_store is None and needs_default_service:
+            shared_store = build_default_fake_sovereign_registry_store()
+        self._fake_registry_store = shared_store
+        self._identity_service = identity_service or create_identity_verification_service(
+            store=shared_store
+        )
+        self._land_service = land_service or create_land_registry_service(store=shared_store)
+        self._crop_service = crop_service or create_crop_verification_service(store=shared_store)
+        self._scheme_policy_service = scheme_policy_service or create_scheme_policy_service(
+            store=shared_store
+        )
+        self._beneficiary_service = beneficiary_service or create_beneficiary_registry_service(
+            store=shared_store
+        )
+
+    @property
+    def fake_registry_store(self) -> FakeSovereignRegistryStore | None:
+        """Returns the shared offline FakeSovereignRegistryStore when configured."""
+        return self._fake_registry_store
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
@@ -346,8 +371,11 @@ class ClaimAdjudicator:
     def _has_missing_mandatory_subsidy_entities(
         extracted_payload: ExtractedEntityPayload,
     ) -> bool:
-        """Returns True when an APPLY_SUBSIDY claim is missing district, crop, or survey_number."""
-        if extracted_payload.application_intent != ApplicationIntent.APPLY_SUBSIDY:
+        """Returns True when an APPLY_SUBSIDY or UNKNOWN claim lacks district, crop, or survey."""
+        if extracted_payload.application_intent not in (
+            ApplicationIntent.APPLY_SUBSIDY,
+            ApplicationIntent.UNKNOWN,
+        ):
             return False
         return any(
             mandatory_key not in extracted_payload.domain_entities
@@ -379,14 +407,12 @@ class ClaimAdjudicator:
 
     @staticmethod
     def _service_mode(service_instance: object) -> str:
-        """Identifies whether an injected DPI client is LIVE, FAKE_REGISTRY, or MOCK."""
+        """Identifies whether an injected DPI client is LIVE, FAKE_REGISTRY, or CUSTOM."""
         class_name = type(service_instance).__name__
         if class_name.startswith("Live"):
             return "LIVE"
         if class_name.startswith("Fake"):
             return "FAKE_REGISTRY"
-        if class_name.startswith("Mock"):
-            return "MOCK"
         return "CUSTOM"
 
     @classmethod
@@ -529,11 +555,6 @@ class ClaimAdjudicator:
         land_detail = (
             f"Parcel '{survey_number}' matched district '{resolved_district}' "
             f"(taluka='{resolved_taluka}', owner_verified={land_result.owner_verified})."
-            if land_mode != "MOCK" or land_result.owner_verified
-            else (
-                f"Parcel '{survey_number}' matched district '{claimed_district or 'unspecified'}' "
-                "in mock registry (NOTE: mock did NOT verify caller owns parcel)."
-            )
         )
         step_checks.append(
             self._make_check(
@@ -639,7 +660,7 @@ class ClaimAdjudicator:
                 False,
             )
 
-        if crop_mode == "FAKE_REGISTRY":
+        if crop_mode in {"FAKE_REGISTRY", "LIVE"}:
             return (
                 cls._make_check(
                     step="6",
@@ -661,10 +682,9 @@ class ClaimAdjudicator:
                     step="6",
                     check_name="WINDS Weather Trigger & >=33% Crop Loss",
                     status="NOT_CHECKED",
-                    mode="GAP",
+                    mode=crop_mode,
                     detail=(
-                        "Skipped in mock mode: taluka/block_lgd_code not provided and "
-                        "crop_loss_percentage unavailable."
+                        "Custom test double omitted taluka/block_lgd_code and crop_loss_percentage."
                     ),
                 ),
                 None,
@@ -679,7 +699,7 @@ class ClaimAdjudicator:
                 mode=crop_mode,
                 detail=(
                     f"WINDS block trigger met={winds_met} for block='{block_lgd_code}' "
-                    "(plot-level >=33% loss % not supplied by mock)."
+                    "(plot-level >=33% loss % omitted by custom test double)."
                 ),
             ),
             None,
@@ -722,12 +742,7 @@ class ClaimAdjudicator:
                 rejection_reason=RejectionReasonCode.IDENTITY_NOT_VERIFIED,
                 checks=tuple(checks),
             )
-        if id_mode == "MOCK":
-            id_detail = (
-                "Mock checked 64-hex token format only; real MOSIP / Farmer Registry lookup "
-                "not called."
-            )
-        elif id_mode == "FAKE_REGISTRY":
+        if id_mode == "FAKE_REGISTRY":
             id_detail = "Verified active Farmer ID in Fake AgriStack Farmer Registry."
         else:
             id_detail = "Verified citizen token via live MOSIP / Farmer Registry."
@@ -764,8 +779,8 @@ class ClaimAdjudicator:
         # 4. Cadastral Plot Ownership & Canonical Parcel Dedup
         land_mode = self._service_mode(self._land_service)
         survey_number = str(
-            extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "LAND-REC-1002")
-        )
+            extracted_payload.domain_entities.get(DomainEntityKey.SURVEY_NUMBER, "")
+        ).strip()
         raw_district = extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT)
         claimed_district = str(raw_district).strip() if raw_district is not None else None
         land_result, land_rejection, land_checks = await self._verify_cadastral_parcel_step(
@@ -784,13 +799,13 @@ class ClaimAdjudicator:
 
         # 5. Sovereign AgriStack Digital Crop Survey (DCS via UFSI) & WINDS / >=33% Loss Check
         crop_mode = self._service_mode(self._crop_service)
-        crop_name = str(extracted_payload.domain_entities.get(DomainEntityKey.CROP_NAME, "Wheat"))
+        crop_name = str(
+            extracted_payload.domain_entities.get(DomainEntityKey.CROP_NAME, "")
+        ).strip()
         raw_taluka = extracted_payload.domain_entities.get(DomainEntityKey.TALUKA)
         claimed_taluka = str(raw_taluka).strip() if raw_taluka is not None else ""
         # Resolve authoritative revenue taluka/block from Fake/Live Land Registry so WINDS runs.
-        resolved_land_taluka = (
-            (land_result.taluka or "") if (land_mode != "MOCK" or crop_mode != "MOCK") else ""
-        )
+        resolved_land_taluka = land_result.taluka or ""
         block_lgd_code = claimed_taluka or resolved_land_taluka or None
         crop_result = await self._crop_service.verify_crop_cultivation(
             payload.tokenized_citizen_id,
@@ -908,7 +923,7 @@ class ClaimAdjudicator:
         extracted_payload = payload.extracted_payload
         policy_checks: list[dict[str, str]] = []
         policy_mode = self._service_mode(self._scheme_policy_service)
-        district = str(extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT, "Karnal"))
+        district = str(extracted_payload.domain_entities.get(DomainEntityKey.DISTRICT, "")).strip()
         is_policy_covered = await self._scheme_policy_service.verify_scheme_policy_coverage(
             district,
             crop_name,
@@ -973,12 +988,7 @@ class ClaimAdjudicator:
                 scheme_id,
             )
             return RejectionReasonCode.POLICY_EXCLUSION, policy_checks
-        if beneficiary_mode == "MOCK":
-            beneficiary_detail = (
-                f"Mock accepted non-blocked token for '{scheme_id}' "
-                "(bank NPCI APBS seeding not pre-checked)."
-            )
-        elif beneficiary_mode == "FAKE_REGISTRY":
+        if beneficiary_mode == "FAKE_REGISTRY":
             beneficiary_detail = (
                 f"Verified season enrollment and active NPCI APBS bank-DBT seeding for "
                 f"'{scheme_id}' in Fake Beneficiary Registry."

@@ -1,9 +1,13 @@
+"""Unit tests for Fake & Live OpenSPP Social Beneficiary Registry services."""
+
 from datetime import UTC, datetime
 from http import HTTPStatus
+from typing import Final
 
 import httpx
 import pytest
 
+from src.config import get_active_crop_season
 from src.data_models.caseworker import CaseworkerCaseReviewPayload
 from src.data_models.common import ApplicationIntent, EscalationReasonCode
 from src.errors.service_errors import (
@@ -14,61 +18,75 @@ from src.errors.service_errors import (
     ServiceUnavailableError,
 )
 from src.services.dpi import (
+    FakeBeneficiaryRegistryService,
+    FakeFarmerRecord,
+    FakeSovereignRegistryStore,
     LiveBeneficiaryRegistryService,
-    MockBeneficiaryRegistryService,
     create_beneficiary_registry_service,
 )
-from src.services.dpi.dpi_mock_fixtures import (
-    MOCK_CASE_REJECT_PREFIX,
-    UNVERIFIED_IDENTITY_PREFIX,
+
+_SEEDED_CITIZEN_HASH: Final[str] = (
+    "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
 )
+_UNSEEDED_BANK_CITIZEN_HASH: Final[str] = (
+    "b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5ea1"
+)
+_UNREGISTERED_CITIZEN_HASH: Final[str] = "0" * 64
 
 
 @pytest.mark.asyncio
-async def test_mock_beneficiary_registry_verify_incident_ticket_eligibility() -> None:
-    service = MockBeneficiaryRegistryService()
-    payload = CaseworkerCaseReviewPayload(
+async def test_fake_beneficiary_registry_enforces_enrollment_and_bank_dbt_seeding() -> None:
+    active_season = get_active_crop_season()
+    store = FakeSovereignRegistryStore()
+    store.register_farmer(
+        FakeFarmerRecord(
+            farmer_id="AGRI-BEN-001",
+            display_label="Seeded Beneficiary",
+            masked_mobile="XXXXXX1001",
+            tokenized_citizen_id=_SEEDED_CITIZEN_HASH,
+            is_active_farmer=True,
+            is_bank_dbt_seeded=True,
+            enrolled_seasons=(active_season, "PM_KISAN"),
+        )
+    )
+    store.register_farmer(
+        FakeFarmerRecord(
+            farmer_id="AGRI-BEN-002",
+            display_label="Unseeded Bank Beneficiary",
+            masked_mobile="XXXXXX1002",
+            tokenized_citizen_id=_UNSEEDED_BANK_CITIZEN_HASH,
+            is_active_farmer=True,
+            is_bank_dbt_seeded=False,
+            enrolled_seasons=(active_season, "PM_KISAN"),
+        )
+    )
+    service = FakeBeneficiaryRegistryService(store)
+
+    assert await service.query_beneficiary_eligibility(_SEEDED_CITIZEN_HASH, "PM_KISAN") is True
+    assert (
+        await service.query_beneficiary_eligibility(_SEEDED_CITIZEN_HASH, "UNENROLLED_SCHEME")
+        is False
+    )
+    assert await service.query_beneficiary_eligibility(_SEEDED_CITIZEN_HASH, "   ") is False
+    assert (
+        await service.query_beneficiary_eligibility(_UNSEEDED_BANK_CITIZEN_HASH, "PM_KISAN")
+        is False
+    )
+    assert (
+        await service.query_beneficiary_eligibility(_UNREGISTERED_CITIZEN_HASH, "PM_KISAN") is False
+    )
+
+    ticket_payload = CaseworkerCaseReviewPayload(
         escalation_case_id="SPP-CASE-2026-100200",
         session_id="sess_12345678",
         payload_id="ext_12345678",
-        tokenized_citizen_id="a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+        tokenized_citizen_id=_SEEDED_CITIZEN_HASH,
         application_intent=ApplicationIntent.APPLY_SUBSIDY,
         unprocessed_input_content="Fasal kharab ho gayi hai",
         escalation_reason=EscalationReasonCode.LOW_AI_CONFIDENCE,
         staged_at=datetime.now(UTC),
     )
-    synced = await service.verify_incident_ticket_eligibility(payload)
-    assert synced is True
-
-
-@pytest.mark.asyncio
-async def test_mock_beneficiary_registry_verify_incident_ticket_rejection_prefix() -> None:
-    service = MockBeneficiaryRegistryService()
-    payload = CaseworkerCaseReviewPayload(
-        escalation_case_id=f"{MOCK_CASE_REJECT_PREFIX}-CASE-2026-100200",
-        session_id="sess_12345678",
-        payload_id="ext_12345678",
-        tokenized_citizen_id="a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
-        application_intent=ApplicationIntent.APPLY_SUBSIDY,
-        unprocessed_input_content="Fasal kharab ho gayi hai",
-        escalation_reason=EscalationReasonCode.LOW_AI_CONFIDENCE,
-        staged_at=datetime.now(UTC),
-    )
-    synced = await service.verify_incident_ticket_eligibility(payload)
-    assert synced is True
-
-
-@pytest.mark.asyncio
-async def test_mock_beneficiary_registry_query_beneficiary_eligibility() -> None:
-    service = MockBeneficiaryRegistryService()
-    valid_hmac = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"
-    zero_hmac = "0000000000000000000000000000000000000000000000000000000000000000"
-    unverified_hmac = UNVERIFIED_IDENTITY_PREFIX + "a" * (64 - len(UNVERIFIED_IDENTITY_PREFIX))
-
-    assert await service.query_beneficiary_eligibility(valid_hmac, "PM_KISAN") is True
-    assert await service.query_beneficiary_eligibility(zero_hmac, "PM_KISAN") is False
-    assert await service.query_beneficiary_eligibility(unverified_hmac, "PM_KISAN") is False
-    assert await service.query_beneficiary_eligibility(valid_hmac, "   ") is False
+    assert await service.verify_incident_ticket_eligibility(ticket_payload) is True
 
 
 @pytest.mark.asyncio
@@ -228,7 +246,7 @@ async def test_create_beneficiary_registry_service_factory(
     monkeypatch.delenv("OPENSPP_API_KEY", raising=False)
 
     service = create_beneficiary_registry_service()
-    assert isinstance(service, MockBeneficiaryRegistryService)
+    assert isinstance(service, FakeBeneficiaryRegistryService)
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     with pytest.raises(ServiceConfigurationError, match="OPENSPP_API_ENDPOINT"):

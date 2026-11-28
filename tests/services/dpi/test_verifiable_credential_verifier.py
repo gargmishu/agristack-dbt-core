@@ -1,4 +1,4 @@
-"""Unit tests for Mock & Live W3C Verifiable Credential selective-disclosure verifiers."""
+"""Unit tests for Fake & Live W3C Verifiable Credential selective-disclosure verifiers."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from src.errors.service_errors import (
     ServiceResponsePayloadError,
 )
 from src.services.dpi import (
+    FakeVerifiableCredentialVerifier,
     LiveVerifiableCredentialVerifier,
-    MockVerifiableCredentialVerifier,
-    build_mock_selective_disclosure_proof,
+    build_fake_selective_disclosure_proof,
     create_verifiable_credential_verifier,
 )
 
@@ -35,11 +35,11 @@ _OTHER_CITIZEN_HMAC_DIGEST: Final[str] = (
 
 
 @pytest.mark.asyncio
-async def test_mock_vc_verifier_accepts_valid_identity_and_land_proofs() -> None:
-    verifier = MockVerifiableCredentialVerifier()
+async def test_fake_vc_verifier_accepts_valid_identity_and_land_proofs() -> None:
+    verifier = FakeVerifiableCredentialVerifier()
     assert isinstance(verifier, VerifiableCredentialVerifierProtocol)
 
-    identity_proof = build_mock_selective_disclosure_proof(
+    identity_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
     )
@@ -51,7 +51,7 @@ async def test_mock_vc_verifier_accepts_valid_identity_and_land_proofs() -> None
     assert identity_result.is_valid is True
     assert identity_result.status == VerifiableCredentialVerificationStatus.VALID
 
-    land_proof = build_mock_selective_disclosure_proof(
+    land_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
@@ -68,11 +68,11 @@ async def test_mock_vc_verifier_accepts_valid_identity_and_land_proofs() -> None
 
 
 @pytest.mark.asyncio
-async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() -> None:
+async def test_fake_vc_verifier_rejects_expired_revoked_and_tampered_proofs() -> None:
     now = datetime.now(UTC)
-    verifier = MockVerifiableCredentialVerifier(clock=lambda: now)
+    verifier = FakeVerifiableCredentialVerifier(clock=lambda: now)
 
-    expired_proof = build_mock_selective_disclosure_proof(
+    expired_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
         issued_at=now - timedelta(days=30),
@@ -86,7 +86,7 @@ async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() ->
     assert expired_result.is_valid is False
     assert expired_result.status == VerifiableCredentialVerificationStatus.EXPIRED
 
-    revoked_by_id_proof = build_mock_selective_disclosure_proof(
+    revoked_by_id_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
         credential_id="urn:uuid:vc-revoked-farmer-001",
@@ -99,7 +99,22 @@ async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() ->
     assert revoked_id_result.is_valid is False
     assert revoked_id_result.status == VerifiableCredentialVerificationStatus.REVOKED
 
-    revoked_status_list_proof = build_mock_selective_disclosure_proof(
+    # Stateful runtime revocation updates the fake verifier's revocation registry
+    dynamic_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        credential_id="urn:uuid:vc-dynamic-revoke-77",
+    )
+    verifier.revoke_credential("urn:uuid:vc-dynamic-revoke-77")
+    dynamic_revoked = await verifier.verify_predicate_proof(
+        proof=dynamic_proof,
+        expected_predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        expected_subject_token=_CITIZEN_HMAC_DIGEST,
+    )
+    assert dynamic_revoked.is_valid is False
+    assert dynamic_revoked.status == VerifiableCredentialVerificationStatus.REVOKED
+
+    revoked_status_list_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
@@ -114,7 +129,7 @@ async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() ->
     assert revoked_list_result.is_valid is False
     assert revoked_list_result.status == VerifiableCredentialVerificationStatus.REVOKED
 
-    tampered_proof = build_mock_selective_disclosure_proof(
+    tampered_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
         tampered=True,
@@ -127,8 +142,7 @@ async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() ->
     assert tampered_result.is_valid is False
     assert tampered_result.status == VerifiableCredentialVerificationStatus.TAMPERED
 
-    # Cryptographic tamper check also catches mutated land parcel with unchanged proof_value
-    valid_land_proof = build_mock_selective_disclosure_proof(
+    valid_land_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
@@ -147,10 +161,10 @@ async def test_mock_vc_verifier_rejects_expired_revoked_and_tampered_proofs() ->
 
 
 @pytest.mark.asyncio
-async def test_mock_vc_verifier_rejects_untrusted_issuer_subject_and_parcel_mismatch() -> None:
-    verifier = MockVerifiableCredentialVerifier()
+async def test_fake_vc_verifier_rejects_untrusted_issuer_subject_and_parcel_mismatch() -> None:
+    verifier = FakeVerifiableCredentialVerifier()
 
-    untrusted_proof = build_mock_selective_disclosure_proof(
+    untrusted_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
         issuer_did="did:web:rogue-issuer.example",
@@ -163,7 +177,21 @@ async def test_mock_vc_verifier_rejects_untrusted_issuer_subject_and_parcel_mism
     assert untrusted_result.is_valid is False
     assert untrusted_result.status == VerifiableCredentialVerificationStatus.UNTRUSTED_ISSUER
 
-    valid_proof = build_mock_selective_disclosure_proof(
+    # Registering a state issuer DID dynamically allows verification
+    verifier.register_trusted_issuer("did:web:punjab.agristack.gov.in")
+    state_issuer_proof = build_fake_selective_disclosure_proof(
+        subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
+        predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        issuer_did="did:web:punjab.agristack.gov.in",
+    )
+    state_result = await verifier.verify_predicate_proof(
+        proof=state_issuer_proof,
+        expected_predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
+        expected_subject_token=_CITIZEN_HMAC_DIGEST,
+    )
+    assert state_result.is_valid is True
+
+    valid_proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
         scoped_land_record_id="LAND-REC-1002",
@@ -191,7 +219,7 @@ async def test_mock_vc_verifier_rejects_untrusted_issuer_subject_and_parcel_mism
 async def test_live_vc_verifier_success_and_schema_error_and_factory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    proof = build_mock_selective_disclosure_proof(
+    proof = build_fake_selective_disclosure_proof(
         subject_tokenized_id=_CITIZEN_HMAC_DIGEST,
         predicate=SelectiveDisclosurePredicate.IS_VERIFIED_ADULT_FARMER,
     )
@@ -245,7 +273,7 @@ async def test_live_vc_verifier_success_and_schema_error_and_factory(
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.delenv("VC_VERIFIER_API_ENDPOINT", raising=False)
     monkeypatch.delenv("VC_VERIFIER_API_KEY", raising=False)
-    assert isinstance(create_verifiable_credential_verifier(), MockVerifiableCredentialVerifier)
+    assert isinstance(create_verifiable_credential_verifier(), FakeVerifiableCredentialVerifier)
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("ENABLE_VC_PROOF_VERIFICATION", "true")

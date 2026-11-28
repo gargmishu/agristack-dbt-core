@@ -41,14 +41,32 @@ from src.data_models.raw_ingress import (
 )
 from src.orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
-from src.services.dpi.dpi_mock_fixtures import (
-    INVALID_SURVEY_NUMBER,
-    UNVERIFIED_IDENTITY_TOKEN_ZERO,
-)
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
 
 TEST_PEPPER_SECRET: Final[str] = "test_pepper_three_gate_governance_simulation_777"  # noqa: S105
 TEST_CITIZEN_PHONE: Final[str] = "+919876543210"
 VALID_HMAC_TOKEN: Final[str] = "a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"  # noqa: S105
+UNREGISTERED_TOKEN_ZERO: Final[str] = "0" * 64  # noqa: S105
+INVALID_SURVEY_NUMBER: Final[str] = "INVALID_SURVEY_999"
+
+
+def _build_seeded_orchestrator(
+    *,
+    citizen_token: str = VALID_HMAC_TOKEN,
+    district: str = "Karnal",
+    crop_name: str = "Wheat",
+    survey_number: str = "LAND-REC-1002",
+) -> ClaimOrchestrator:
+    """Creates a ClaimOrchestrator whose Fake Sovereign Registry has the citizen/parcel seeded."""
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-3G-001",
+        survey_number=survey_number,
+        district=district,
+        crop_name=crop_name,
+    )
+    return ClaimOrchestrator(fake_registry_store=store)
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +134,14 @@ async def test_gate1_ingress_audio_routing_vs_ussd_structured_bypass() -> None:
 @pytest.mark.asyncio
 async def test_gate2_multi_attempt_conversational_loop_and_reprompt_recovery() -> None:
     """Verifies Gate 2 missing entity detection, 3-attempt cap, turn 2 recovery, and exhaustion."""
-    public_agent_gateway = PublicAgentApi()
+    citizen_token = tokenize_citizen_identifier(TEST_CITIZEN_PHONE, TEST_PEPPER_SECRET)
+    seeded_orchestrator = _build_seeded_orchestrator(
+        citizen_token=citizen_token,
+        district="Meerut",
+        crop_name="Wheat",
+        survey_number="101/2",
+    )
+    public_agent_gateway = PublicAgentApi(orchestrator=seeded_orchestrator)
     current_time = datetime.now(UTC)
 
     incomplete_whatsapp_payload = WhatsAppIngressPayload(
@@ -205,7 +230,7 @@ async def test_gate2_multi_attempt_conversational_loop_and_reprompt_recovery() -
 @pytest.mark.asyncio
 async def test_gate3_automated_payout_approval_branch() -> None:
     """Verifies Gate 3 AUTO_APPROVE branch initiates automated payment clearance."""
-    orchestrator = ClaimOrchestrator()
+    orchestrator = _build_seeded_orchestrator()
     standardized_intake = PublicAgentStandardizedIntakePayload(
         session_id="session_gate3_approve_01",
         tokenized_citizen_id=VALID_HMAC_TOKEN,
@@ -246,7 +271,7 @@ async def test_gate3_automated_payout_approval_branch() -> None:
 @pytest.mark.asyncio
 async def test_gate3_manual_caseworker_review_branch() -> None:
     """Verifies Gate 3 ROUTE_FOR_MANUAL_REVIEW branch stages caseworker review ticket."""
-    orchestrator = ClaimOrchestrator()
+    orchestrator = _build_seeded_orchestrator()
     standardized_intake = PublicAgentStandardizedIntakePayload(
         session_id="session_gate3_review_02",
         tokenized_citizen_id=VALID_HMAC_TOKEN,
@@ -287,7 +312,7 @@ async def test_gate3_manual_caseworker_review_branch() -> None:
 @pytest.mark.asyncio
 async def test_gate3_auto_reject_duplicate_claim_active_season() -> None:
     """Verifies Gate 3 AUTO_REJECT branch for duplicate claim in the active crop season."""
-    orchestrator = ClaimOrchestrator()
+    orchestrator = _build_seeded_orchestrator()
     standardized_intake = PublicAgentStandardizedIntakePayload(
         session_id="session_gate3_reject_duplicate",
         tokenized_citizen_id=VALID_HMAC_TOKEN,
@@ -310,7 +335,6 @@ async def test_gate3_auto_reject_duplicate_claim_active_season() -> None:
         is_structured_menu_bypass=False,
     )
 
-    # Pre-populate ledger with existing active season claim for this citizen token
     existing_ledger = {(VALID_HMAC_TOKEN, "KHARIF-2026")}
 
     execution_result = await orchestrator.execute_orchestration_cycle(
@@ -331,10 +355,10 @@ async def test_gate3_auto_reject_duplicate_claim_active_season() -> None:
 @pytest.mark.asyncio
 async def test_gate3_auto_reject_unverified_identity_token() -> None:
     """Verifies Gate 3 AUTO_REJECT branch when MOSIP identity verification fails."""
-    orchestrator = ClaimOrchestrator()
+    orchestrator = _build_seeded_orchestrator()
     unverified_intake = PublicAgentStandardizedIntakePayload(
         session_id="session_gate3_reject_identity",
-        tokenized_citizen_id=UNVERIFIED_IDENTITY_TOKEN_ZERO,
+        tokenized_citizen_id=UNREGISTERED_TOKEN_ZERO,
         channel_type=ChannelType.WHATSAPP,
         payload_type=PayloadType.TEXT,
         structure_level=StructureLevel.FREE_TEXT,
@@ -370,7 +394,7 @@ async def test_gate3_auto_reject_unverified_identity_token() -> None:
 @pytest.mark.asyncio
 async def test_gate3_auto_reject_cadastral_land_mismatch() -> None:
     """Verifies Gate 3 AUTO_REJECT branch when AgriStack cadastral survey verification fails."""
-    orchestrator = ClaimOrchestrator()
+    orchestrator = _build_seeded_orchestrator()
     standardized_intake = PublicAgentStandardizedIntakePayload(
         session_id="session_gate3_reject_land",
         tokenized_citizen_id=VALID_HMAC_TOKEN,

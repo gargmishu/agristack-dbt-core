@@ -1,19 +1,30 @@
 """Unit tests for swappable Fake Sovereign DPI Registries."""
 
+from datetime import UTC, datetime
 from typing import Final
 
 import pytest
 
 from src.config import DEV_DEFAULT_PEPPER_SECRET
-from src.data_models.common import CropVerificationStatus
+from src.data_models.common import (
+    CropVerificationStatus,
+    DisbursementFailureCode,
+    DisbursementStatus,
+    EligibilityStatus,
+    GovernanceAction,
+)
+from src.data_models.governance import GovernanceOutcomePayload
 from src.gateway.zero_trust_identity_tokenizer import ZeroTrustIdentityTokenizer
 from src.services.dpi.fake_sovereign_registry import (
     FakeBeneficiaryRegistryService,
     FakeCropAndCalamityService,
     FakeFarmerRegistryService,
     FakeLandRegistryService,
+    FakePaymentRailService,
     FakeSchemePolicyService,
+    FakeSovereignRegistryStore,
     build_default_fake_sovereign_registry_store,
+    tokenize_citizen_identifier,
 )
 
 EXPECTED_SANGRUR_SDRF_INR: Final[float] = 23800.0
@@ -103,3 +114,67 @@ async def test_fake_dcs_policy_and_bank_seeding_enforce_loss_and_beneficiary_gat
     farmers_roster = roster["farmers"]
     assert isinstance(farmers_roster, list)
     assert len(farmers_roster) == EXPECTED_SEEDED_FARMER_COUNT
+    assert roster["disbursements_recorded"] == 0
+
+
+@pytest.mark.asyncio
+async def test_fake_registry_bundle_seeding_winds_dry_block_and_payment_rail_ledger() -> None:
+    """Verifies convenience bundle seeding, dry-block overrides, and stateful FakePaymentRail."""
+    store = FakeSovereignRegistryStore()
+    citizen_token = tokenize_citizen_identifier("+919812099111", DEV_DEFAULT_PEPPER_SECRET)
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-BUNDLE-111",
+        survey_number="77/3B",
+        district="Karnal",
+        crop_name="Wheat",
+        season="KHARIF-2026",
+    )
+    store.mark_winds_block_dry("DRY-TALUKA-9")
+    store.mark_payment_failure_txn(
+        "TXN-2026-ERR-99",
+        DisbursementFailureCode.INVALID_IFSC,
+    )
+
+    crop_service = FakeCropAndCalamityService(store)
+    dry_result = await crop_service.verify_crop_cultivation(
+        citizen_token, "77/3B", "Wheat", "KHARIF-2026", "DRY-TALUKA-9"
+    )
+    assert dry_result.survey_status == CropVerificationStatus.WEATHER_TRIGGER_NOT_MET
+    assert dry_result.winds_weather_trigger_met is False
+
+    payment_service = FakePaymentRailService(store)
+    success_callback = await payment_service.initiate_disbursement(
+        GovernanceOutcomePayload(
+            session_id="sess-pay-1",
+            payload_id="ext-pay-1",
+            ai_confidence_score=0.96,
+            eligibility_status=EligibilityStatus.ELIGIBLE,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            disbursement_txn_id="TXN-2026-111222",
+            disbursement_status=DisbursementStatus.PENDING,
+            evaluated_at=datetime.now(UTC),
+        )
+    )
+    assert success_callback is not None
+    assert success_callback.disbursement_status == DisbursementStatus.SUCCESS
+
+    failed_callback = await payment_service.initiate_disbursement(
+        GovernanceOutcomePayload(
+            session_id="sess-pay-2",
+            payload_id="ext-pay-2",
+            ai_confidence_score=0.96,
+            eligibility_status=EligibilityStatus.ELIGIBLE,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            disbursement_txn_id="TXN-2026-ERR-99",
+            disbursement_status=DisbursementStatus.PENDING,
+            evaluated_at=datetime.now(UTC),
+        )
+    )
+    assert failed_callback is not None
+    assert failed_callback.disbursement_status == DisbursementStatus.FAILED
+    assert failed_callback.failure_reason_code == DisbursementFailureCode.INVALID_IFSC
+    assert store.describe_public_sandbox_roster()["disbursements_recorded"] == len(
+        store.disbursements
+    )
+    assert len(store.disbursements) == 2  # noqa: PLR2004

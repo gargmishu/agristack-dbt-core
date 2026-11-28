@@ -44,8 +44,13 @@ from src.data_models.raw_ingress import (
     UssdIngressPayload,
     WhatsAppIngressPayload,
 )
+from src.orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
-from src.services.dpi import create_payment_rail_service
+from src.services.dpi import (
+    FakeSovereignRegistryStore,
+    create_payment_rail_service,
+    tokenize_citizen_identifier,
+)
 from src.services.notification import MultichannelNotificationService
 
 TEST_PEPPER_SECRET: Final[str] = "test_pepper_outbound_confirmation_callbacks_888"  # noqa: S105
@@ -214,7 +219,12 @@ async def test_payment_rail_successful_clearing_callback() -> None:
 @pytest.mark.asyncio
 async def test_payment_rail_failed_clearing_callback() -> None:
     """Verifies PaymentRailService returns FAILED callback with NPCI-REJ reference on failure."""
-    payment_rail = create_payment_rail_service()
+    store = FakeSovereignRegistryStore()
+    store.mark_payment_failure_txn(
+        "TXN-2026-FAIL-44",
+        DisbursementFailureCode.ERR_INSUFFICIENT_BANK_ACCOUNT_MAPPING,
+    )
+    payment_rail = create_payment_rail_service(store=store)
 
     failed_approval_outcome = GovernanceOutcomePayload(
         session_id="session_payment_fail_02",
@@ -265,7 +275,31 @@ async def test_payment_rail_skips_non_approval_outcomes() -> None:
 @pytest.mark.asyncio
 async def test_end_to_end_roundtrip_payment_callback_and_outbound_receipts() -> None:
     """Verifies full roundtrip across all 4 channels linking UTR callbacks and carrier receipts."""
-    public_agent_gateway = PublicAgentApi()
+    citizen_token = tokenize_citizen_identifier(TEST_CITIZEN_PHONE, TEST_PEPPER_SECRET)
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-RT-001",
+        survey_number="101/2",
+        district="Meerut",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-RT-001",
+        survey_number="124/2A",
+        district="Pune",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-RT-001",
+        survey_number="45/1B",
+        land_record_key="LAND-REC-2004",
+        district="Karnal",
+        crop_name="Wheat",
+    )
+    public_agent_gateway = PublicAgentApi(orchestrator=ClaimOrchestrator(fake_registry_store=store))
     current_time = datetime.now(UTC)
 
     whatsapp_ingress = WhatsAppIngressPayload(

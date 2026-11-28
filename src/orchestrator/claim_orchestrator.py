@@ -55,7 +55,13 @@ from src.orchestrator.session_entity_merger import (
     SessionEntityMerger,
 )
 from src.services.ai.vernacular_entity_parser import VernacularEntityParser
-from src.services.dpi import PaymentRailService, create_payment_rail_service
+from src.services.dpi import (
+    FakeSovereignRegistryStore,
+    PaymentRailService,
+    build_default_fake_sovereign_registry_store,
+    create_beneficiary_registry_service,
+    create_payment_rail_service,
+)
 from src.services.persistence import LedgerPersistenceService
 
 logger = logging.getLogger(__name__)
@@ -144,21 +150,41 @@ class ClaimOrchestrator:
     See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 2.1)
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         claim_adjudicator: ClaimAdjudicator | None = None,
         case_management_service: CaseManagementService | None = None,
         payment_rail_service: PaymentRailService | None = None,
         ledger_persistence_service: LedgerPersistenceService | None = None,
+        *,
+        fake_registry_store: FakeSovereignRegistryStore | None = None,
     ) -> None:
         """Initializes the claim orchestrator with required governance and DPI dependencies."""
-        self._claim_adjudicator = claim_adjudicator or ClaimAdjudicator()
+        shared_store = fake_registry_store
+        if shared_store is None and claim_adjudicator is not None:
+            shared_store = claim_adjudicator.fake_registry_store
+        if shared_store is None and (
+            claim_adjudicator is None
+            or case_management_service is None
+            or payment_rail_service is None
+        ):
+            shared_store = build_default_fake_sovereign_registry_store()
+        self._fake_registry_store = shared_store
+        self._claim_adjudicator = claim_adjudicator or ClaimAdjudicator(
+            fake_registry_store=shared_store
+        )
         self._case_service = case_management_service or CaseManagementService(
+            beneficiary_service=create_beneficiary_registry_service(store=shared_store),
             ledger_persistence_service=ledger_persistence_service,
         )
-        self._payment_rail = payment_rail_service or create_payment_rail_service()
+        self._payment_rail = payment_rail_service or create_payment_rail_service(store=shared_store)
         self._persistence = ledger_persistence_service
         self._session_merger = SessionEntityMerger(persistence=ledger_persistence_service)
+
+    @property
+    def fake_registry_store(self) -> FakeSovereignRegistryStore | None:
+        """Returns the shared offline FakeSovereignRegistryStore backing default DPI clients."""
+        return self._fake_registry_store
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoint

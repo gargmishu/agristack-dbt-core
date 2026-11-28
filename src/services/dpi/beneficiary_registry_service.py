@@ -7,8 +7,9 @@ This service is dedicated to checking citizen beneficiary enrollment and scheme 
 against the external registry boundary. It does not own case review lifecycle state.
 
 In production environments, enforces live HTTPS communication via LiveBeneficiaryRegistryService
-with strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockBeneficiaryRegistryService provides deterministic offline simulation.
+with strict fail-fast configuration and fail-closed error handling (no fake fallback).
+In non-production, FakeBeneficiaryRegistryService verifies seasonal enrollment and NPCI APBS
+bank-DBT seeding backed by FakeSovereignRegistryStore.
 
 See: decisions/step2.3_governance_flows_and_state_transitions.md (Section 3.2)
 See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.3)
@@ -28,10 +29,9 @@ from src.config.service_settings import (
 )
 from src.data_models.caseworker import CaseworkerCaseReviewPayload
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    EXCLUDED_POLICY_PREFIX,
-    UNVERIFIED_IDENTITY_PREFIX,
-    UNVERIFIED_IDENTITY_TOKEN_ZERO,
+from src.services.dpi.fake_sovereign_registry import (
+    FakeBeneficiaryRegistryService,
+    FakeSovereignRegistryStore,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -44,7 +44,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "BeneficiaryRegistryService",
     "LiveBeneficiaryRegistryService",
-    "MockBeneficiaryRegistryService",
     "create_beneficiary_registry_service",
 ]
 
@@ -178,37 +177,14 @@ class LiveBeneficiaryRegistryService:
         )
 
 
-class MockBeneficiaryRegistryService:
-    """Deterministic local beneficiary registry simulation for offline testing."""
-
-    async def verify_incident_ticket_eligibility(
-        self, case_review: CaseworkerCaseReviewPayload
-    ) -> bool:
-        """Simulates eligibility verification for a staged incident ticket."""
-        return await self.query_beneficiary_eligibility(
-            case_review.tokenized_citizen_id,
-            str(case_review.application_intent),
-        )
-
-    async def query_beneficiary_eligibility(
-        self, tokenized_citizen_id: str, scheme_id: str
-    ) -> bool:
-        """Simulates beneficiary entitlement check with deterministic token rules."""
-        normalized_scheme_id = scheme_id.strip()
-        return bool(
-            tokenized_citizen_id != UNVERIFIED_IDENTITY_TOKEN_ZERO
-            and not tokenized_citizen_id.startswith(UNVERIFIED_IDENTITY_PREFIX)
-            and normalized_scheme_id
-            and not normalized_scheme_id.upper().startswith(EXCLUDED_POLICY_PREFIX)
-        )
-
-
-def create_beneficiary_registry_service(
+def create_beneficiary_registry_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    *,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> BeneficiaryRegistryService:
     """Factory creating appropriate beneficiary registry service implementation.
 
@@ -218,8 +194,8 @@ def create_beneficiary_registry_service(
        credentials are missing.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
        constructs LiveBeneficiaryRegistryService targeting those coordinates.
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed,
-       returns MockBeneficiaryRegistryService to guarantee offline test isolation.
+    3. Offline Fake Registry: Otherwise returns stateful FakeBeneficiaryRegistryService backed
+       by FakeSovereignRegistryStore.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -238,4 +214,4 @@ def create_beneficiary_registry_service(
             timeout_seconds=timeout_seconds,
         )
 
-    return MockBeneficiaryRegistryService()
+    return FakeBeneficiaryRegistryService(store=store)

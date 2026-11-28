@@ -1,3 +1,5 @@
+"""Unit tests for Fake & Live Scheme Policy Metadata (Data DHARA) services."""
+
 import json
 from http import HTTPStatus
 
@@ -12,29 +14,44 @@ from src.errors.service_errors import (
     ServiceUnavailableError,
 )
 from src.services.dpi import (
+    FakePolicyNotificationRecord,
+    FakeSchemePolicyService,
+    FakeSovereignRegistryStore,
     LiveSchemePolicyService,
-    MockSchemePolicyService,
     create_scheme_policy_service,
 )
-from src.services.dpi.dpi_mock_fixtures import EXCLUDED_POLICY_PREFIX
 
 
 @pytest.mark.asyncio
-async def test_mock_scheme_policy_service() -> None:
-    service = MockSchemePolicyService()
+async def test_fake_scheme_policy_service_checks_active_gazette_coverage() -> None:
+    store = FakeSovereignRegistryStore()
+    store.register_policy(
+        FakePolicyNotificationRecord(
+            gazette_id="MH-SDRF-2026-NASHIK",
+            district="Nashik",
+            season="KHARIF-2026",
+            covered_crops=("ONION", "SOYBEAN"),
+            sdrf_rate_per_ha_inr=17000.0,
+            is_active=True,
+        )
+    )
+    store.register_policy(
+        FakePolicyNotificationRecord(
+            gazette_id="MH-SDRF-2026-INACTIVE",
+            district="Pune",
+            season="KHARIF-2026",
+            covered_crops=("ONION",),
+            sdrf_rate_per_ha_inr=17000.0,
+            is_active=False,
+        )
+    )
+    service = FakeSchemePolicyService(store)
+
     assert await service.verify_scheme_policy_coverage("Nashik", "Onion", "KHARIF-2026") is True
-    assert (
-        await service.verify_scheme_policy_coverage(
-            f"{EXCLUDED_POLICY_PREFIX}_DISTRICT", "Onion", "KHARIF-2026"
-        )
-        is False
-    )
-    assert (
-        await service.verify_scheme_policy_coverage(
-            "Nashik", f"{EXCLUDED_POLICY_PREFIX}_CROP", "KHARIF-2026"
-        )
-        is False
-    )
+    assert await service.verify_scheme_policy_coverage("नासिक", "प्याज", "KHARIF-2026") is True
+    assert await service.verify_scheme_policy_coverage("Nashik", "Tobacco", "KHARIF-2026") is False
+    assert await service.verify_scheme_policy_coverage("Pune", "Onion", "KHARIF-2026") is False
+    assert await service.verify_scheme_policy_coverage("Barnala", "Onion", "KHARIF-2026") is False
     assert await service.verify_scheme_policy_coverage("   ", "Onion", "KHARIF-2026") is False
 
 
@@ -242,7 +259,7 @@ async def test_create_scheme_policy_service_factory(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("SCHEME_POLICY_API_KEY", raising=False)
 
     service = create_scheme_policy_service()
-    assert isinstance(service, MockSchemePolicyService)
+    assert isinstance(service, FakeSchemePolicyService)
 
     explicit_live = create_scheme_policy_service(
         endpoint_url="https://datadhara.ekstep.org",

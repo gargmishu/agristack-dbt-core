@@ -9,9 +9,10 @@ corroboration can compose or implement the `CropVerificationService` protocol ex
 introducing proprietary earth-observation dependencies into core adjudication.
 
 In production environments, `LiveCropVerificationService` enforces live HTTPS communication with
-strict fail-fast configuration and fail-closed error handling (zero mock fallback).
-In non-production environments, `MockCropVerificationService` provides deterministic offline
-simulation out of the box.
+strict fail-fast configuration and fail-closed error handling (zero fake fallback).
+In non-production environments, `FakeCropAndCalamityService` provides stateful offline
+AgriStack DCS + WINDS + Girdawari >=33% crop-loss verification backed by
+`FakeSovereignRegistryStore`.
 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 4.3)
 See: decisions/step2.3_governance_flows_and_state_transitions.md
@@ -29,22 +30,14 @@ from src.config.service_settings import (
     get_active_crop_season,
     get_agristack_dcs_api_key,
     get_agristack_dcs_endpoint,
-    get_sandbox_strict_registry_mode,
     is_production,
 )
 from src.data_models.common import CropVerificationSource, CropVerificationStatus
 from src.data_models.governance import CropVerificationResult
-from src.domain.taxonomy import canonicalize_crop_key
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    INELIGIBLE_CROP_PREFIX,
-    INVALID_LAND_RECORD_PREFIX,
-    INVALID_SURVEY_NUMBER,
-    MOCK_CADASTRAL_REGISTRY,
-    MOCK_DCS_SEASON_SUMMARY_REGISTRY,
-    UNMET_WINDS_BLOCK_PREFIX,
-    UNVERIFIED_IDENTITY_PREFIX,
-    UNVERIFIED_IDENTITY_TOKEN_ZERO,
+from src.services.dpi.fake_sovereign_registry import (
+    FakeCropAndCalamityService,
+    FakeSovereignRegistryStore,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -57,7 +50,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CropVerificationService",
     "LiveCropVerificationService",
-    "MockCropVerificationService",
     "create_crop_verification_service",
 ]
 
@@ -395,212 +387,14 @@ class LiveCropVerificationService:
         return None
 
 
-class MockCropVerificationService:
-    """Deterministic offline simulation of AgriStack DCS (UFSI) + WINDS/IMD weather triggers."""
-
-    def __init__(self, *, strict_registry_mode: bool | None = None) -> None:
-        """Initializes offline DCS simulator with optional fail-closed strict registry mode."""
-        self._strict_registry_mode = strict_registry_mode
-
-    async def verify_crop_cultivation(
-        self,
-        tokenized_citizen_id: str,
-        land_record_id: str,
-        crop_name: str,
-        active_season: str | None = None,
-        block_lgd_code: str | None = None,
-    ) -> CropVerificationResult:
-        """Simulates UFSI / OpenG2P FARMER_SEASON_SUMMARY and block WINDS rules offline."""
-        resolved_season = get_active_crop_season() if active_season is None else active_season
-        normalized_crop = crop_name.strip().upper()
-        normalized_plot = land_record_id.strip()
-        normalized_season = resolved_season.strip().upper()
-        normalized_block = block_lgd_code.strip().upper() if block_lgd_code else ""
-
-        if not (normalized_crop and normalized_plot and normalized_season):
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=CropVerificationStatus.CROP_MISMATCH,
-                verification_confidence=1.0,
-                verification_source=CropVerificationSource.AGRISTACK_DCS,
-                land_record_id=normalized_plot or "UNSPECIFIED_PLOT",
-                crop_code_or_name=normalized_crop or "UNSPECIFIED_CROP",
-                season=normalized_season or get_active_crop_season(),
-            )
-
-        if self._is_explicit_invalid_input(
-            tokenized_citizen_id=tokenized_citizen_id,
-            normalized_plot=normalized_plot,
-            normalized_crop=normalized_crop,
-        ):
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=CropVerificationStatus.CROP_MISMATCH,
-                verification_confidence=1.0,
-                verification_source=CropVerificationSource.AGRISTACK_DCS,
-                land_record_id=normalized_plot,
-                crop_code_or_name=crop_name.strip(),
-                season=normalized_season,
-            )
-
-        if normalized_block.startswith(UNMET_WINDS_BLOCK_PREFIX):
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=CropVerificationStatus.WEATHER_TRIGGER_NOT_MET,
-                verification_confidence=1.0,
-                verification_source=CropVerificationSource.AGRISTACK_DCS_WINDS,
-                land_record_id=normalized_plot,
-                crop_code_or_name=crop_name.strip(),
-                season=normalized_season,
-                dcs_farmer_season_summary_id=f"UFSI-DCS-{normalized_season}-{normalized_plot}",
-                winds_weather_trigger_met=False,
-            )
-
-        winds_triggered = True if normalized_block else None
-        registered_plot_key = self._resolve_registered_dcs_plot_key(normalized_plot)
-        if registered_plot_key is not None:
-            return self._evaluate_registered_mock_plot(
-                plot_id=registered_plot_key,
-                crop_name=crop_name.strip(),
-                normalized_season=normalized_season,
-                winds_triggered=winds_triggered,
-            )
-
-        source = (
-            CropVerificationSource.AGRISTACK_DCS_WINDS
-            if winds_triggered is not None
-            else CropVerificationSource.AGRISTACK_DCS
-        )
-        is_strict = (
-            self._strict_registry_mode
-            if self._strict_registry_mode is not None
-            else get_sandbox_strict_registry_mode()
-        )
-        if is_strict:
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=CropVerificationStatus.PENDING_SURVEY,
-                verification_confidence=_PENDING_SURVEY_CONFIDENCE,
-                verification_source=source,
-                land_record_id=normalized_plot,
-                crop_code_or_name=crop_name.strip(),
-                season=normalized_season,
-                dcs_farmer_season_summary_id=f"UFSI-DCS-UNENUMERATED-{normalized_plot}",
-                winds_weather_trigger_met=winds_triggered,
-            )
-
-        return CropVerificationResult(
-            is_crop_verified=True,
-            survey_status=CropVerificationStatus.VERIFIED,
-            verification_confidence=_AUTHORITATIVE_DCS_CONFIDENCE,
-            verification_source=source,
-            land_record_id=normalized_plot,
-            crop_code_or_name=crop_name.strip(),
-            season=normalized_season,
-            dcs_farmer_season_summary_id=f"UFSI-DCS-{normalized_season}-{normalized_plot}",
-            winds_weather_trigger_met=winds_triggered,
-        )
-
-    # -------------------------------------------------------------------------
-    # Private Helpers (Strictly at Bottom)
-    # -------------------------------------------------------------------------
-
-    @staticmethod
-    def _resolve_registered_dcs_plot_key(normalized_plot: str) -> str | None:
-        """Resolves a direct DCS plot key or mapped cadastral survey number if seeded."""
-        if normalized_plot in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
-            return normalized_plot
-        upper_plot = normalized_plot.upper()
-        if upper_plot in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
-            return upper_plot
-        cadastral_parcel = MOCK_CADASTRAL_REGISTRY.get(normalized_plot)
-        if cadastral_parcel is not None:
-            survey_key = cadastral_parcel.survey_number.strip().upper()
-            if survey_key in MOCK_DCS_SEASON_SUMMARY_REGISTRY:
-                return survey_key
-        return None
-
-    @staticmethod
-    def _is_explicit_invalid_input(
-        *,
-        tokenized_citizen_id: str,
-        normalized_plot: str,
-        normalized_crop: str,
-    ) -> bool:
-        """Detects deterministic mock rejection markers for ineligible crops or invalid plots."""
-        return (
-            normalized_crop.startswith(INELIGIBLE_CROP_PREFIX)
-            or normalized_plot.startswith(INVALID_LAND_RECORD_PREFIX)
-            or INVALID_SURVEY_NUMBER in normalized_plot
-            or tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
-            or tokenized_citizen_id.startswith(UNVERIFIED_IDENTITY_PREFIX)
-        )
-
-    @staticmethod
-    def _evaluate_registered_mock_plot(
-        *,
-        plot_id: str,
-        crop_name: str,
-        normalized_season: str,
-        winds_triggered: bool | None,
-    ) -> CropVerificationResult:
-        """Evaluates a seeded OpenG2P FARMER_SEASON_SUMMARY plot record."""
-        record = MOCK_DCS_SEASON_SUMMARY_REGISTRY[plot_id]
-        source = (
-            CropVerificationSource.AGRISTACK_DCS_WINDS
-            if winds_triggered is not None
-            else CropVerificationSource.AGRISTACK_DCS
-        )
-        if record.survey_status.requires_human_escalation:
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=record.survey_status,
-                verification_confidence=record.verification_confidence,
-                verification_source=source,
-                land_record_id=plot_id,
-                crop_code_or_name=crop_name,
-                season=normalized_season,
-                dcs_farmer_season_summary_id=record.summary_id,
-                winds_weather_trigger_met=winds_triggered,
-            )
-
-        canonical_claimed_crop = canonicalize_crop_key(crop_name)
-        canonical_sown_crops = {canonicalize_crop_key(entry) for entry in record.sown_crops}
-        if (
-            crop_name.upper() not in record.sown_crops
-            and canonical_claimed_crop not in canonical_sown_crops
-        ):
-            return CropVerificationResult(
-                is_crop_verified=False,
-                survey_status=CropVerificationStatus.CROP_MISMATCH,
-                verification_confidence=1.0,
-                verification_source=source,
-                land_record_id=plot_id,
-                crop_code_or_name=crop_name,
-                season=normalized_season,
-                dcs_farmer_season_summary_id=record.summary_id,
-                winds_weather_trigger_met=winds_triggered,
-            )
-
-        return CropVerificationResult(
-            is_crop_verified=True,
-            survey_status=CropVerificationStatus.VERIFIED,
-            verification_confidence=record.verification_confidence,
-            verification_source=source,
-            land_record_id=plot_id,
-            crop_code_or_name=crop_name,
-            season=normalized_season,
-            dcs_farmer_season_summary_id=record.summary_id,
-            winds_weather_trigger_met=winds_triggered,
-        )
-
-
-def create_crop_verification_service(
+def create_crop_verification_service(  # noqa: PLR0913
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
     timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
     require_live: bool | None = None,
+    *,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> CropVerificationService:
     """Factory creating the Gate-2 sovereign AgriStack DCS (UFSI) crop verification service.
 
@@ -610,7 +404,8 @@ def create_crop_verification_service(
        `AGRISTACK_DCS_API_KEY`, failing fast if credentials are missing.
     2. Explicit Parameters: If `endpoint_url` and `api_key` are provided directly,
        constructs a live UFSI DCS client targeting those coordinates.
-    3. Offline Simulation: Otherwise returns deterministic `MockCropVerificationService`.
+    3. Offline Fake Registry: Otherwise returns stateful `FakeCropAndCalamityService` backed
+       by `FakeSovereignRegistryStore`.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -627,4 +422,4 @@ def create_crop_verification_service(
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
         )
-    return MockCropVerificationService()
+    return FakeCropAndCalamityService(store=store)

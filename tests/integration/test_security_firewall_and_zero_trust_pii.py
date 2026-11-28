@@ -171,7 +171,26 @@ async def test_rate_limiting_quota_enforcement_and_caller_isolation() -> None:
         tokenizer=ZeroTrustIdentityTokenizer(pepper_key=TEST_PEPPER_SECRET),
         rate_limiter=strict_limiter,
     )
-    public_agent_gateway = PublicAgentApi(firewall=custom_firewall)
+    from src.orchestrator import ClaimOrchestrator  # noqa: PLC0415
+    from src.services.dpi import (  # noqa: PLC0415
+        FakeSovereignRegistryStore,
+        tokenize_citizen_identifier,
+    )
+
+    fake_store = FakeSovereignRegistryStore()
+    fake_store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=tokenize_citizen_identifier(
+            SECONDARY_CALLER_PHONE, TEST_PEPPER_SECRET
+        ),
+        farmer_id="AGRI-SEC-002",
+        survey_number="101/2",
+        district="Meerut",
+        crop_name="Wheat",
+    )
+    public_agent_gateway = PublicAgentApi(
+        firewall=custom_firewall,
+        orchestrator=ClaimOrchestrator(fake_registry_store=fake_store),
+    )
     current_time = datetime.now(UTC)
 
     # Primary caller sends 2 requests (within capacity=2)

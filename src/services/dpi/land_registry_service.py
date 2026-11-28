@@ -4,8 +4,9 @@ Connects to the sovereign land registry Digital Public Infrastructure to cross-m
 farmer identity tokens against cadastral land parcels and survey numbers.
 
 In production environments, LiveLandRegistryService enforces live HTTPS communication with
-strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockLandRegistryService provides deterministic simulation for offline testing.
+strict fail-fast configuration and fail-closed error handling (no fake fallback).
+In non-production, FakeLandRegistryService enforces strict parcel-to-owner HMAC binding
+backed by FakeSovereignRegistryStore.
 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 4.3)
 See: decisions/step2.3_governance_flows_and_state_transitions.md
@@ -22,7 +23,6 @@ from src.config.service_settings import (
     get_agristack_api_key,
     get_agristack_endpoint,
     get_enable_vc_proof_verification,
-    get_sandbox_strict_registry_mode,
     is_production,
 )
 from src.data_models.dpi.verifiable_credential_proof import (
@@ -32,18 +32,11 @@ from src.data_models.dpi.verifiable_credential_proof import (
 )
 from src.data_models.governance import LandVerificationResult
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    INVALID_LAND_RECORD_PREFIX,
-    INVALID_SURVEY_NUMBER,
-    MOCK_CADASTRAL_REGISTRY,
-    MOCK_DISTRICT_CANONICAL_MAP,
-    MOCK_SURVEY_TO_CADASTRAL_PARCEL,
-    UNVERIFIED_IDENTITY_PREFIX,
-    UNVERIFIED_IDENTITY_TOKEN_ZERO,
-    MockCadastralParcel,
+from src.services.dpi.fake_sovereign_registry import (
+    FakeLandRegistryService,
+    FakeSovereignRegistryStore,
 )
 from src.services.dpi.verifiable_credential_verifier import (
-    MockVerifiableCredentialVerifier,
     create_verifiable_credential_verifier,
 )
 from src.services.http_transport import (
@@ -57,7 +50,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "LandRegistryService",
     "LiveLandRegistryService",
-    "MockLandRegistryService",
     "create_land_registry_service",
 ]
 
@@ -288,226 +280,6 @@ class LiveLandRegistryService:
         return get_enable_vc_proof_verification()
 
 
-class MockLandRegistryService:
-    """Deterministic local simulation of cadastral land records for offline testing."""
-
-    def __init__(
-        self,
-        *,
-        vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
-        enable_vc_verification: bool | None = None,
-        strict_registry_mode: bool | None = None,
-        enforce_owner_binding: bool = False,
-    ) -> None:
-        """Initializes offline land registry simulator with optional VC, strict & owner flags."""
-        self._vc_verifier = vc_verifier
-        self._enable_vc_verification = enable_vc_verification
-        self._strict_registry_mode = strict_registry_mode
-        self._enforce_owner_binding = enforce_owner_binding
-
-    async def verify_land_record(
-        self,
-        tokenized_citizen_id: str,
-        land_record_id: str,
-        *,
-        district: str | None = None,
-        vc_proof: SelectiveDisclosureProofPayload | None = None,
-    ) -> bool:
-        """Simulates cadastral verification via opt-in VC proof or deterministic registry rules."""
-        resolution = await self.resolve_land_record(
-            tokenized_citizen_id,
-            land_record_id,
-            district=district,
-            vc_proof=vc_proof,
-        )
-        return resolution.is_entitled
-
-    async def resolve_land_record(
-        self,
-        tokenized_citizen_id: str,
-        land_record_id: str,
-        *,
-        district: str | None = None,
-        vc_proof: SelectiveDisclosureProofPayload | None = None,
-    ) -> LandVerificationResult:
-        """Resolves deterministic offline cadastral verification with optional owner binding."""
-        cleaned_record = land_record_id.strip()
-        if not cleaned_record:
-            return LandVerificationResult(
-                is_entitled=False,
-                owner_verified=False,
-                land_record_id="UNSPECIFIED",
-                failure_reason="EMPTY_LAND_RECORD_ID",
-            )
-
-        if vc_proof is not None and self._is_vc_verification_enabled():
-            verifier = self._vc_verifier or MockVerifiableCredentialVerifier()
-            verification_result = await verifier.verify_predicate_proof(
-                proof=vc_proof,
-                expected_predicate=SelectiveDisclosurePredicate.IS_ENTITLED_TO_LAND_PARCEL,
-                expected_subject_token=tokenized_citizen_id,
-                expected_land_record_id=cleaned_record,
-            )
-            return LandVerificationResult(
-                is_entitled=verification_result.is_valid,
-                owner_verified=verification_result.is_valid,
-                land_record_id=cleaned_record,
-                citizen_survey_number=cleaned_record,
-                district=district.strip() if district and district.strip() else None,
-                failure_reason=(
-                    None if verification_result.is_valid else str(verification_result.status)
-                ),
-            )
-
-        if (
-            cleaned_record.startswith(INVALID_LAND_RECORD_PREFIX)
-            or INVALID_SURVEY_NUMBER in cleaned_record
-            or tokenized_citizen_id == UNVERIFIED_IDENTITY_TOKEN_ZERO
-            or tokenized_citizen_id.startswith(UNVERIFIED_IDENTITY_PREFIX)
-        ):
-            return LandVerificationResult(
-                is_entitled=False,
-                owner_verified=False,
-                land_record_id=cleaned_record,
-                failure_reason="INVALID_PARCEL_OR_IDENTITY",
-            )
-
-        is_strict = (
-            self._strict_registry_mode
-            if self._strict_registry_mode is not None
-            else get_sandbox_strict_registry_mode()
-        )
-        normalized_record_id = cleaned_record.upper()
-        seeded_parcel = MOCK_CADASTRAL_REGISTRY.get(
-            cleaned_record
-        ) or MOCK_SURVEY_TO_CADASTRAL_PARCEL.get(normalized_record_id)
-        if seeded_parcel is not None:
-            return self._resolve_seeded_parcel(
-                seeded_parcel=seeded_parcel,
-                tokenized_citizen_id=tokenized_citizen_id,
-                land_record_id=cleaned_record,
-                district=district,
-                is_strict=is_strict,
-            )
-
-        if is_strict:
-            return LandVerificationResult(
-                is_entitled=False,
-                owner_verified=False,
-                land_record_id=cleaned_record,
-                district=district.strip() if district and district.strip() else None,
-                failure_reason="PARCEL_NOT_FOUND",
-            )
-        return LandVerificationResult(
-            is_entitled=True,
-            owner_verified=not self._enforce_owner_binding,
-            land_record_id=cleaned_record,
-            citizen_survey_number=cleaned_record,
-            district=district.strip() if district and district.strip() else None,
-        )
-
-    def _resolve_seeded_parcel(
-        self,
-        *,
-        seeded_parcel: MockCadastralParcel,
-        tokenized_citizen_id: str,
-        land_record_id: str,
-        district: str | None,
-        is_strict: bool,
-    ) -> LandVerificationResult:
-        """Evaluates entitlement, district jurisdiction, and optional owner_hmac_prefix binding."""
-        district_matches = self._is_seeded_parcel_entitled(
-            seeded_parcel,
-            district=district,
-            is_strict=is_strict,
-        )
-        owner_matches = tokenized_citizen_id.lower().startswith(
-            seeded_parcel.owner_hmac_prefix.lower()
-        )
-        if not district_matches:
-            reason = "PARCEL_NOT_ENTITLED" if not seeded_parcel.is_entitled else "DISTRICT_MISMATCH"
-            return LandVerificationResult(
-                is_entitled=False,
-                owner_verified=owner_matches,
-                land_record_id=land_record_id,
-                citizen_survey_number=seeded_parcel.survey_number,
-                district=seeded_parcel.district,
-                taluka=seeded_parcel.taluka,
-                village=seeded_parcel.village,
-                failure_reason=reason,
-            )
-        if self._enforce_owner_binding and not owner_matches:
-            return LandVerificationResult(
-                is_entitled=False,
-                owner_verified=False,
-                land_record_id=land_record_id,
-                citizen_survey_number=seeded_parcel.survey_number,
-                district=seeded_parcel.district,
-                taluka=seeded_parcel.taluka,
-                village=seeded_parcel.village,
-                failure_reason="OWNER_MISMATCH",
-            )
-        if district is not None and district.strip():
-            claimed_district = MOCK_DISTRICT_CANONICAL_MAP.get(
-                district.strip().lower(),
-                district.strip().lower(),
-            )
-            parcel_district = MOCK_DISTRICT_CANONICAL_MAP.get(
-                seeded_parcel.district.strip().lower(),
-                seeded_parcel.district.strip().lower(),
-            )
-            if claimed_district != parcel_district:
-                return LandVerificationResult(
-                    is_entitled=True,
-                    owner_verified=owner_matches,
-                    land_record_id=land_record_id,
-                    citizen_survey_number=seeded_parcel.survey_number,
-                    district=district.strip(),
-                )
-        return LandVerificationResult(
-            is_entitled=True,
-            owner_verified=owner_matches,
-            land_record_id=land_record_id,
-            citizen_survey_number=seeded_parcel.survey_number,
-            district=seeded_parcel.district,
-            taluka=seeded_parcel.taluka,
-            village=seeded_parcel.village,
-            land_area_hectares=seeded_parcel.land_area_hectares,
-            sdrf_relief_amount_inr=seeded_parcel.sdrf_relief_amount_inr,
-            sdrf_rate_per_ha_inr=seeded_parcel.sdrf_rate_per_ha_inr,
-        )
-
-    @staticmethod
-    def _is_seeded_parcel_entitled(
-        seeded_parcel: MockCadastralParcel,
-        *,
-        district: str | None,
-        is_strict: bool,
-    ) -> bool:
-        """Checks entitlement and, in strict mode, cross-matches claimed district jurisdiction."""
-        if not seeded_parcel.is_entitled:
-            return False
-        if not is_strict or district is None or not district.strip():
-            return True
-        claimed_district = MOCK_DISTRICT_CANONICAL_MAP.get(
-            district.strip().lower(),
-            district.strip().lower(),
-        )
-        parcel_district = MOCK_DISTRICT_CANONICAL_MAP.get(
-            seeded_parcel.district.strip().lower(),
-            seeded_parcel.district.strip().lower(),
-        )
-        return claimed_district == parcel_district
-
-    def _is_vc_verification_enabled(self) -> bool:
-        """Resolves whether opt-in VC selective-disclosure proof verification is active."""
-        if self._enable_vc_verification is not None:
-            return self._enable_vc_verification
-        if self._vc_verifier is not None:
-            return True
-        return get_enable_vc_proof_verification()
-
-
 def create_land_registry_service(  # noqa: PLR0913
     *,
     endpoint_url: str | None = None,
@@ -517,6 +289,7 @@ def create_land_registry_service(  # noqa: PLR0913
     require_live: bool | None = None,
     vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
     enable_vc_verification: bool | None = None,
+    store: FakeSovereignRegistryStore | None = None,
 ) -> LandRegistryService:
     """Factory creating appropriate land registry service implementation based on environment.
 
@@ -525,11 +298,9 @@ def create_land_registry_service(  # noqa: PLR0913
        constructs LiveLandRegistryService via environment settings, failing fast if credentials
        are missing.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
-       constructs LiveLandRegistryService targeting those coordinates (useful for local WireMock,
-       stub proxies, or partial sandbox integration without enforcing production invariants).
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed
-       (even if present in environment variables), returns MockLandRegistryService to
-       guarantee offline test isolation for local development and CI pipelines.
+       constructs LiveLandRegistryService targeting those coordinates.
+    3. Offline Fake Registry: Otherwise returns stateful FakeLandRegistryService backed by
+       FakeSovereignRegistryStore enforcing strict parcel-to-owner HMAC binding.
     """
     must_be_live = is_production() if require_live is None else require_live
     if must_be_live:
@@ -552,7 +323,8 @@ def create_land_registry_service(  # noqa: PLR0913
             enable_vc_verification=enable_vc_verification,
         )
 
-    return MockLandRegistryService(
+    return FakeLandRegistryService(
+        store=store,
         vc_verifier=vc_verifier,
         enable_vc_verification=enable_vc_verification,
     )

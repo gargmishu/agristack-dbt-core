@@ -45,11 +45,42 @@ from src.data_models.raw_ingress import (
     WhatsAppIngressPayload,
 )
 from src.gateway import IngestionFirewall, RateLimiter, ZeroTrustIdentityTokenizer
+from src.orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
+from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
 
 TEST_PEPPER_SECRET: Final[str] = "test_pepper_multichannel_ingress_convergence_123"  # noqa: S105
 TEST_PHONE_NUMBER: Final[str] = "+919876543210"
 EXPECTED_TOKEN_LENGTH: Final[int] = 64
+
+
+def _build_seeded_public_agent_gateway() -> PublicAgentApi:
+    """Constructs a PublicAgentApi with TEST_PHONE_NUMBER seeded across all test channels."""
+    citizen_token = tokenize_citizen_identifier(TEST_PHONE_NUMBER, TEST_PEPPER_SECRET)
+    store = FakeSovereignRegistryStore()
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-MC-001",
+        survey_number="101/2",
+        district="Meerut",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-MC-001",
+        survey_number="124/2A",
+        district="Pune",
+        crop_name="Wheat",
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=citizen_token,
+        farmer_id="AGRI-MC-001",
+        survey_number="45/1B",
+        land_record_key="LAND-REC-2004",
+        district="Karnal",
+        crop_name="Wheat",
+    )
+    return PublicAgentApi(orchestrator=ClaimOrchestrator(fake_registry_store=store))
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +94,7 @@ def setup_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 async def test_whatsapp_text_ingress_convergence() -> None:
     """Validates WhatsApp free-text message ingress through perimeter security and gateway."""
-    public_agent_gateway = PublicAgentApi()
+    public_agent_gateway = _build_seeded_public_agent_gateway()
 
     raw_whatsapp_text = WhatsAppIngressPayload(
         session_id="session_whatsapp_text_001",
@@ -112,7 +143,7 @@ async def test_whatsapp_text_ingress_convergence() -> None:
 @pytest.mark.asyncio
 async def test_whatsapp_voice_note_ingress_convergence() -> None:
     """Validates WhatsApp voice note audio ingress through ASR transcription and gateway."""
-    public_agent_gateway = PublicAgentApi()
+    public_agent_gateway = _build_seeded_public_agent_gateway()
 
     raw_whatsapp_audio = WhatsAppIngressPayload(
         session_id="session_whatsapp_audio_002",
@@ -161,7 +192,7 @@ async def test_whatsapp_voice_note_ingress_convergence() -> None:
 @pytest.mark.asyncio
 async def test_ivr_voice_ingress_convergence() -> None:
     """Validates IVR SIP telephony voice call ingress through ASR transcription and gateway."""
-    public_agent_gateway = PublicAgentApi()
+    public_agent_gateway = _build_seeded_public_agent_gateway()
 
     raw_ivr_voice = IvrIngressPayload(
         session_id="session_ivr_telephony_003",
@@ -209,7 +240,7 @@ async def test_ivr_voice_ingress_convergence() -> None:
 @pytest.mark.asyncio
 async def test_ussd_menu_ingress_convergence() -> None:
     """Validates USSD signaling keypress ingress executing fast-path structured menu bypass."""
-    public_agent_gateway = PublicAgentApi()
+    public_agent_gateway = _build_seeded_public_agent_gateway()
 
     raw_ussd_menu = UssdIngressPayload(
         session_id="session_ussd_menu_004",
@@ -253,7 +284,7 @@ async def test_ussd_menu_ingress_convergence() -> None:
 @pytest.mark.asyncio
 async def test_sms_ingress_convergence() -> None:
     """Validates transactional SMS text ingress through perimeter security and gateway."""
-    public_agent_gateway = PublicAgentApi()
+    public_agent_gateway = _build_seeded_public_agent_gateway()
 
     raw_sms_text = SmsIngressPayload(
         session_id="session_sms_text_005",

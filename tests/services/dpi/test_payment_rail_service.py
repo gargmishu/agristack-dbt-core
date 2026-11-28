@@ -1,3 +1,5 @@
+"""Unit tests for Fake & Live NPCI APBS / PFMS Payment Rail services."""
+
 from datetime import UTC, datetime
 from http import HTTPStatus
 
@@ -5,6 +7,7 @@ import httpx
 import pytest
 
 from src.data_models.common import (
+    DisbursementFailureCode,
     DisbursementStatus,
     EligibilityStatus,
     GovernanceAction,
@@ -19,15 +22,17 @@ from src.errors.service_errors import (
     ServiceUnavailableError,
 )
 from src.services.dpi import (
+    FakePaymentRailService,
+    FakeSovereignRegistryStore,
     LivePaymentRailService,
-    MockPaymentRailService,
     create_payment_rail_service,
 )
 
 
 @pytest.mark.asyncio
-async def test_mock_payment_rail_initiate_disbursement() -> None:
-    service = MockPaymentRailService()
+async def test_fake_payment_rail_initiate_disbursement_records_in_store() -> None:
+    store = FakeSovereignRegistryStore()
+    service = FakePaymentRailService(store)
     outcome = GovernanceOutcomePayload(
         session_id="sess_12345678",
         payload_id="ext_12345678",
@@ -42,12 +47,21 @@ async def test_mock_payment_rail_initiate_disbursement() -> None:
     assert result is not None
     assert result.disbursement_txn_id == "TXN-2026-987654"
     assert result.disbursement_status == DisbursementStatus.SUCCESS
+    assert len(store.disbursements) == 1
+    assert store.disbursements[0].disbursement_txn_id == "TXN-2026-987654"
 
 
 @pytest.mark.asyncio
-async def test_mock_payment_rail_disbursement_failure() -> None:
-    service = MockPaymentRailService()
-    outcome = GovernanceOutcomePayload(
+async def test_fake_payment_rail_disbursement_failure_and_async_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeSovereignRegistryStore()
+    store.mark_payment_failure_txn(
+        "TXN-2026-FAIL-101",
+        DisbursementFailureCode.ERR_INSUFFICIENT_BANK_ACCOUNT_MAPPING,
+    )
+    service = FakePaymentRailService(store)
+    failing_outcome = GovernanceOutcomePayload(
         session_id="sess_12345678",
         payload_id="ext_12345678",
         ai_confidence_score=0.96,
@@ -57,15 +71,35 @@ async def test_mock_payment_rail_disbursement_failure() -> None:
         disbursement_status=DisbursementStatus.PENDING,
         evaluated_at=datetime.now(UTC),
     )
-    result = await service.initiate_disbursement(outcome)
-    assert result is not None
-    assert result.disbursement_status == DisbursementStatus.FAILED
-    assert result.failure_reason_code is not None
+    failed_result = await service.initiate_disbursement(failing_outcome)
+    assert failed_result is not None
+    assert failed_result.disbursement_status == DisbursementStatus.FAILED
+    assert (
+        failed_result.failure_reason_code
+        == DisbursementFailureCode.ERR_INSUFFICIENT_BANK_ACCOUNT_MAPPING
+    )
+
+    monkeypatch.setenv("SANDBOX_ASYNC_SETTLEMENT", "true")
+    queued_outcome = GovernanceOutcomePayload(
+        session_id="sess_queued_1",
+        payload_id="ext_queued_1",
+        ai_confidence_score=0.96,
+        eligibility_status=EligibilityStatus.ELIGIBLE,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        disbursement_txn_id="TXN-2026-555111",
+        disbursement_status=DisbursementStatus.PENDING,
+        evaluated_at=datetime.now(UTC),
+    )
+    queued_result = await service.initiate_disbursement(queued_outcome)
+    assert queued_result is not None
+    assert queued_result.disbursement_status == DisbursementStatus.PENDING
+    assert queued_result.bank_reference_id.startswith("NPCI-QUEUED-")
 
 
 @pytest.mark.asyncio
-async def test_mock_payment_rail_skips_when_txn_id_is_none() -> None:
-    service = MockPaymentRailService()
+async def test_fake_payment_rail_skips_when_txn_id_is_none() -> None:
+    store = FakeSovereignRegistryStore()
+    service = FakePaymentRailService(store)
     outcome = GovernanceOutcomePayload(
         session_id="sess_12345678",
         payload_id="ext_12345678",
@@ -79,6 +113,7 @@ async def test_mock_payment_rail_skips_when_txn_id_is_none() -> None:
     )
     result = await service.initiate_disbursement(outcome)
     assert result is None
+    assert store.disbursements == ()
 
 
 @pytest.mark.asyncio
@@ -293,13 +328,11 @@ async def test_live_payment_rail_service_from_env(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(ServiceConfigurationError, match="API key is required"):
         LivePaymentRailService.from_env(endpoint_url="https://pfms.gov.in")
 
-    # From explicit parameters
     service = LivePaymentRailService.from_env(
         endpoint_url="https://pfms.gov.in", api_key="valid_key"
     )
     assert isinstance(service, LivePaymentRailService)
 
-    # From environment variables
     monkeypatch.setenv("NPCI_APBS_API_ENDPOINT", "https://pfms.gov.in")
     monkeypatch.setenv("NPCI_APBS_API_KEY", "valid_key")
     service_env = LivePaymentRailService.from_env()
@@ -313,7 +346,7 @@ async def test_create_payment_rail_service_factory(monkeypatch: pytest.MonkeyPat
     monkeypatch.delenv("NPCI_APBS_API_KEY", raising=False)
 
     service = create_payment_rail_service()
-    assert isinstance(service, MockPaymentRailService)
+    assert isinstance(service, FakePaymentRailService)
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     with pytest.raises(ServiceConfigurationError, match="NPCI_APBS_API_ENDPOINT"):

@@ -8,7 +8,7 @@ Stack IDIF selective-disclosure profiles.
 In production environments (when opt-in VC verification is enabled),
 LiveVerifiableCredentialVerifier dispatches strictly Zero-PII proof envelopes over HTTPS
 and fails closed on network, auth, or schema errors. In non-production,
-MockVerifiableCredentialVerifier performs deterministic offline signature, expiration,
+FakeVerifiableCredentialVerifier performs stateful offline signature, expiration,
 revocation, issuer-trust, subject-binding, and tamper checks.
 
 See: docs/dpg_standard_compliance.md (Indicator 7 Privacy & Indicator 8 Open Standards)
@@ -41,13 +41,6 @@ from src.data_models.dpi.verifiable_credential_proof import (
     VerifiableCredentialVerifierProtocol,
 )
 from src.errors.service_errors import ServiceResponsePayloadError
-from src.services.dpi.dpi_mock_fixtures import (
-    MOCK_VC_REVOKED_CREDENTIAL_IDS,
-    MOCK_VC_REVOKED_STATUS_LIST_MARKER,
-    MOCK_VC_SIGNING_SECRET,
-    MOCK_VC_TAMPERED_PROOF_MARKER,
-    MOCK_VC_TRUSTED_ISSUER_DIDS,
-)
 from src.services.http_transport import (
     ServiceHttpTransport,
     ServiceTransportConfig,
@@ -57,22 +50,43 @@ from src.services.http_transport import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "DEFAULT_FAKE_VC_REVOKED_CREDENTIAL_IDS",
+    "DEFAULT_FAKE_VC_SIGNING_SECRET",
+    "DEFAULT_FAKE_VC_TRUSTED_ISSUER_DIDS",
+    "FakeVerifiableCredentialVerifier",
     "LiveVerifiableCredentialVerifier",
-    "MockVerifiableCredentialVerifier",
     "VerifiableCredentialVerifierProtocol",
-    "build_mock_selective_disclosure_proof",
-    "compute_mock_vc_proof_value",
+    "build_fake_selective_disclosure_proof",
+    "compute_fake_vc_proof_value",
     "create_verifiable_credential_verifier",
 ]
+
+DEFAULT_FAKE_VC_TRUSTED_ISSUER_DIDS: Final[frozenset[str]] = frozenset(
+    {
+        "did:web:farmer-registry.agristack.gov.in",
+        "did:web:cadastral.agristack.gov.in",
+        "did:web:inji.mosip.gov.in",
+        "did:web:idif.gov.in",
+    }
+)
+DEFAULT_FAKE_VC_SIGNING_SECRET: Final[str] = "offline_sovereign_vc_verifier_fake_hmac_key_2026"  # noqa: S105
+DEFAULT_FAKE_VC_REVOKED_CREDENTIAL_IDS: Final[frozenset[str]] = frozenset(
+    {
+        "urn:uuid:vc-revoked-farmer-001",
+        "urn:uuid:vc-revoked-land-001",
+    }
+)
 
 _DEFAULT_VC_TIMEOUT_SECONDS: Final[float] = 3.0
 _VC_VERIFY_PATH: Final[str] = "/v1/vc/verify"
 _DEFAULT_PROOF_TYPE: Final[str] = "DataIntegrityProof"
-_DEFAULT_MOCK_ISSUER_DID: Final[str] = "did:web:inji.mosip.gov.in"
+_DEFAULT_FAKE_ISSUER_DID: Final[str] = "did:web:inji.mosip.gov.in"
 _DEFAULT_PROOF_TTL_DAYS: Final[int] = 180
+_REVOKED_STATUS_LIST_MARKER: Final[str] = "revoked"
+_TAMPERED_PROOF_MARKER: Final[str] = "tampered"
 
 
-def compute_mock_vc_proof_value(  # noqa: PLR0913
+def compute_fake_vc_proof_value(  # noqa: PLR0913
     *,
     credential_id: str,
     issuer_did: str,
@@ -81,7 +95,7 @@ def compute_mock_vc_proof_value(  # noqa: PLR0913
     scoped_land_record_id: str | None,
     issued_at: datetime,
     expires_at: datetime,
-    signing_secret: str = MOCK_VC_SIGNING_SECRET,
+    signing_secret: str = DEFAULT_FAKE_VC_SIGNING_SECRET,
 ) -> str:
     """Computes a deterministic offline HMAC-SHA256 proof digest for tamper detection."""
     sorted_predicates = ",".join(
@@ -104,30 +118,30 @@ def compute_mock_vc_proof_value(  # noqa: PLR0913
         canonical_signing_input.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    return f"zMockProof{digest}"
+    return f"zFakeProof{digest}"
 
 
-def build_mock_selective_disclosure_proof(  # noqa: PLR0913
+def build_fake_selective_disclosure_proof(  # noqa: PLR0913
     *,
     subject_tokenized_id: str,
     predicate: SelectiveDisclosurePredicate,
     predicate_value: bool = True,
     scoped_land_record_id: str | None = None,
     credential_id: str = "urn:uuid:vc-agristack-2026-0001",
-    issuer_did: str = _DEFAULT_MOCK_ISSUER_DID,
+    issuer_did: str = _DEFAULT_FAKE_ISSUER_DID,
     credential_format: VerifiableCredentialFormat = VerifiableCredentialFormat.W3C_VC_DATA_MODEL_V2,
     status_list_id: str | None = "https://status.agristack.gov.in/lists/2026#active",
     issued_at: datetime | None = None,
     expires_at: datetime | None = None,
     tampered: bool = False,
-    signing_secret: str = MOCK_VC_SIGNING_SECRET,
+    signing_secret: str = DEFAULT_FAKE_VC_SIGNING_SECRET,
 ) -> SelectiveDisclosureProofPayload:
     """Builds a deterministic offline W3C VC selective-disclosure proof for tests and sandboxes."""
     now = datetime.now(UTC)
     resolved_issued_at = issued_at or (now - timedelta(days=1))
     resolved_expires_at = expires_at or (now + timedelta(days=_DEFAULT_PROOF_TTL_DAYS))
     disclosed_predicates = {predicate: predicate_value}
-    proof_value = compute_mock_vc_proof_value(
+    proof_value = compute_fake_vc_proof_value(
         credential_id=credential_id,
         issuer_did=issuer_did,
         subject_tokenized_id=subject_tokenized_id,
@@ -138,7 +152,7 @@ def build_mock_selective_disclosure_proof(  # noqa: PLR0913
         signing_secret=signing_secret,
     )
     if tampered:
-        proof_value = f"zMockProof_{MOCK_VC_TAMPERED_PROOF_MARKER}_{'0' * 32}"
+        proof_value = f"zFakeProof_{_TAMPERED_PROOF_MARKER}_{'0' * 32}"
 
     return SelectiveDisclosureProofPayload(
         credential_id=credential_id,
@@ -230,22 +244,30 @@ class LiveVerifiableCredentialVerifier:
             ) from error
 
 
-class MockVerifiableCredentialVerifier:
-    """Deterministic offline verifier supporting valid, expired, revoked, and tampered proofs."""
+class FakeVerifiableCredentialVerifier:
+    """Stateful offline fake verifier supporting valid, expired, revoked, and tampered proofs."""
 
     def __init__(
         self,
         *,
-        trusted_issuer_dids: frozenset[str] = MOCK_VC_TRUSTED_ISSUER_DIDS,
-        revoked_credential_ids: frozenset[str] = MOCK_VC_REVOKED_CREDENTIAL_IDS,
-        signing_secret: str = MOCK_VC_SIGNING_SECRET,
+        trusted_issuer_dids: frozenset[str] = DEFAULT_FAKE_VC_TRUSTED_ISSUER_DIDS,
+        revoked_credential_ids: frozenset[str] = DEFAULT_FAKE_VC_REVOKED_CREDENTIAL_IDS,
+        signing_secret: str = DEFAULT_FAKE_VC_SIGNING_SECRET,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        """Initializes offline VC verifier with configurable trust, revocation, and clock hooks."""
-        self._trusted_issuer_dids = trusted_issuer_dids
-        self._revoked_credential_ids = revoked_credential_ids
+        """Initializes offline fake VC verifier with trust, revocation, and clock hooks."""
+        self._trusted_issuer_dids = set(trusted_issuer_dids)
+        self._revoked_credential_ids = set(revoked_credential_ids)
         self._signing_secret = signing_secret
         self._clock = clock or (lambda: datetime.now(UTC))
+
+    def register_trusted_issuer(self, issuer_did: str) -> None:
+        """Adds an issuer DID to the fake verifier trust registry."""
+        self._trusted_issuer_dids.add(issuer_did.strip())
+
+    def revoke_credential(self, credential_id: str) -> None:
+        """Adds a credential ID to the fake verifier revocation registry."""
+        self._revoked_credential_ids.add(credential_id.strip())
 
     async def verify_predicate_proof(
         self,
@@ -290,7 +312,7 @@ class MockVerifiableCredentialVerifier:
         if binding_failure is not None:
             return binding_failure
 
-        expected_proof_value = compute_mock_vc_proof_value(
+        expected_proof_value = compute_fake_vc_proof_value(
             credential_id=proof.credential_id,
             issuer_did=proof.issuer_did,
             subject_tokenized_id=proof.subject_tokenized_id,
@@ -300,7 +322,7 @@ class MockVerifiableCredentialVerifier:
             expires_at=proof.expires_at,
             signing_secret=self._signing_secret,
         )
-        if MOCK_VC_TAMPERED_PROOF_MARKER in proof.proof_value.lower() or not secrets.compare_digest(
+        if _TAMPERED_PROOF_MARKER in proof.proof_value.lower() or not secrets.compare_digest(
             proof.proof_value, expected_proof_value
         ):
             return VerifiableCredentialVerificationStatus.TAMPERED
@@ -310,7 +332,7 @@ class MockVerifiableCredentialVerifier:
 
         is_revoked_status_list = (
             proof.status_list_id is not None
-            and MOCK_VC_REVOKED_STATUS_LIST_MARKER in proof.status_list_id.lower()
+            and _REVOKED_STATUS_LIST_MARKER in proof.status_list_id.lower()
         )
         if proof.credential_id in self._revoked_credential_ids or is_revoked_status_list:
             return VerifiableCredentialVerificationStatus.REVOKED
@@ -386,4 +408,4 @@ def create_verifiable_credential_verifier(
             timeout_seconds=timeout_seconds,
         )
 
-    return MockVerifiableCredentialVerifier()
+    return FakeVerifiableCredentialVerifier()
