@@ -611,6 +611,64 @@ FETCH_ALL_CITIZEN_CLAIMS_SQL: Final[str] = """\
     LIMIT :limit_rows\
 """
 
+FETCH_RECENT_SESSIONS_SQL: Final[str] = """\
+    SELECT
+        session_id,
+        tokenized_phone_hash,
+        ingress_channel,
+        session_status,
+        created_at,
+        completed_at
+    FROM session_telemetry_log
+    ORDER BY created_at DESC, session_id DESC
+    LIMIT :limit_rows\
+"""
+
+FETCH_ALL_EXTRACTION_TURNS_SQL: Final[str] = """\
+    SELECT
+        payload_id,
+        session_id,
+        attempt_id,
+        raw_unstructured_text,
+        extraction_confidence,
+        extracted_district,
+        extracted_crop_type,
+        extracted_survey_number,
+        processing_state,
+        created_at
+    FROM session_extraction_details
+    ORDER BY session_id ASC, attempt_id ASC\
+"""
+
+FETCH_ALL_GOVERNANCE_CLAIMS_SQL: Final[str] = """\
+    SELECT
+        claim_id,
+        session_id,
+        payload_id,
+        tokenized_identity_hash,
+        application_status,
+        claimant_eligibility_status,
+        governance_action,
+        evaluated_at,
+        disbursement_status,
+        governance_metadata
+    FROM application_governance_ledger
+    ORDER BY evaluated_at DESC, claim_id DESC\
+"""
+
+FETCH_ALL_AUDIT_HISTORY_SQL: Final[str] = """\
+    SELECT
+        history_id,
+        claim_id,
+        previous_application_status,
+        new_application_status,
+        governance_action,
+        actor_id,
+        changed_at
+    FROM application_governance_ledger_history
+    ORDER BY changed_at ASC, history_id ASC\
+"""
+
 UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
     UPDATE application_governance_ledger
     SET disbursement_status = :disbursement_status,
@@ -1068,6 +1126,152 @@ class LedgerPersistenceService:
                 )
                 results.append(claim_record)
         return results
+
+    def fetch_all_record_lifecycles(self, *, limit: int = 200) -> list[dict[str, object]]:
+        """Assembles the complete cross-table lifecycle timeline for all recent sessions.
+
+        Joins `session_telemetry_log`, `session_extraction_details`,
+        `application_governance_ledger`, and `application_governance_ledger_history` into a
+        single Zero-PII record snapshot per session for the Record Lifecycle Debugger.
+        """
+        clamped_limit = max(1, min(limit, 500))
+        with self.database_engine.connect() as database_connection:
+            session_rows = [
+                self._normalize_row_values(row)
+                for row in database_connection.execute(
+                    text(FETCH_RECENT_SESSIONS_SQL),
+                    {"limit_rows": clamped_limit},
+                ).mappings()
+            ]
+            if not session_rows:
+                return []
+
+            turns_by_session: dict[str, list[dict[str, object]]] = {}
+            for turn_row in database_connection.execute(
+                text(FETCH_ALL_EXTRACTION_TURNS_SQL)
+            ).mappings():
+                normalized_turn = self._normalize_row_values(turn_row)
+                turn_session_id = str(normalized_turn["session_id"])
+                turns_by_session.setdefault(turn_session_id, []).append(normalized_turn)
+
+            claims_by_session: dict[str, dict[str, object]] = {}
+            for claim_row in database_connection.execute(
+                text(FETCH_ALL_GOVERNANCE_CLAIMS_SQL)
+            ).mappings():
+                normalized_claim = self._normalize_row_values(claim_row)
+                normalized_claim["governance_metadata"] = self._parse_metadata_dictionary(
+                    claim_row["governance_metadata"]
+                )
+                claim_session_id = str(normalized_claim["session_id"])
+                claims_by_session.setdefault(claim_session_id, normalized_claim)
+
+            history_by_claim: dict[str, list[dict[str, object]]] = {}
+            for history_row in database_connection.execute(
+                text(FETCH_ALL_AUDIT_HISTORY_SQL)
+            ).mappings():
+                normalized_history = self._normalize_row_values(history_row)
+                history_claim_id = str(normalized_history["claim_id"])
+                history_by_claim.setdefault(history_claim_id, []).append(normalized_history)
+
+        lifecycle_records: list[dict[str, object]] = []
+        for session_record in session_rows:
+            session_id = str(session_record["session_id"])
+            token_hash = str(session_record["tokenized_phone_hash"])
+            extraction_turns = turns_by_session.get(session_id, [])
+            governance_claim = claims_by_session.get(session_id)
+            claim_id = str(governance_claim["claim_id"]) if governance_claim is not None else None
+            audit_history = history_by_claim.get(claim_id, []) if claim_id else []
+            lifecycle_records.append(
+                {
+                    **session_record,
+                    "masked_farmer_id": self._derive_masked_farmer_id(token_hash),
+                    "turn_count": len(extraction_turns),
+                    "extraction_turns": extraction_turns,
+                    "governance_claim": governance_claim,
+                    "audit_history": audit_history,
+                    "lifecycle_stages": self._compute_lifecycle_stages(
+                        extraction_turns=extraction_turns,
+                        governance_claim=governance_claim,
+                        audit_history=audit_history,
+                    ),
+                }
+            )
+        return lifecycle_records
+
+    @staticmethod
+    def _derive_masked_farmer_id(tokenized_hash: str) -> str:
+        """Builds deterministic non-PII masked Farmer ID suffix from a 64-hex token."""
+        tail_hex = tokenized_hash.strip()[-8:]
+        try:
+            numeric_suffix = f"{int(tail_hex, 16) % 10000:04d}"
+        except ValueError:
+            numeric_suffix = "0000"
+        return f"AGRI-••••{numeric_suffix}"
+
+    @staticmethod
+    def _compute_lifecycle_stages(
+        *,
+        extraction_turns: list[dict[str, object]],
+        governance_claim: dict[str, object] | None,
+        audit_history: list[dict[str, object]],
+    ) -> list[dict[str, str]]:
+        """Computes ordered 6-stage lifecycle progression badges for debugger display."""
+        has_turns = bool(extraction_turns)
+        has_committed_turn = any(
+            str(turn.get("processing_state", "")).upper() == "COMMITTED"
+            for turn in extraction_turns
+        )
+        app_status = (
+            str(governance_claim.get("application_status", "")).upper()
+            if governance_claim is not None
+            else ""
+        )
+        gov_action = (
+            str(governance_claim.get("governance_action", "")).upper()
+            if governance_claim is not None
+            else ""
+        )
+        disb_status = (
+            str(governance_claim.get("disbursement_status") or "").upper()
+            if governance_claim is not None
+            else ""
+        )
+
+        extraction_state = "DONE" if has_committed_turn else ("ACTIVE" if has_turns else "SKIPPED")
+        if governance_claim is None:
+            gate3_state = "PENDING"
+        elif app_status == "REJECTED":
+            gate3_state = "FAILED"
+        elif app_status == "UNDER_REVIEW":
+            gate3_state = "ACTIVE"
+        else:
+            gate3_state = "DONE"
+
+        if app_status == "UNDER_REVIEW":
+            hitl_state = "ACTIVE"
+        elif gov_action in {"MANUAL_APPROVE", "MANUAL_REJECT"}:
+            hitl_state = "DONE"
+        else:
+            hitl_state = "SKIPPED"
+
+        if disb_status == "SUCCESS":
+            payment_state = "DONE"
+        elif disb_status in {"FAILED", "RETURNED"}:
+            payment_state = "FAILED"
+        elif disb_status in {"PENDING", "INITIATED"}:
+            payment_state = "ACTIVE"
+        else:
+            payment_state = "SKIPPED"
+
+        audit_state = "DONE" if audit_history else "PENDING"
+        return [
+            {"stage": "1. Ingress & HMAC", "state": "DONE"},
+            {"stage": "2. Extraction (Gate 2)", "state": extraction_state},
+            {"stage": "3. Policy Checks (Gate 3)", "state": gate3_state},
+            {"stage": "4. Officer HITL", "state": hitl_state},
+            {"stage": "5. NPCI / PFMS Payout", "state": payment_state},
+            {"stage": "6. CAG Audit Trail", "state": audit_state},
+        ]
 
     def is_session_tainted(self, session_id: str) -> bool:
         """Returns True if any prior turn in the session triggered 0.0 Security Zeroing."""

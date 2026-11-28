@@ -98,6 +98,8 @@ _HEALTH_PATH: Final[str] = "/healthz"
 _READY_PATH: Final[str] = "/readyz"
 _METRICS_PATH: Final[str] = "/metrics"
 _SANDBOX_UI_PATH: Final[str] = "/sandbox"
+_DEBUGGER_UI_PATH: Final[str] = "/debugger"
+_DEBUG_RECORDS_PATH: Final[str] = "/v1/debug/records"
 _SANDBOX_MEDIA_UPLOAD_PATH: Final[str] = "/sandbox/media"
 _SANDBOX_MEDIA_DOWNLOAD_PATH: Final[str] = "/sandbox/media/{media_id}.wav"
 _WHATSAPP_WEBHOOK_PATH: Final[str] = "/v1/webhooks/whatsapp"
@@ -368,6 +370,13 @@ class PublicAgentHttpServer:
         )
         return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
 
+    async def handle_record_debugger(self) -> HTMLResponse:
+        """Renders the standalone Record Lifecycle Debugger UI (non-production)."""
+        rendered_html = self._sandbox_renderer.render_debugger_html(
+            audit_auth_enabled=self._audit_api_token is not None,
+        )
+        return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
+
     async def handle_sandbox_media_upload(self, incoming_request: Request) -> JSONResponse:
         """Stores an ephemeral RAM-only voice recording and registers its Zero-PII transcript."""
         payload_mapping = await self._parse_json_mapping(incoming_request)
@@ -602,6 +611,54 @@ class PublicAgentHttpServer:
             content={"claim_id": claim_id, "audit_history": audit_history},
         )
 
+    async def handle_debug_records(self, incoming_request: Request) -> JSONResponse:
+        """Returns full Zero-PII lifecycle snapshots across all 4 ledger tables for debugging."""
+        auth_error_response = self._verify_endpoint_bearer_token(
+            incoming_request=incoming_request,
+            expected_token=self._audit_api_token,
+            endpoint_role="CAG Audit API",
+        )
+        if auth_error_response is not None:
+            return auth_error_response
+
+        raw_limit = incoming_request.query_params.get("limit", "200")
+        try:
+            limit_value = max(1, min(int(raw_limit), 500))
+        except ValueError:
+            limit_value = 200
+
+        channel_filter = (incoming_request.query_params.get("channel") or "").strip().upper()
+        status_filter = (incoming_request.query_params.get("status") or "").strip().upper()
+        search_query = (incoming_request.query_params.get("search") or "").strip().lower()
+
+        all_records = self._ledger_persistence_service.fetch_all_record_lifecycles(
+            limit=limit_value
+        )
+        summary = self._summarize_debug_records(all_records)
+        filtered_records = [
+            record
+            for record in all_records
+            if self._record_matches_debug_filters(
+                record=record,
+                channel_filter=channel_filter,
+                status_filter=status_filter,
+                search_query=search_query,
+            )
+        ]
+        readiness = self._ledger_persistence_service.check_readiness()
+        return JSONResponse(
+            status_code=HTTPStatus.OK,
+            content={
+                "summary": summary,
+                "readiness": {
+                    "is_ready": readiness.is_ready,
+                    "dialect": readiness.dialect,
+                    "immutable_audit_triggers_verified": not readiness.missing_triggers,
+                },
+                "records": filtered_records,
+            },
+        )
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
@@ -673,6 +730,14 @@ class PublicAgentHttpServer:
                 tags=[_TAG_SYSTEM_READINESS],
                 response_class=HTMLResponse,
                 summary="Interactive Citizen Multichannel Experience & Zero-Trust Sandbox UI",
+            )
+            fastapi_app.add_api_route(
+                _DEBUGGER_UI_PATH,
+                self.handle_record_debugger,
+                methods=["GET"],
+                tags=[_TAG_CASEWORKER_AND_AUDIT],
+                response_class=HTMLResponse,
+                summary="Interactive Zero-PII Record Lifecycle Debugger UI",
             )
             fastapi_app.add_api_route(
                 _SANDBOX_MEDIA_UPLOAD_PATH,
@@ -772,6 +837,13 @@ class PublicAgentHttpServer:
             methods=["GET"],
             tags=[_TAG_CASEWORKER_AND_AUDIT],
             summary="Export append-only SQL trigger CAG audit history for a claim",
+        )
+        fastapi_app.add_api_route(
+            _DEBUG_RECORDS_PATH,
+            self.handle_debug_records,
+            methods=["GET"],
+            tags=[_TAG_CASEWORKER_AND_AUDIT],
+            summary="Inspect complete cross-table Zero-PII lifecycle snapshots for all records",
         )
         return fastapi_app
 
@@ -1187,6 +1259,71 @@ class PublicAgentHttpServer:
             "outbound_notification": outbound_payload,
             "transmission_ack": intake_result.transmission_ack.model_dump(mode="json"),
         }
+
+    @staticmethod
+    def _summarize_debug_records(records: list[dict[str, object]]) -> dict[str, int]:
+        """Aggregates top-level KPI counters across all lifecycle records."""
+        counts: dict[str, int] = {
+            "total_sessions": len(records),
+            "total_claims": 0,
+            "approved": 0,
+            "under_review": 0,
+            "rejected": 0,
+            "pending_input": 0,
+            "disbursement_success": 0,
+            "disbursement_pending": 0,
+            "disbursement_failed": 0,
+            "audit_events": 0,
+        }
+        for record in records:
+            audit_rows = record.get("audit_history")
+            if isinstance(audit_rows, list):
+                counts["audit_events"] += len(audit_rows)
+            claim = record.get("governance_claim")
+            if not isinstance(claim, dict):
+                counts["pending_input"] += 1
+                continue
+            counts["total_claims"] += 1
+            app_status = str(claim.get("application_status") or "").upper()
+            if app_status == "APPROVED":
+                counts["approved"] += 1
+            elif app_status == "UNDER_REVIEW":
+                counts["under_review"] += 1
+            elif app_status == "REJECTED":
+                counts["rejected"] += 1
+            disb_status = str(claim.get("disbursement_status") or "").upper()
+            if disb_status == "SUCCESS":
+                counts["disbursement_success"] += 1
+            elif disb_status in {"PENDING", "INITIATED"}:
+                counts["disbursement_pending"] += 1
+            elif disb_status in {"FAILED", "RETURNED"}:
+                counts["disbursement_failed"] += 1
+        return counts
+
+    @staticmethod
+    def _record_matches_debug_filters(
+        *,
+        record: dict[str, object],
+        channel_filter: str,
+        status_filter: str,
+        search_query: str,
+    ) -> bool:
+        """Evaluates optional channel, status, and substring search filters for a record."""
+        if channel_filter and str(record.get("ingress_channel") or "").upper() != channel_filter:
+            return False
+        claim = record.get("governance_claim")
+        claim_dict = claim if isinstance(claim, dict) else None
+        effective_status = (
+            str(claim_dict.get("application_status") or "").upper()
+            if claim_dict is not None
+            else "PENDING_INPUT"
+        )
+        if status_filter and effective_status != status_filter:
+            return False
+        if not search_query:
+            return True
+        serialized = json.dumps(record, default=str).lower()
+        return search_query in serialized
 
     @classmethod
     def _build_unauthorized_response(cls, detail: str) -> JSONResponse:

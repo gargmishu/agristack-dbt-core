@@ -67,7 +67,10 @@ async def test_prepare_whatsapp_auto_approve(
         verified_season="KHARIF-2026",
     )
     verified_payload = await delivery_service._prepare_notification(verified_parcel_request)
-    assert "AgriStack DCS ✓" in verified_payload.formatted_message
+    assert "Karnal" in verified_payload.formatted_message
+    assert "Paddy" in verified_payload.formatted_message
+    assert "AgriStack DCS ✓" not in verified_payload.formatted_message
+    assert "≥33%" not in verified_payload.formatted_message
     assert "Satellite DCS" not in verified_payload.formatted_message
 
 
@@ -427,8 +430,8 @@ async def test_blind_audit_ux_invariants_across_channels(
     assert "⚠️" in failed_payload.formatted_message
     assert "🌾" not in failed_payload.formatted_message
     assert "बैंक शाखा" in failed_payload.formatted_message
-    assert "District Agricultural Officer Review ✓" in failed_payload.formatted_message
     assert "AgriStack DCS ✓" not in failed_payload.formatted_message
+    assert "≥33%" not in failed_payload.formatted_message
     assert "45/1B" in failed_payload.formatted_message
     assert "LAND-REC-2004" not in failed_payload.formatted_message
 
@@ -535,7 +538,7 @@ async def test_round_two_blind_audit_voice_hindi_season_and_duplicate_fixes(
         verified_season="KHARIF-2026",
     )
     wa_hi_payload = await delivery_service._prepare_notification(wa_hi_approved)
-    assert "स्वीकृत राहत राशि" in wa_hi_payload.formatted_message
+    assert "स्वीकृत राशि" in wa_hi_payload.formatted_message
     assert "संदर्भ संख्या" in wa_hi_payload.formatted_message
     assert "खरीफ 2026" in wa_hi_payload.formatted_message
     assert "KHARIF-2026" not in wa_hi_payload.formatted_message
@@ -638,9 +641,10 @@ async def test_round_three_state_terminology_sdrf_basis_spoken_digits_and_biling
     assert "Survey No. `124/2A`" in pune_approved.formatted_message
     assert "Khasra" not in pune_approved.formatted_message
     assert "Uruli Kanchan (Haveli)" in pune_approved.formatted_message
-    assert "₹17,000/ha" in pune_approved.formatted_message
-    assert "≥33% Loss" in pune_approved.formatted_message
-    assert "AGRI-••••4A2F" in pune_approved.formatted_message
+    assert "₹20,400" in pune_approved.formatted_message
+    assert "1.2 ha" in pune_approved.formatted_message
+    assert "AgriStack DCS ✓" not in pune_approved.formatted_message
+    assert "≥33%" not in pune_approved.formatted_message
     assert "Claim Status" in pune_approved.formatted_message
 
     # 2. Hindi IVR approval speaks spaced digits (no raw TXN- prefix) + 2-3 days timeline + एस एम एस

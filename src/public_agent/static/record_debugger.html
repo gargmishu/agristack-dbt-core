@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgriStack DBT Core — Record Lifecycle Debugger</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #273449;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { border-color: var(--accent); color: #fff; }
+    .btn.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
+    .btn.active-toggle { border-color: var(--green); color: #86efac; }
+    .readiness-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(34, 197, 94, 0.12);
+      color: #86efac;
+    }
+    .readiness-pill.warn { background: rgba(239, 68, 68, 0.14); color: #fca5a5; }
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 10px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: #0d1526;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; font-family: var(--mono); }
+    .kpi-val.green { color: var(--green); }
+    .kpi-val.amber { color: var(--amber); }
+    .kpi-val.red { color: var(--red); }
+    .kpi-val.blue { color: var(--accent); }
+    .filter-bar {
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .filter-bar select, .filter-bar input {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .filter-bar input[type="search"] { min-width: 260px; flex: 1; max-width: 420px; }
+    .auth-row { display: none; align-items: center; gap: 6px; }
+    .auth-row.visible { display: flex; }
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      min-height: 0;
+    }
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+    .record-list {
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      max-height: calc(100vh - 210px);
+      background: #0d1526;
+    }
+    .record-item {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .record-item:hover { background: rgba(56, 189, 248, 0.07); }
+    .record-item.selected {
+      background: rgba(56, 189, 248, 0.14);
+      border-left: 3px solid var(--accent);
+    }
+    .record-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .record-id {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: #f8fafc;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .record-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      font-family: var(--mono);
+    }
+    .pill.approved, .pill.pass, .pill.done, .pill.success { background: rgba(34,197,94,0.16); color: #86efac; }
+    .pill.under_review, .pill.escalate, .pill.active, .pill.pending { background: rgba(245,158,11,0.18); color: #fcd34d; }
+    .pill.rejected, .pill.fail, .pill.failed { background: rgba(239,68,68,0.18); color: #fca5a5; }
+    .pill.pending_input, .pill.skipped, .pill.not_checked { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+    .pill.live, .pill.live_guard, .pill.db_rule { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+    .pill.mock { background: rgba(167,139,250,0.18); color: #d8b4fe; }
+    .pill.gap { background: rgba(239,68,68,0.22); color: #fecaca; border: 1px solid rgba(239,68,68,0.4); }
+    .detail-pane {
+      overflow-y: auto;
+      max-height: calc(100vh - 210px);
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .empty-state {
+      color: var(--muted);
+      text-align: center;
+      padding: 48px 20px;
+      font-size: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 8px;
+    }
+    .step-box {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 10px;
+      background: var(--bg);
+    }
+    .step-box.done { border-color: rgba(34,197,94,0.5); }
+    .step-box.active { border-color: rgba(245,158,11,0.65); }
+    .step-box.failed { border-color: rgba(239,68,68,0.65); }
+    .step-name { font-size: 11px; font-weight: 600; margin-bottom: 5px; }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px 16px;
+    }
+    .kv-item { display: flex; flex-direction: column; gap: 2px; }
+    .kv-k { font-size: 11px; color: var(--muted); }
+    .kv-v { font-size: 13px; font-family: var(--mono); word-break: break-all; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(15, 23, 42, 0.6);
+    }
+    .mono { font-family: var(--mono); font-size: 11.5px; }
+    details summary {
+      cursor: pointer;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+      color: #cbd5e1;
+      max-height: 360px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span style="font-size:22px;">🔬</span>
+      <div>
+        <h1>AgriStack DBT Core — Record Lifecycle Debugger</h1>
+        <div class="brand-sub">Zero-PII end-to-end trace across Telemetry, Extraction Turns, Gate-3 Checks, Officer HITL, NPCI Settlement &amp; CAG Audit Triggers</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="readinessBadge" class="readiness-pill">Checking DB...</span>
+      <button id="autoRefreshBtn" type="button" class="btn active-toggle">● Auto-Refresh (5s)</button>
+      <button id="refreshBtn" type="button" class="btn primary">↻ Refresh Now</button>
+      <button id="exportJsonBtn" type="button" class="btn">⬇ Export JSON</button>
+      <a href="/sandbox" class="btn">← Citizen Sandbox</a>
+    </div>
+  </header>
+
+  <section class="kpi-strip">
+    <div class="kpi"><div class="kpi-label">Sessions</div><div id="kpiSessions" class="kpi-val blue">0</div></div>
+    <div class="kpi"><div class="kpi-label">Claims</div><div id="kpiClaims" class="kpi-val">0</div></div>
+    <div class="kpi"><div class="kpi-label">Approved</div><div id="kpiApproved" class="kpi-val green">0</div></div>
+    <div class="kpi"><div class="kpi-label">Officer Review</div><div id="kpiReview" class="kpi-val amber">0</div></div>
+    <div class="kpi"><div class="kpi-label">Rejected</div><div id="kpiRejected" class="kpi-val red">0</div></div>
+    <div class="kpi"><div class="kpi-label">Pending Input</div><div id="kpiPending" class="kpi-val">0</div></div>
+    <div class="kpi"><div class="kpi-label">Bank Settled</div><div id="kpiSettled" class="kpi-val green">0</div></div>
+    <div class="kpi"><div class="kpi-label">CAG Audit Rows</div><div id="kpiAudit" class="kpi-val blue">0</div></div>
+  </section>
+
+  <section class="filter-bar">
+    <select id="channelFilter" aria-label="Filter by channel">
+      <option value="">All Channels</option>
+      <option value="WHATSAPP">WhatsApp</option>
+      <option value="IVR_VOICE">IVR Voice</option>
+      <option value="USSD">USSD</option>
+      <option value="SMS">SMS</option>
+    </select>
+    <select id="statusFilter" aria-label="Filter by status">
+      <option value="">All Statuses</option>
+      <option value="APPROVED">Approved</option>
+      <option value="UNDER_REVIEW">Under Review</option>
+      <option value="REJECTED">Rejected</option>
+      <option value="PENDING_INPUT">Pending Input (No Claim Yet)</option>
+    </select>
+    <input id="searchInput" type="search" placeholder="Search session ID, claim ID, district, crop, Khasra, TXN, case ID, token..." />
+    <div id="authRow" class="auth-row">
+      <input id="auditTokenInput" type="password" placeholder="Audit Bearer Token" />
+    </div>
+    <span id="lastUpdated" style="margin-left:auto;font-size:11px;color:var(--muted);"></span>
+  </section>
+
+  <main class="workspace">
+    <aside id="recordList" class="record-list" aria-label="Recorded sessions">
+      <div class="empty-state">Loading records...</div>
+    </aside>
+    <section id="detailPane" class="detail-pane" aria-label="Record lifecycle inspector">
+      <div class="empty-state">
+        Select a session on the left (or submit a test claim in <a href="/sandbox" style="color:var(--accent);">Citizen Sandbox</a>) to inspect its full lifecycle, turn-by-turn extraction, step-by-step Gate-3 verification checks, payment settlement, and immutable CAG audit trail.
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const DEBUGGER_CONFIG = __AGRISTACK_DEBUGGER_CONFIG_JSON__;
+    const state = {
+      records: [],
+      selectedSessionId: null,
+      autoRefresh: true,
+      timerId: null
+    };
+
+    if (DEBUGGER_CONFIG.auditAuthEnabled) {
+      document.getElementById("authRow").classList.add("visible");
+    }
+
+    function escapeHtml(raw) {
+      return String(raw ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function pillClass(value) {
+      return String(value || "").toLowerCase().replace(/[^a-z0-9_]/g, "_");
+    }
+
+    function renderPill(value) {
+      if (!value) return "<span class='pill pending_input'>NONE</span>";
+      return `<span class="pill ${pillClass(value)}">${escapeHtml(value)}</span>`;
+    }
+
+    function buildQueryUrl() {
+      const params = new URLSearchParams();
+      const channel = document.getElementById("channelFilter").value;
+      const status = document.getElementById("statusFilter").value;
+      const search = document.getElementById("searchInput").value.trim();
+      if (channel) params.set("channel", channel);
+      if (status) params.set("status", status);
+      if (search) params.set("search", search);
+      const qs = params.toString();
+      return qs ? `/v1/debug/records?${qs}` : "/v1/debug/records";
+    }
+
+    async function loadRecords() {
+      const headers = {};
+      const token = document.getElementById("auditTokenInput").value.trim();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      try {
+        const response = await fetch(buildQueryUrl(), { headers });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        updateSummary(data.summary || {}, data.readiness || {});
+        state.records = data.records || [];
+        if (
+          state.records.length > 0 &&
+          !state.records.some((item) => item.session_id === state.selectedSessionId)
+        ) {
+          state.selectedSessionId = state.records[0].session_id;
+        }
+        renderRecordList();
+        renderDetailPane();
+        document.getElementById("lastUpdated").textContent =
+          `Updated ${new Date().toLocaleTimeString()} · ${state.records.length} shown`;
+      } catch (fetchError) {
+        document.getElementById("readinessBadge").className = "readiness-pill warn";
+        document.getElementById("readinessBadge").textContent = `Error: ${fetchError.message}`;
+      }
+    }
+
+    function updateSummary(summary, readiness) {
+      document.getElementById("kpiSessions").textContent = summary.total_sessions ?? 0;
+      document.getElementById("kpiClaims").textContent = summary.total_claims ?? 0;
+      document.getElementById("kpiApproved").textContent = summary.approved ?? 0;
+      document.getElementById("kpiReview").textContent = summary.under_review ?? 0;
+      document.getElementById("kpiRejected").textContent = summary.rejected ?? 0;
+      document.getElementById("kpiPending").textContent = summary.pending_input ?? 0;
+      document.getElementById("kpiSettled").textContent = summary.disbursement_success ?? 0;
+      document.getElementById("kpiAudit").textContent = summary.audit_events ?? 0;
+
+      const badge = document.getElementById("readinessBadge");
+      if (readiness.is_ready && readiness.immutable_audit_triggers_verified) {
+        badge.className = "readiness-pill";
+        badge.textContent = `● ${String(readiness.dialect || "db").toUpperCase()} · CAG Triggers Active`;
+      } else {
+        badge.className = "readiness-pill warn";
+        badge.textContent = "▲ DB / Audit Trigger Check Failed";
+      }
+    }
+
+    function latestSlotSummary(record) {
+      const claim = record.governance_claim;
+      const meta = (claim && claim.governance_metadata) || {};
+      const turns = record.extraction_turns || [];
+      const lastTurn = turns.length ? turns[turns.length - 1] : {};
+      const district = meta.verified_district || lastTurn.extracted_district || "";
+      const crop = meta.verified_crop_name || lastTurn.extracted_crop_type || "";
+      const parcel = meta.verified_survey_number || lastTurn.extracted_survey_number || "";
+      return [district, crop, parcel].filter(Boolean).join(" · ") || "No parcel extracted yet";
+    }
+
+    function renderRecordList() {
+      const listEl = document.getElementById("recordList");
+      if (!state.records.length) {
+        listEl.innerHTML = `<div class="empty-state">No records match the current filters.<br/><br/>Send a message in <a href="/sandbox" style="color:var(--accent);">Citizen Sandbox</a> and watch it appear here live.</div>`;
+        return;
+      }
+      listEl.innerHTML = state.records.map((record) => {
+        const claim = record.governance_claim;
+        const status = claim ? claim.application_status : "PENDING_INPUT";
+        const meta = (claim && claim.governance_metadata) || {};
+        const refId = meta.disbursement_txn_id || meta.escalation_case_id || meta.rejection_reason || "";
+        const selectedClass = record.session_id === state.selectedSessionId ? "selected" : "";
+        return `
+          <div class="record-item ${selectedClass}" data-session-id="${escapeHtml(record.session_id)}">
+            <div class="record-top">
+              <span class="record-id" title="${escapeHtml(record.session_id)}">${escapeHtml(record.session_id)}</span>
+              ${renderPill(status)}
+            </div>
+            <div style="font-size:12.5px;margin-bottom:5px;color:#e2e8f0;">${escapeHtml(latestSlotSummary(record))}</div>
+            <div class="record-meta">
+              <span class="pill live">${escapeHtml(record.ingress_channel)}</span>
+              <span>${record.turn_count} turn${record.turn_count === 1 ? "" : "s"}</span>
+              ${refId ? `<span class="mono">${escapeHtml(refId)}</span>` : ""}
+              ${claim && claim.disbursement_status ? renderPill(claim.disbursement_status) : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      listEl.querySelectorAll(".record-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          state.selectedSessionId = el.getAttribute("data-session-id");
+          renderRecordList();
+          renderDetailPane();
+        });
+      });
+    }
+
+    function renderDetailPane() {
+      const pane = document.getElementById("detailPane");
+      const record = state.records.find((item) => item.session_id === state.selectedSessionId);
+      if (!record) {
+        pane.innerHTML = `<div class="empty-state">Select a session record on the left to inspect its complete lifecycle.</div>`;
+        return;
+      }
+
+      const claim = record.governance_claim;
+      const meta = (claim && claim.governance_metadata) || {};
+      const checks = Array.isArray(meta.verification_checks) ? meta.verification_checks : [];
+      const turns = record.extraction_turns || [];
+      const history = record.audit_history || [];
+      const stages = record.lifecycle_stages || [];
+
+      const stepperHtml = stages.map((st) => `
+        <div class="step-box ${pillClass(st.state)}">
+          <div class="step-name">${escapeHtml(st.stage)}</div>
+          ${renderPill(st.state)}
+        </div>
+      `).join("");
+
+      const turnsHtml = turns.length
+        ? `<table>
+            <thead>
+              <tr><th>Turn</th><th>Payload</th><th>Raw Input / Transcript</th><th>Slots (District · Crop · Parcel)</th><th>Conf</th><th>State</th><th>Timestamp</th></tr>
+            </thead>
+            <tbody>
+              ${turns.map((turn) => `
+                <tr>
+                  <td class="mono">#${escapeHtml(turn.attempt_id)}</td>
+                  <td class="mono">${escapeHtml(turn.payload_id)}</td>
+                  <td>${escapeHtml(turn.raw_unstructured_text)}</td>
+                  <td class="mono">${escapeHtml([turn.extracted_district, turn.extracted_crop_type, turn.extracted_survey_number].filter(Boolean).join(" · ") || "—")}</td>
+                  <td class="mono">${Number(turn.extraction_confidence ?? 0).toFixed(2)}</td>
+                  <td>${renderPill(turn.processing_state)}</td>
+                  <td class="mono">${escapeHtml(turn.created_at)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>`
+        : `<div style="color:var(--muted);font-size:12px;">Greeting / read-only inquiry session (no extraction turn persisted).</div>`;
+
+      const checksHtml = checks.length
+        ? `<table>
+            <thead>
+              <tr><th>#</th><th>Verification Check</th><th>Result</th><th>Mode</th><th>Evidence / Audit Note</th></tr>
+            </thead>
+            <tbody>
+              ${checks.map((chk) => `
+                <tr>
+                  <td class="mono">${escapeHtml(chk.step)}</td>
+                  <td style="font-weight:600;">${escapeHtml(chk.check_name)}</td>
+                  <td>${renderPill(chk.status)}</td>
+                  <td>${renderPill(chk.mode)}</td>
+                  <td>${escapeHtml(chk.detail)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>`
+        : `<div style="color:var(--muted);font-size:12px;">${claim ? "No verification_checks trace recorded on this claim." : "Claim has not yet reached Gate-3 policy adjudication."}</div>`;
+
+      const claimHtml = claim
+        ? `<div class="kv-grid">
+            <div class="kv-item"><span class="kv-k">Claim ID</span><span class="kv-v">${escapeHtml(claim.claim_id)}</span></div>
+            <div class="kv-item"><span class="kv-k">Application Status</span><span class="kv-v">${renderPill(claim.application_status)}</span></div>
+            <div class="kv-item"><span class="kv-k">Governance Action</span><span class="kv-v">${escapeHtml(claim.governance_action)}</span></div>
+            <div class="kv-item"><span class="kv-k">Eligibility Status</span><span class="kv-v">${escapeHtml(claim.claimant_eligibility_status)}</span></div>
+            <div class="kv-item"><span class="kv-k">Approved Amount</span><span class="kv-v">${meta.approval_amount != null ? `₹${Number(meta.approval_amount).toLocaleString()}` : "—"}</span></div>
+            <div class="kv-item"><span class="kv-k">Disbursement Status</span><span class="kv-v">${claim.disbursement_status ? renderPill(claim.disbursement_status) : "—"}</span></div>
+            <div class="kv-item"><span class="kv-k">Transaction / Case Ref</span><span class="kv-v">${escapeHtml(meta.disbursement_txn_id || meta.escalation_case_id || "—")}</span></div>
+            <div class="kv-item"><span class="kv-k">Bank UTR / Cleared At</span><span class="kv-v">${escapeHtml([meta.bank_reference_id, meta.cleared_at].filter(Boolean).join(" · ") || "—")}</span></div>
+            <div class="kv-item"><span class="kv-k">Rejection / Failure Reason</span><span class="kv-v">${escapeHtml(meta.rejection_reason || meta.failure_reason_code || "—")}</span></div>
+            <div class="kv-item"><span class="kv-k">DCS Source / Status</span><span class="kv-v">${escapeHtml([meta.crop_verification_source, meta.crop_verification_status].filter(Boolean).join(" · ") || "—")}</span></div>
+            <div class="kv-item"><span class="kv-k">Village / Area</span><span class="kv-v">${escapeHtml([meta.verified_village, meta.verified_land_area_ha ? `${meta.verified_land_area_ha} ha` : ""].filter(Boolean).join(" · ") || "—")}</span></div>
+            <div class="kv-item"><span class="kv-k">Reviewer / Notes</span><span class="kv-v">${escapeHtml([meta.reviewer_id, meta.review_notes].filter(Boolean).join(" — ") || "—")}</span></div>
+          </div>`
+        : `<div style="color:var(--muted);font-size:12px;">No row in <code>application_governance_ledger</code> yet (session still gathering inputs or read-only inquiry).</div>`;
+
+      const auditHtml = history.length
+        ? `<table>
+            <thead>
+              <tr><th>Audit ID</th><th>Transition</th><th>Action</th><th>Actor</th><th>Changed At (Immutable Trigger)</th></tr>
+            </thead>
+            <tbody>
+              ${history.map((row) => `
+                <tr>
+                  <td class="mono">#${escapeHtml(row.history_id)}</td>
+                  <td class="mono">${escapeHtml(row.previous_application_status || "INITIAL")} → <strong>${escapeHtml(row.new_application_status)}</strong></td>
+                  <td class="mono">${escapeHtml(row.governance_action)}</td>
+                  <td class="mono">${escapeHtml(row.actor_id)}</td>
+                  <td class="mono">${escapeHtml(row.changed_at)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>`
+        : `<div style="color:var(--muted);font-size:12px;">No immutable CAG trigger entries yet.</div>`;
+
+      pane.innerHTML = `
+        <div class="card">
+          <h2>
+            <span>Lifecycle Progression — ${escapeHtml(record.session_id)}</span>
+            <span>${renderPill(record.ingress_channel)} ${renderPill(record.session_status)}</span>
+          </h2>
+          <div class="stepper">${stepperHtml}</div>
+          <div class="kv-grid" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <div class="kv-item"><span class="kv-k">Masked Farmer ID</span><span class="kv-v">${escapeHtml(record.masked_farmer_id)}</span></div>
+            <div class="kv-item"><span class="kv-k">Zero-PII Token (SHA-256 HMAC)</span><span class="kv-v">${escapeHtml(record.tokenized_phone_hash)}</span></div>
+            <div class="kv-item"><span class="kv-k">Created At</span><span class="kv-v">${escapeHtml(record.created_at)}</span></div>
+            <div class="kv-item"><span class="kv-k">Completed At</span><span class="kv-v">${escapeHtml(record.completed_at || "In Progress")}</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>Step-by-Step Gate-3 Verification Checks (${checks.length})</span></h2>
+          ${checksHtml}
+        </div>
+
+        <div class="card">
+          <h2><span>Turn-by-Turn Extraction Timeline (${turns.length})</span></h2>
+          ${turnsHtml}
+        </div>
+
+        <div class="card">
+          <h2><span>Governance Ledger &amp; Payment Settlement</span></h2>
+          ${claimHtml}
+        </div>
+
+        <div class="card">
+          <h2><span>Immutable CAG SQL Trigger Audit Trail (${history.length})</span></h2>
+          ${auditHtml}
+        </div>
+
+        <div class="card">
+          <details>
+            <summary>Raw Zero-PII Lifecycle JSON</summary>
+            <pre>${escapeHtml(JSON.stringify(record, null, 2))}</pre>
+          </details>
+        </div>
+      `;
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", loadRecords);
+    document.getElementById("channelFilter").addEventListener("change", loadRecords);
+    document.getElementById("statusFilter").addEventListener("change", loadRecords);
+    document.getElementById("searchInput").addEventListener("input", loadRecords);
+    document.getElementById("auditTokenInput").addEventListener("change", loadRecords);
+
+    document.getElementById("autoRefreshBtn").addEventListener("click", () => {
+      state.autoRefresh = !state.autoRefresh;
+      const btn = document.getElementById("autoRefreshBtn");
+      btn.classList.toggle("active-toggle", state.autoRefresh);
+      btn.textContent = state.autoRefresh ? "● Auto-Refresh (5s)" : "○ Auto-Refresh Off";
+    });
+
+    document.getElementById("exportJsonBtn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(state.records, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `agristack_record_lifecycles_${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    });
+
+    loadRecords();
+    state.timerId = setInterval(() => {
+      if (state.autoRefresh) loadRecords();
+    }, 5000);
+  </script>
+</body>
+</html>

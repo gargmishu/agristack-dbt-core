@@ -220,8 +220,6 @@ _HINGLISH_CROP_LABELS: Final[dict[str, str]] = {
     "मक्का": "Makka",
 }
 
-_MHA_SDRF_IRRIGATED_RATE_INR: Final[int] = 17000
-
 _SEASON_HINDI_NAMES: Final[dict[str, str]] = {
     "KHARIF": "खरीफ",
     "RABI": "रबी",
@@ -492,44 +490,35 @@ class MultichannelNotificationService:
         *,
         is_hindi: bool,
     ) -> str:
-        """Formats localized WhatsApp approval, status-check, or bank-failure card."""
-        amount_display = self._format_amount_basis(request, is_hindi=is_hindi)
-        dpi_summary_block = self._format_dpi_verification_block(request, is_hindi=is_hindi)
-        farmer_line = self._format_farmer_identity_line(request, is_hindi=is_hindi)
-        amount_label = "स्वीकृत राहत राशि (SDRF नियम)" if is_hindi else "Approved Relief (SDRF Norm)"
-        txn_label = "संदर्भ संख्या" if is_hindi else "Transaction Reference"
+        """Formats concise WhatsApp approval, status-check, or bank-failure card."""
+        amount_display = f"*{self._format_inr_amount(request.approved_amount)}*"
+        parcel_summary_line = self._format_dpi_verification_block(request, is_hindi=is_hindi)
+        amount_label = "स्वीकृत राशि" if is_hindi else "Approved Amount"
+        txn_label = "संदर्भ संख्या" if is_hindi else "Reference"
 
         if request.disbursement_status == DisbursementStatus.FAILED:
             helpline = get_helpline_number()
             if is_hindi:
                 return (
                     "⚠️ *भुगतान रुका हुआ है — बैंक खाता जांचें*\n\n"
-                    "आपका फसल राहत आवेदन स्वीकृत है (राशि सुरक्षित है), लेकिन बैंक खाते में "
-                    "आधार-डीबीटी लिंकिंग न होने या खाता निष्क्रिय होने के कारण भुगतान रुक गया है।\n\n"
-                    f"{farmer_line}"
-                    f"{dpi_summary_block}"
+                    f"{parcel_summary_line}"
                     f"• *{amount_label}:* {amount_display}\n"
                     f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
                     "• *भुगतान स्थिति:* बैंक ट्रांसफ़र *विफल*\n\n"
-                    "• *अगला कदम:* अपनी बैंक शाखा जाकर खाते में आधार-डीबीटी लिंकिंग व KYC "
-                    "चालू कराएं। अपडेट होने पर PFMS पुनः प्रयास करेगा; सहायता हेतु नजदीकी CSC / "
-                    f"कृषि कार्यालय या हेल्पलाइन *{helpline}* पर संपर्क करें।"
+                    "• *अगला कदम:* अपनी बैंक शाखा जाकर आधार-डीबीटी लिंकिंग व KYC चालू कराएं। "
+                    f"सहायता हेतु टोल-फ्री *{helpline}* पर कॉल करें।"
                 )
             return (
-                "⚠️ *AgriStack Payment Action Needed (Bank Transfer Failed)*\n\n"
-                "Your relief claim is approved (funds are reserved), but bank transfer "
-                "*FAILED* due to inactive Aadhaar-DBT seeding or bank KYC/account status.\n\n"
-                f"{farmer_line}"
-                f"{dpi_summary_block}"
+                "⚠️ *Payment Action Needed — Bank Transfer Failed*\n\n"
+                f"{parcel_summary_line}"
                 f"• *{amount_label}:* {amount_display}\n"
                 f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
-                "• *Status:* Bank credit *FAILED*\n\n"
-                "• *Next Step:* Visit your bank branch to verify NPCI Aadhaar-DBT seeding & KYC. "
-                "Once updated, PFMS will re-queue payment; contact your District Agriculture "
-                f"Office/CSC or helpline {helpline} with this reference for assistance."
+                "• *Payment Status:* Bank transfer *FAILED*\n\n"
+                "• *Next Step:* Visit your bank branch to verify Aadhaar-DBT seeding & KYC. "
+                f"Call toll-free {helpline} for assistance."
             )
 
-        settlement_footer = self._format_whatsapp_settlement_footer(
+        payment_line = self._format_whatsapp_settlement_footer(
             disbursement_status=request.disbursement_status,
             is_hindi=is_hindi,
         )
@@ -537,41 +526,27 @@ class MultichannelNotificationService:
             header = (
                 "🔍 *आवेदन स्टेटस — स्वीकृत*\n\n"
                 if request.is_status_check
-                else "🌾 *एग्रीस्टैक फसल राहत स्वीकृति*\n\n"
-            )
-            intro = (
-                "आपके आवेदन की वर्तमान स्थिति *स्वीकृत* है।\n\n"
-                if request.is_status_check
-                else "आपका फसल राहत आवेदन *स्वीकृत* हो गया है।\n\n"
+                else "🌾 *फसल राहत आवेदन स्वीकृत*\n\n"
             )
             return (
                 f"{header}"
-                f"{intro}"
-                f"{farmer_line}"
-                f"{dpi_summary_block}"
+                f"{parcel_summary_line}"
                 f"• *{amount_label}:* {amount_display}\n"
                 f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
-                f"{settlement_footer}"
+                f"{payment_line}"
             )
 
         header_en = (
-            "🔍 *AgriStack Claim Status — Approved*\n\n"
+            "🔍 *Claim Status — APPROVED*\n\n"
             if request.is_status_check
-            else "🌾 *AgriStack Crop Relief Confirmation*\n\n"
-        )
-        intro_en = (
-            "Your crop loss relief claim is *APPROVED*.\n\n"
-            if request.is_status_check
-            else "Your crop loss relief claim has been *APPROVED*.\n\n"
+            else "🌾 *Crop Relief Claim APPROVED*\n\n"
         )
         return (
             f"{header_en}"
-            f"{intro_en}"
-            f"{farmer_line}"
-            f"{dpi_summary_block}"
+            f"{parcel_summary_line}"
             f"• *{amount_label}:* {amount_display}\n"
             f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
-            f"{settlement_footer}"
+            f"{payment_line}"
         )
 
     def _format_whatsapp_review_card(
@@ -729,8 +704,7 @@ class MultichannelNotificationService:
                 f"{next_step_en}"
             )
         return (
-            "❌ *AgriStack — Claim Not Approved*\n\n"
-            "Your relief application could not be approved at this time.\n\n"
+            "❌ *Claim Not Approved*\n\n"
             f"{parcel_line}"
             f"• *Reason:* {english_reason}\n\n"
             f"{next_step_en}"
@@ -1748,51 +1722,6 @@ class MultichannelNotificationService:
         amount_inr = int(round(approved_amount or _DEFAULT_APPROVAL_AMOUNT_INR))
         return f"₹{amount_inr:,}"
 
-    @classmethod
-    def _format_amount_basis(
-        cls,
-        request: NotificationRequestPayload,
-        *,
-        is_hindi: bool,
-    ) -> str:
-        """Formats approved INR relief amount with explicit statutory MHA SDRF rate formula."""
-        formatted_inr = cls._format_inr_amount(request.approved_amount)
-        if request.verified_land_area_ha:
-            rate_inr = (
-                int(round(request.approved_amount / request.verified_land_area_ha))
-                if request.approved_amount
-                else _MHA_SDRF_IRRIGATED_RATE_INR
-            )
-            if is_hindi:
-                return (
-                    f"*{formatted_inr}* ({request.verified_land_area_ha:g} हेक्टेयर × "
-                    f"₹{rate_inr:,}/हेक्टेयर · MHA SDRF सिंचित नियम)"
-                )
-            return (
-                f"*{formatted_inr}* ({request.verified_land_area_ha:g} ha × "
-                f"₹{rate_inr:,}/ha · MHA SDRF irrigated norm)"
-            )
-        return f"*{formatted_inr}*"
-
-    @classmethod
-    def _format_farmer_identity_line(
-        cls,
-        request: NotificationRequestPayload,
-        *,
-        is_hindi: bool,
-    ) -> str:
-        """Formats masked non-PII AgriStack Farmer ID & mobile suffix on approval/status cards."""
-        if not request.masked_farmer_id:
-            return ""
-        wa_mobile = cls._format_whatsapp_masked_mobile(request.masked_mobile_number)
-        if is_hindi:
-            mobile_part = (
-                f" (मोबाइल `{wa_mobile}` से सत्यापित)" if wa_mobile else " (पंजीकृत मोबाइल से सत्यापित)"
-            )
-            return f"• *किसान पहचान:* `{request.masked_farmer_id}`{mobile_part}\n"
-        mobile_part_en = f" (mobile `{wa_mobile}`)" if wa_mobile else " (registered mobile)"
-        return f"• *AgriStack Farmer ID:* `{request.masked_farmer_id}`{mobile_part_en}\n"
-
     @staticmethod
     def _format_whatsapp_masked_mobile(masked_mobile: str | None) -> str:
         """Converts GSM-7 'XXXXXX4102' to visual WhatsApp bullets '••••••4102'."""
@@ -1886,27 +1815,14 @@ class MultichannelNotificationService:
         disbursement_status: DisbursementStatus | None,
         is_hindi: bool,
     ) -> str:
-        """Formats localized NPCI APBS / PFMS disbursement status for WhatsApp cards."""
+        """Formats a single concise payment status bullet for WhatsApp approval cards."""
         if disbursement_status == DisbursementStatus.SUCCESS:
             if is_hindi:
-                return (
-                    "• *भुगतान स्थिति:* बैंक खाते में सफलतापूर्वक जमा\n\n"
-                    "राहत राशि आपके NPCI आधार-लिंक्ड बैंक खाते में सफलतापूर्वक जमा हो गई है।"
-                )
-            return (
-                "• *Status:* Direct Benefit Transfer (DBT) Credited to Bank\n\n"
-                "Funds have been credited directly to your NPCI Aadhaar-linked bank account."
-            )
+                return "• *भुगतान:* आधार-लिंक्ड बैंक खाते में सफलतापूर्वक जमा हो गया है।"
+            return "• *Payment:* Credited to your Aadhaar-linked bank account."
         if is_hindi:
-            return (
-                "• *भुगतान स्थिति:* बैंक ट्रांसफ़र प्रक्रियाधीन (NPCI आधार-DBT)\n\n"
-                "राहत राशि 2–3 कार्यदिवसों में आपके NPCI आधार-लिंक्ड बैंक खाते में सीधे जमा की जाएगी।"
-            )
-        return (
-            "• *Status:* Direct Benefit Transfer (DBT) clearing initiated\n\n"
-            "Funds will be credited directly to your NPCI Aadhaar-linked bank account "
-            "(typically within 2–3 working days)."
-        )
+            return "• *भुगतान:* 2–3 कार्यदिवसों में आधार-लिंक्ड बैंक खाते में जमा होगा।"
+        return "• *Payment:* Crediting to your Aadhaar-linked bank account within 2–3 working days."
 
     def _format_dpi_verification_block(
         self,
@@ -1914,7 +1830,7 @@ class MultichannelNotificationService:
         *,
         is_hindi: bool = False,
     ) -> str:
-        """Formats verified land parcel (with village, area & calamity-loss provenance)."""
+        """Formats concise land parcel details (district, crop, parcel, optional village/area)."""
         citizen_survey = self._format_citizen_survey_number(request.verified_survey_number)
         if not (request.verified_district and request.verified_crop_name and citizen_survey):
             return ""
@@ -1939,17 +1855,9 @@ class MultichannelNotificationService:
                 if request.verified_land_area_ha
                 else ""
             )
-            checks_line_hi = (
-                "• *सत्यापन:* आधार किसान पहचान (Aadhaar Farmer ID) ✓ · "
-                "जिला कृषि अधिकारी व ≥33% फसल क्षति सत्यापन (District Agricultural Officer Review ✓)\n"
-                if request.verified_by_officer
-                else "• *सत्यापन:* आधार किसान पहचान (Aadhaar Farmer ID) ✓ · भूमि रिकॉर्ड ✓ · "
-                "डिजिटल फसल सर्वेक्षण (AgriStack DCS ✓) · अधिसूचित आपदा तहसील व ≥33% क्षति आकलन ✓\n"
-            )
             return (
-                f"• *सत्यापित भूमि रिकॉर्ड:* {village_hi}{district_hi} · "
+                f"• *भूमि विवरण:* {village_hi}{district_hi} · "
                 f"{display_crop} · {parcel_term_hi} `{citizen_survey}`{area_part_hi}{season_tag}\n"
-                f"{checks_line_hi}"
             )
 
         parcel_term_en = self._parcel_term_for_district(request.verified_district, is_hindi=False)
@@ -1957,20 +1865,12 @@ class MultichannelNotificationService:
         area_part_en = (
             f" · {request.verified_land_area_ha:g} ha" if request.verified_land_area_ha else ""
         )
-        checks_line_en = (
-            "• *Verification:* Registered Mobile & Aadhaar Farmer ID ✓ · "
-            "District Agricultural Officer & ≥33% Loss Verification ✓\n"
-            if request.verified_by_officer
-            else "• *Verification:* Aadhaar Farmer ID ✓ · Land Record ✓ · "
-            "Digital Crop Survey (AgriStack DCS ✓) · Notified Calamity Tehsil & ≥33% Loss ✓\n"
-        )
         district_en = self._to_ascii_gsm_district(request.verified_district)
         crop_en = self._to_ascii_gsm_crop(request.verified_crop_name, is_hindi=False)
         return (
-            f"• *Verified Land Record:* {village_prefix_en}{district_en} · "
+            f"• *Land Details:* {village_prefix_en}{district_en} · "
             f"{crop_en} · {parcel_term_en} `{citizen_survey}`"
             f"{area_part_en}{season_tag}\n"
-            f"{checks_line_en}"
         )
 
     def _format_partial_parcel_line(

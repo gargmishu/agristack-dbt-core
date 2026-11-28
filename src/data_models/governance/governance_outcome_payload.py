@@ -101,6 +101,10 @@ class GovernanceOutcomePayload(StrictBaseModel):
         default=None,
         description="Authoritative Gate-2 crop survey status (e.g., VERIFIED, PENDING_SURVEY)",
     )
+    verification_checks: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="Ordered non-PII step-by-step Gate-3 verification check trace for debugging",
+    )
 
     @model_validator(mode="after")
     def validate_auto_approve_fields(self) -> "GovernanceOutcomePayload":

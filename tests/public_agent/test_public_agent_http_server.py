@@ -614,7 +614,7 @@ async def test_e2e_dynamic_vernacular_multiturn_carryover_and_status_check() -> 
             assert "Barabanki" in approved_message
             assert "Makhana" in approved_message
             assert "Khasra `204/2`" in approved_message
-            assert "Aadhaar Farmer ID" in approved_message
+            assert "Aadhaar Farmer ID" not in approved_message
             assert "₹15,000" in approved_message
             approved_txn_id = turn_three_json["governance_outcome"]["disbursement_txn_id"]
             assert approved_txn_id is not None
@@ -2143,8 +2143,8 @@ async def test_e2e_shorthand_csv_async_npci_ivr_parity_ussd_district_and_officer
                 },
             )
             pre_msg = wa_pre_settle.json()["outbound_notification"]["formatted_message"]
-            assert "प्रक्रियाधीन" in pre_msg
-            assert "सफलतापूर्वक जमा हो गई है" not in pre_msg
+            assert "2–3 कार्यदिवसों" in pre_msg
+            assert "सफलतापूर्वक जमा हो गया है" not in pre_msg
 
             # After NPCI callback -> Status flips to credited!
             await client.post(

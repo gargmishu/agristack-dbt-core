@@ -1345,6 +1345,8 @@ class ClaimOrchestrator:
             if field_value is not None:
                 metadata_dictionary[field_key] = field_value
 
+        if outcome.verification_checks:
+            metadata_dictionary["verification_checks"] = outcome.verification_checks
         if outcome.governance_action.is_approval:
             metadata_dictionary["approval_amount"] = (
                 orchestration_result.approved_amount

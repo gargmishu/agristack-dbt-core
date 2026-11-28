@@ -19,22 +19,36 @@ from typing import Final
 __all__ = ["PublicAgentSandboxRenderer"]
 
 _SANDBOX_CONFIG_PLACEHOLDER: Final[str] = "__AGRISTACK_SANDBOX_CONFIG_JSON__"
+_DEBUGGER_CONFIG_PLACEHOLDER: Final[str] = "__AGRISTACK_DEBUGGER_CONFIG_JSON__"
 _DEFAULT_TEMPLATE_PATH: Final[Path] = (
     Path(__file__).resolve().parent / "static" / "e2e_sandbox.html"
+)
+_DEFAULT_DEBUGGER_TEMPLATE_PATH: Final[Path] = (
+    Path(__file__).resolve().parent / "static" / "record_debugger.html"
 )
 
 
 class PublicAgentSandboxRenderer:
     """Renders the self-contained interactive End-to-End Zero-Trust Sandbox HTML dashboard."""
 
-    def __init__(self, template_path: Path | None = None) -> None:
-        """Initializes the sandbox renderer and validates the static HTML template asset.
+    def __init__(
+        self,
+        template_path: Path | None = None,
+        debugger_template_path: Path | None = None,
+    ) -> None:
+        """Initializes the sandbox renderer and validates static HTML template assets.
 
         Args:
-            template_path: Optional override path to an HTML template file.
+            template_path: Optional override path to the sandbox HTML template file.
+            debugger_template_path: Optional override path to the lifecycle debugger HTML asset.
         """
         resolved_template_path = template_path or _DEFAULT_TEMPLATE_PATH
-        self._template_content = self._load_template_content(resolved_template_path)
+        self._template_content = self._load_template_content(
+            resolved_template_path,
+            placeholder=_SANDBOX_CONFIG_PLACEHOLDER,
+        )
+        self._debugger_template_path = debugger_template_path or _DEFAULT_DEBUGGER_TEMPLATE_PATH
+        self._debugger_template_content: str | None = None
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
@@ -67,21 +81,37 @@ class PublicAgentSandboxRenderer:
         serialized_config = json.dumps(sandbox_runtime_config)
         return self._template_content.replace(_SANDBOX_CONFIG_PLACEHOLDER, serialized_config, 1)
 
+    def render_debugger_html(self, *, audit_auth_enabled: bool = False) -> str:
+        """Renders the Record Lifecycle Debugger HTML page with non-sensitive runtime flags."""
+        if self._debugger_template_content is None:
+            self._debugger_template_content = self._load_template_content(
+                self._debugger_template_path,
+                placeholder=_DEBUGGER_CONFIG_PLACEHOLDER,
+            )
+        debugger_config = {"auditAuthEnabled": audit_auth_enabled}
+        return self._debugger_template_content.replace(
+            _DEBUGGER_CONFIG_PLACEHOLDER,
+            json.dumps(debugger_config),
+            1,
+        )
+
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
 
     @staticmethod
-    def _load_template_content(template_path: Path) -> str:
-        """Reads and validates the sandbox HTML asset from disk."""
+    def _load_template_content(
+        template_path: Path,
+        *,
+        placeholder: str = _SANDBOX_CONFIG_PLACEHOLDER,
+    ) -> str:
+        """Reads and validates an HTML template asset from disk."""
         if not template_path.is_file():
-            raise FileNotFoundError(
-                f"Sandbox HTML template asset does not exist at '{template_path}'."
-            )
+            raise FileNotFoundError(f"HTML template asset does not exist at '{template_path}'.")
         template_text = template_path.read_text(encoding="utf-8")
-        if _SANDBOX_CONFIG_PLACEHOLDER not in template_text:
+        if placeholder not in template_text:
             raise ValueError(
-                f"Sandbox HTML template at '{template_path}' is missing required placeholder "
-                f"'{_SANDBOX_CONFIG_PLACEHOLDER}'."
+                f"HTML template at '{template_path}' is missing required placeholder "
+                f"'{placeholder}'."
             )
         return template_text
