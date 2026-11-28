@@ -13,8 +13,9 @@ workflow:
     Governed multi-channel (IVR Voice, WhatsApp, USSD, SMS) farmer crop-loss relief
     and Direct Benefit Transfer (DBT) workflow enforcing Layer-2 Zero-Trust
     HMAC-SHA256 PII tokenization, three-gate deterministic eligibility
-    governance, human-in-the-loop (HITL) caseworker escalation, and G2P Connect
-    (DCI) v1.0.0 signed asynchronous registry search and treasury disbursement.
+    governance, human-in-the-loop (HITL) caseworker escalation, and authenticated
+    NPCI APBS / PFMS asynchronous treasury disbursement (optional G2P Connect
+    (DCI) v1.0.0 adapters are maintained separately on branch `feat/g2p-connect`).
   domain: "agriculture_and_social_protection_dbt"
 
 governance:
@@ -142,8 +143,8 @@ ai_blocks:
 
   - name: "registry_search"
     kind: "sector_specific"
-    interface: "LandRegistryService.verify_land_record(tokenized_citizen_id, land_record_id) + CropVerificationService.verify_crop_cultivation(tokenized_citizen_id, land_record_id, crop_name, active_season, block_lgd_code) + G2pConnectMapperService.build_registry_search_envelope(...)"
-    provider: "Federated AgriStack Cadastral Land Registry (POST /v1/land/cadastral/verify), Sovereign AgriStack Digital Crop Survey (DCS via UFSI POST /v1/ufsi/dcs/crop-sown/verify, interoperable with OpenG2P crop-sown-registry FARMER_SEASON_SUMMARY and optional inline WINDS / IMD block weather triggers), & G2P Connect v1.0.0 search/on-search"
+    interface: "LandRegistryService.verify_land_record(tokenized_citizen_id, land_record_id) + CropVerificationService.verify_crop_cultivation(tokenized_citizen_id, land_record_id, crop_name, active_season, block_lgd_code)"
+    provider: "Federated AgriStack Cadastral Land Registry (POST /v1/land/cadastral/verify) & Sovereign AgriStack Digital Crop Survey (DCS via UFSI POST /v1/ufsi/dcs/crop-sown/verify, interoperable with OpenG2P crop-sown-registry FARMER_SEASON_SUMMARY and optional inline WINDS / IMD block weather triggers)"
     io:
       in:
         - "request.payload.tokenized_citizen_id"
@@ -216,13 +217,13 @@ ai_blocks:
 
   - name: "payment_disburse"
     kind: "sector_specific"
-    interface: "PaymentRailService.initiate_disbursement(governance_outcome) + G2pConnectMapperService.build_disbursement_envelope(...)"
-    provider: "G2P Connect (DCI) v1.0.0 Disbursement Mapper & NPCI APBS / PFMS Treasury Rail (POST /v1/payments/disburse)"
+    interface: "PaymentRailService.initiate_disbursement(governance_outcome)"
+    provider: "NPCI APBS / PFMS Treasury Rail (POST /v1/payments/disburse & POST /v1/webhooks/payments/callback)"
     io:
       in: ["request.payload.tokenized_citizen_id", "governance_outcome.disbursement_txn_id", "governance_outcome.governance_action"]
       out: ["disbursement_callback.disbursement_txn_id", "disbursement_callback.bank_reference_id", "disbursement_callback.disbursement_status"]
     governance:
-      purpose: "Emit cryptographically signed, idempotent G2P Connect v1.0.0 disbursement instructions and reconcile monotonic forward-only (`PENDING -> INITIATED -> SUCCESS/FAILED/RETURNED`) settlement callbacks"
+      purpose: "Dispatch idempotent NPCI APBS / PFMS disbursement instructions and reconcile monotonic forward-only (`PENDING -> INITIATED -> SUCCESS/FAILED/RETURNED`) asynchronous settlement callbacks (optional G2P Connect v1.0.0 envelopes maintained on branch `feat/g2p-connect`)"
       data_minimization: true
       logging: true
       fallback: "stage_for_manual_treasury_reconciliation"
@@ -348,7 +349,7 @@ steps:
 
   - id: "step_06_agricultural_registry_crossmatch"
     call: "registry_search"
-    description: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`), verify sovereign seasonal crop cultivation via AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`) and optional inline block-level `WINDS` / IMD weather calamity triggers (`CropVerificationService.verify_crop_cultivation`), and emit signed G2P Connect v1.0.0 `search` / `on-search` envelopes (`G2pConnectMapperService.build_registry_search_envelope`) using only `tokenized_citizen_id`, `survey_number` (`land_record_id`), `crop_name`, `active_season`, and optional `taluka` (`block_lgd_code`)."
+    description: "Verify legal cadastral land parcel ownership (`LandRegistryService.verify_land_record`) and sovereign seasonal crop cultivation via AgriStack Digital Crop Survey (`DCS` via `UFSI` / `OpenG2P crop-sown-registry` `FARMER_SEASON_SUMMARY`) with optional inline block-level `WINDS` / IMD weather calamity triggers (`CropVerificationService.verify_crop_cultivation`) using only `tokenized_citizen_id`, `survey_number` (`land_record_id`), `crop_name`, `active_season`, and optional `taluka` (`block_lgd_code`)."
     on_success: "step_07_social_benefits_registry_submission"
     on_failure:
       action: "fallback"
@@ -386,7 +387,7 @@ steps:
   - id: "step_10_automated_payout_disbursement"
     call: "payment_disburse"
     condition: "governance_outcome.governance_action in ['AUTO_APPROVE', 'AUTOMATED_PAYOUT', 'MANUAL_APPROVE']"
-    description: "Dispatch payout instruction via `PaymentRailService.initiate_disbursement` and emit signed G2P Connect (DCI) v1.0.0 `disburse` envelope (`G2pConnectMapperService.build_disbursement_envelope`) with idempotency key `disbursement_txn_id` (`PENDING -> INITIATED -> SUCCESS/FAILED/RETURNED`), reconciled via `/v1/webhooks/g2p-connect/on-disburse` and `/v1/webhooks/payments/callback`."
+    description: "Dispatch payout instruction via `PaymentRailService.initiate_disbursement` to the NPCI APBS / PFMS treasury rail with idempotency key `disbursement_txn_id` (`PENDING -> INITIATED -> SUCCESS/FAILED/RETURNED`), reconciled via authenticated `POST /v1/webhooks/payments/callback`."
     on_success: "step_12_adaptive_multichannel_confirmation_delivery"
     on_failure:
       action: "escalate"
@@ -441,7 +442,7 @@ logging:
     - "safeguards_checked"
     - "registry_crossmatched"
     - "decision_made"
-    - "g2p_connect_envelope_dispatched"
+    - "payment_disbursement_initiated"
     - "escalation_triggered"
     - "workflow_completed"
   redaction:

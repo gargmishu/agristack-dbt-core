@@ -95,9 +95,9 @@
         "deployment_status": "LIVE_AND_OPERATIONAL"
       },
       "payment_disbursement_rail": {
-        "system_name": "NPCI Aadhaar Payment Bridge System (APBS) / PFMS & G2P Connect v1.0.0 Ledger Rail",
+        "system_name": "NPCI Aadhaar Payment Bridge System (APBS) / PFMS Treasury Ledger Rail",
         "classification": "Disbursement Payments Rail",
-        "source_of_truth_for": "Direct Benefit Transfer (DBT) execution clearing numbers and signed asynchronous settlement callbacks",
+        "source_of_truth_for": "Direct Benefit Transfer (DBT) execution clearing numbers and authenticated asynchronous settlement callbacks (optional G2P Connect v1.0.0 adapters maintained on branch feat/g2p-connect)",
         "deployment_status": "LIVE_AND_OPERATIONAL"
       }
     }

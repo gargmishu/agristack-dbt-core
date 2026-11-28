@@ -72,8 +72,7 @@ public_agent:
       ussd: "POST /v1/webhooks/ussd"
       sms: "POST /v1/webhooks/sms"
     dpi_callbacks:
-      g2p_connect_on_search: "POST /v1/webhooks/g2p-connect/on-search"
-      g2p_connect_on_disburse: "POST /v1/webhooks/g2p-connect/on-disburse"
+      # Optional international G2P Connect (DCI) v1.0.0 webhooks are maintained on branch `feat/g2p-connect`
       payment_settlement_callback: "POST /v1/webhooks/payments/callback"
     mode: "invoke_by_id"
     request_shape:

@@ -44,9 +44,9 @@
 *   **Configuration:** Digital Public Good (DPG) beneficiary registry and caseworker escalation queue (`/v1/social/eligibility` and `/v1/social/cases`).
 *   **Rationale:** Verifies beneficiary enrollment across social protection schemes and stages human-in-the-loop review tickets (`ROUTE_FOR_MANUAL_REVIEW`) when extraction confidence is below `0.85` or registry discrepancies require officer adjudication.
 
-### Benefit Transfer Rail: Authorized Scheme Payment Interface (NPCI APBS / PFMS & G2P Connect v1.0.0)
+### Benefit Transfer Rail: Authorized Scheme Payment Interface (NPCI APBS / PFMS)
 
-*   **Configuration:** An authorized scheme-specific payment interface supporting asynchronous treasury clearing and signed G2P Connect v1.0.0 settlement envelopes (`disburse`, `on-disburse`).
+*   **Configuration:** An authorized scheme-specific payment interface supporting asynchronous treasury clearing and authenticated settlement callbacks (`POST /v1/webhooks/payments/callback`). Optional international G2P Connect (DCI) v1.0.0 settlement envelopes are maintained separately on branch `feat/g2p-connect`.
 *   **Rationale:** Payment eligibility, authorization, settlement status, and reconciliation are confirmed through deterministic state transitions (`PENDING` $\rightarrow$ `INITIATED` $\rightarrow$ `SUCCESS`/`FAILED`) and cryptographic callback verification.
 
 
