@@ -153,6 +153,7 @@ class LiveSlmExtractor:
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
+        *,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
         model_name: str | None = None,
         allow_external_egress: bool | None = None,
@@ -181,6 +182,7 @@ class LiveSlmExtractor:
     @classmethod
     def from_env(  # noqa: PLR0913
         cls,
+        *,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,

@@ -92,6 +92,7 @@ class LiveLandRegistryService:
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
+        *,
         timeout_seconds: float = _DEFAULT_DPI_TIMEOUT_SECONDS,
         vc_verifier: VerifiableCredentialVerifierProtocol | None = None,
         enable_vc_verification: bool | None = None,
@@ -113,6 +114,7 @@ class LiveLandRegistryService:
     @classmethod
     def from_env(  # noqa: PLR0913
         cls,
+        *,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
@@ -271,6 +273,7 @@ class MockLandRegistryService:
 
 
 def create_land_registry_service(  # noqa: PLR0913
+    *,
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,

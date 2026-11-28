@@ -15,6 +15,12 @@ services:
       CASEWORKER_API_TOKEN: "${CASEWORKER_API_TOKEN:-}"
       AUDIT_API_TOKEN: "${AUDIT_API_TOKEN:-}"
       ENABLE_SANDBOX_UI: "${ENABLE_SANDBOX_UI:-}"
+      ALLOW_EXTERNAL_LLM_EGRESS: "${ALLOW_EXTERNAL_LLM_EGRESS:-}"
+      SLM_ALLOWED_HOSTS: "${SLM_ALLOWED_HOSTS:-}"
+      MAX_AUDIO_PAYLOAD_BYTES: "${MAX_AUDIO_PAYLOAD_BYTES:-5242880}"
+      ENABLE_VC_PROOF_VERIFICATION: "${ENABLE_VC_PROOF_VERIFICATION:-false}"
+      VC_VERIFIER_API_ENDPOINT: "${VC_VERIFIER_API_ENDPOINT:-}"
+      VC_VERIFIER_API_KEY: "${VC_VERIFIER_API_KEY:-}"
       RATE_LIMIT_PER_MINUTE: "${RATE_LIMIT_PER_MINUTE:-60}"
       RATE_LIMIT_CAPACITY: "${RATE_LIMIT_CAPACITY:-20}"
       ENVIRONMENT: "${ENVIRONMENT:-development}"
@@ -27,7 +33,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -64,7 +70,7 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-agristack}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-agristack_staging_change_me}"
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - agristack-postgres-data:/var/lib/postgresql/data
     security_opt:

@@ -229,6 +229,7 @@ class LiveBhashiniService:
         endpoint_url: str,
         api_key: str,
         http_client: AsyncClient,
+        *,
         timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
         max_audio_payload_bytes: int | None = None,
         audio_probe_client: AsyncClient | None = None,
@@ -252,6 +253,7 @@ class LiveBhashiniService:
     @classmethod
     def from_env(  # noqa: PLR0913
         cls,
+        *,
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,

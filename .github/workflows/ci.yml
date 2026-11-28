@@ -62,3 +62,8 @@ jobs:
         env:
           PYTHONPATH: "."
         run: python scripts/run_pilot_simulation.py
+
+      - name: Run Offline Historical Replay Benchmark & Zero-PII Audit Smoke Test
+        env:
+          PYTHONPATH: "."
+        run: python scripts/run_historical_replay_benchmark.py --claims 100

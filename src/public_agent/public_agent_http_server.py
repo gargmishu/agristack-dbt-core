@@ -1119,6 +1119,7 @@ class PublicAgentHttpServer:
 
 
 def create_public_agent_http_app(  # noqa: PLR0913
+    *,
     whatsapp_app_secret: str | None = None,
     carrier_bearer_token: str | None = None,
     database_url: str | None = None,

@@ -149,7 +149,7 @@ This repository serves as an executable reference architecture for the three cor
 | **2. Open Licensing** | Licensed under the OSI-approved **MIT License** ([LICENSE](LICENSE)). |
 | **3. Clear Ownership** | Open-source reference implementation with documented governance, ADRs ([`decisions/`](./decisions/)), and declarative system specs ([`design-specs/`](./design-specs/)). |
 | **4. Platform Independence** | Zero proprietary API or commercial satellite dependencies; defaults exclusively to open sovereign **AgriStack `DCS` (`UFSI`) / `OpenG2P crop-sown-registry`** and optional inline `WINDS`/IMD triggers (with zero built-in remote-sensing code, credentials, or endpoints—states opting to add earth-observation corroboration can extend the open crop verification interface externally); containerized via rootless [`Dockerfile`](./Dockerfile) and [`docker-compose.yml`](./docker-compose.yml); supports deterministic offline simulation fixtures alongside live sovereign DPI/AI HTTP adapters. |
-| **5. Documentation** | End-to-end sequence blueprints ([`docs/end_to_end_code_flow.md`](./docs/end_to_end_code_flow.md)), OpenG2P/Glific integration recipes ([`docs/openg2p_glific_integration_guide.md`](./docs/openg2p_glific_integration_guide.md)), government pilot proposal ([`docs/government_pilot_proposal.md`](./docs/government_pilot_proposal.md)), and 24 Architecture Decision Records. |
+| **5. Documentation** | End-to-end sequence blueprints ([`docs/end_to_end_code_flow.md`](./docs/end_to_end_code_flow.md)), OpenG2P/Glific integration recipes ([`docs/openg2p_glific_integration_guide.md`](./docs/openg2p_glific_integration_guide.md)), NIC/MeghRaj production deployment runbook ([`docs/pilot_deployment_runbook.md`](./docs/pilot_deployment_runbook.md)), government pilot proposal ([`docs/government_pilot_proposal.md`](./docs/government_pilot_proposal.md)), and 24 Architecture Decision Records. |
 | **6. Non-PII Data Extraction** | Stores pseudonymized records in ANSI SQL tables (`session_telemetry_log`, `session_extraction_details`, `application_governance_ledger`, `application_governance_ledger_history`) with non-PII `crop_verification_source` provenance and exports open JSON via `GET /v1/audit/funnel`, `GET /v1/audit/history/{claim_id}`, and `GET /v1/caseworker/cases`. |
 | **7. Privacy & Applicable Laws** | Enforces India DPDP Act 2023 data minimization via **One-Way SHA-256 HMAC Pseudonymization** in volatile RAM, strict Zero-PII storage/logging guards, and opt-in **W3C Verifiable Credential selective-disclosure boolean proofs** (`is_verified_adult_farmer`, `is_entitled_to_land_parcel`) that prevent full names, caste, or 7/12 land titles from entering AI or SQL layers. |
 | **8. Open Standards & Best Practices** | Implements the **CDPI 2026 DPI-AI Framework** canonical YAML specifications ([`workflow.yaml`](./design-specs/step4-dpi-workflow/workflow.yaml), [`public_agent.yaml`](./design-specs/step5-public-agent/public_agent.yaml)), **W3C Verifiable Credentials (`VC Data Model v2.0` / `SD-JWT VC`)** selective-disclosure proof verification compatible with **MOSIP Inji** and **India Stack IDIF**, **AgriStack `UFSI` Farmer & Digital Crop Survey (`DCS`)** schemas interoperable with **`OpenG2P/crop-sown-registry` `FARMER_SEASON_SUMMARY`**, **`WINDS`/IMD** weather triggers, **NPCI APBS / PFMS** asynchronous settlement callbacks (`POST /v1/webhooks/payments/callback`), OpenSPP/OpenG2P social protection caseworker workflows, **RFC 7807** error contracts, and automated GitHub Actions CI ([`ci.yml`](./.github/workflows/ci.yml)). Optional **G2P Connect (DCI) v1.0.0** adapters are maintained separately on branch `feat/g2p-connect`. |
@@ -205,7 +205,9 @@ agristack-dbt-core/
 │   ├── dpg_standard_compliance.md
 │   ├── end_to_end_code_flow.md
 │   ├── government_pilot_proposal.md
-│   └── openg2p_glific_integration_guide.md
+│   ├── live_llm_production_hardening.md
+│   ├── openg2p_glific_integration_guide.md
+│   └── pilot_deployment_runbook.md
 ├── src/                             # Core Python application modules
 │   ├── config/                      # Runtime and channel settings
 │   ├── connectors/                  # Layer 1 Channel Edge Connectors
@@ -249,6 +251,8 @@ docker compose up -d agristack-api
 docker compose --profile simulation run --rm pilot-simulation
 ```
 
+> 🛠️ **Production / NIC MeghRaj Deployment:** See [`docs/pilot_deployment_runbook.md`](./docs/pilot_deployment_runbook.md) for mandatory fail-closed production environment variables, PostgreSQL staging setup (`--profile postgres`), `/healthz` + `/readyz` + `/metrics` probes, pepper rotation, and rollback procedures.
+
 ### Option B: Local Python Virtual Environment
 - **Python**: `>=3.11` (Python 3.11 or 3.12+ recommended)
 - **Virtual Environment**: `.venv`
@@ -287,7 +291,7 @@ PYTHONPATH=. .venv/bin/python scripts/run_historical_replay_benchmark.py \
 # Launch the interactive 3-pane End-to-End Sandbox Webapp on http://127.0.0.1:8000/sandbox
 PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
 
-# Launch the ASGI HTTP Server locally on port 8000 (exposing /healthz, /sandbox, /v1/webhooks/*, /v1/caseworker/*, /v1/audit/*)
+# Launch the ASGI HTTP Server locally on port 8000 (exposing /healthz, /readyz, /metrics, /sandbox, /v1/webhooks/*, /v1/caseworker/*, /v1/audit/*)
 PYTHONPATH=. .venv/bin/uvicorn src.public_agent.public_agent_http_server:create_public_agent_http_app --factory --host 127.0.0.1 --port 8000
 ```
 
