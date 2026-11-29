@@ -6,6 +6,7 @@ immutable governance audit triggers, and window-function analytical deduplicatio
 """
 
 from src.services.persistence.ledger_persistence_service import (
+    CaseworkerTicketRow,
     DatabaseDialect,
     LedgerPersistenceService,
     LedgerReadinessReport,
@@ -14,6 +15,7 @@ from src.services.persistence.ledger_persistence_service import (
 )
 
 __all__ = [
+    "CaseworkerTicketRow",
     "DatabaseDialect",
     "LedgerPersistenceService",
     "LedgerReadinessReport",

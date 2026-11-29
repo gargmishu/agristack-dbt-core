@@ -28,7 +28,7 @@ from src.services.dpi import (
     BeneficiaryRegistryService,
     create_beneficiary_registry_service,
 )
-from src.services.persistence import LedgerPersistenceService
+from src.services.persistence import CaseworkerTicketRow, LedgerPersistenceService
 
 logger = logging.getLogger(__name__)
 
@@ -66,14 +66,14 @@ class CaseManagementService:
         self._case_statuses: dict[str, ApplicationStatus] = {}
         self._review_audit_log: dict[str, list[CaseworkerReviewOutcomePayload]] = {}
 
-    async def stage_incident_ticket(self, case_review: CaseworkerCaseReviewPayload) -> bool:
-        """Stages an escalated case review into the District Caseworker Dashboard.
+    async def stage_or_reuse_incident_ticket(
+        self, case_review: CaseworkerCaseReviewPayload
+    ) -> tuple[bool, str]:
+        """Stages a ticket or returns `(False, existing_case_id)` if already staged or open.
 
-        Args:
-            case_review: Validated CaseworkerCaseReviewPayload instance.
-
-        Returns:
-            True if case was staged successfully into the queue, False otherwise.
+        Enforces the single-open-ticket-per-session invariant uniformly across relational and
+        in-memory modes, preserves existing tickets already beyond `UNDER_REVIEW`, and hydrates
+        durable officer audit entries from persistence before any write.
         """
         logger.info(
             "Staging incident review ticket=%s session=%s reason=%s",
@@ -81,15 +81,65 @@ class CaseManagementService:
             case_review.session_id,
             case_review.escalation_reason,
         )
+        if self._persistence is not None:
+            ticket_row = self._build_ticket_row(
+                case_review=case_review,
+                case_status=ApplicationStatus.UNDER_REVIEW,
+                audit_entries=self.list_review_audit_entries(case_review.escalation_case_id),
+            )
+            was_staged, canonical_case_id = self._persistence.stage_caseworker_ticket_if_open_slot(
+                ticket_row
+            )
+            if not was_staged:
+                logger.info(
+                    "Session=%s already has officer ticket=%s; preserving existing ticket.",
+                    case_review.session_id,
+                    canonical_case_id,
+                )
+            return was_staged, canonical_case_id
+
+        existing_same_status = self._case_statuses.get(case_review.escalation_case_id)
+        if (
+            existing_same_status is not None
+            and existing_same_status != ApplicationStatus.UNDER_REVIEW
+        ):
+            logger.info(
+                "Ticket=%s already in status=%s; preserving existing ticket without overwriting.",
+                case_review.escalation_case_id,
+                existing_same_status,
+            )
+            return False, case_review.escalation_case_id
+
+        existing_open_case_id = self.get_open_ticket_id_for_session(str(case_review.session_id))
+        if (
+            existing_open_case_id is not None
+            and existing_open_case_id != case_review.escalation_case_id
+        ):
+            logger.info(
+                "Session=%s already has open officer ticket=%s; preserving existing ticket.",
+                case_review.session_id,
+                existing_open_case_id,
+            )
+            return False, existing_open_case_id
+
         self._staged_cases[case_review.escalation_case_id] = case_review
         self._case_records[case_review.escalation_case_id] = case_review
         self._case_statuses[case_review.escalation_case_id] = ApplicationStatus.UNDER_REVIEW
-        self._persist_case_state(
-            case_review=case_review,
-            case_status=ApplicationStatus.UNDER_REVIEW,
-            audit_entries=self._review_audit_log.get(case_review.escalation_case_id, []),
-        )
-        return True
+        return True, case_review.escalation_case_id
+
+    def get_open_ticket_id_for_session(self, session_id: str) -> str | None:
+        """Returns the escalation_case_id of an open ticket for session_id, if one exists."""
+        if self._persistence is not None:
+            existing_ticket = self._persistence.fetch_open_caseworker_ticket_for_session(session_id)
+            return (
+                str(existing_ticket["escalation_case_id"]) if existing_ticket is not None else None
+            )
+        for existing_case_id, existing_review in self._case_records.items():
+            if existing_review.session_id == session_id and self._case_statuses.get(
+                existing_case_id
+            ) in (ApplicationStatus.UNDER_REVIEW, ApplicationStatus.INFO_REQUESTED):
+                return existing_case_id
+        return None
 
     def get_staged_case(self, escalation_case_id: str) -> CaseworkerCaseReviewPayload | None:
         """Retrieves a staged case review payload by escalation incident ticket ID.
@@ -306,6 +356,28 @@ class CaseManagementService:
             return hydrated[0] if hydrated is not None else None
         return self._case_records.get(escalation_case_id)
 
+    @staticmethod
+    def _build_ticket_row(
+        *,
+        case_review: CaseworkerCaseReviewPayload,
+        case_status: ApplicationStatus,
+        audit_entries: list[CaseworkerReviewOutcomePayload],
+    ) -> CaseworkerTicketRow:
+        """Serializes a ticket payload, status, and audit trail into a Zero-PII row."""
+        serialized_case = case_review.model_dump(mode="json")
+        serialized_case.pop("tokenized_citizen_id", None)
+        serialized_audit = json.dumps([entry.model_dump(mode="json") for entry in audit_entries])
+        return CaseworkerTicketRow(
+            escalation_case_id=case_review.escalation_case_id,
+            session_id=str(case_review.session_id),
+            payload_id=case_review.payload_id,
+            tokenized_citizen_id=case_review.tokenized_citizen_id,
+            case_status=case_status.value,
+            case_payload_json=json.dumps(serialized_case),
+            review_audit_json=serialized_audit,
+            staged_at=case_review.staged_at.isoformat(),
+        )
+
     def _persist_case_state(
         self,
         *,
@@ -316,19 +388,12 @@ class CaseManagementService:
         """Upserts the ticket payload, status, and audit trail into SQL when DB-backed."""
         if self._persistence is None:
             return
-        serialized_case = case_review.model_dump(mode="json")
-        serialized_case.pop("tokenized_citizen_id", None)
-        serialized_audit = json.dumps([entry.model_dump(mode="json") for entry in audit_entries])
-        self._persistence.upsert_caseworker_ticket(
-            escalation_case_id=case_review.escalation_case_id,
-            session_id=str(case_review.session_id),
-            payload_id=case_review.payload_id,
-            tokenized_citizen_id=case_review.tokenized_citizen_id,
-            case_status=case_status.value,
-            case_payload_json=json.dumps(serialized_case),
-            review_audit_json=serialized_audit,
-            staged_at=case_review.staged_at.isoformat(),
+        ticket_row = self._build_ticket_row(
+            case_review=case_review,
+            case_status=case_status,
+            audit_entries=audit_entries,
         )
+        self._persistence.upsert_caseworker_ticket(ticket_row)
 
     def _hydrate_case_from_db(
         self,

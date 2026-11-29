@@ -4,7 +4,11 @@ import pytest
 from pydantic import ValidationError
 
 from src.data_models.caseworker import CaseworkerReviewOutcomePayload
-from src.data_models.common import GovernanceAction, RejectionReasonCode
+from src.data_models.common import (
+    MAX_SDRF_APPROVAL_AMOUNT_INR,
+    GovernanceAction,
+    RejectionReasonCode,
+)
 
 
 def test_caseworker_review_outcome_valid_approve() -> None:
@@ -159,5 +163,29 @@ def test_caseworker_review_outcome_request_info_with_terminal_fields_fails() -> 
             governance_action=GovernanceAction.REQUEST_MORE_INFO,
             review_notes="Please upload a higher resolution photograph of the passbook",
             rejection_reason=RejectionReasonCode.LAND_RECORD_NOT_FOUND,
+            reviewed_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_amount",
+    [
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        MAX_SDRF_APPROVAL_AMOUNT_INR + 1.0,
+    ],
+)
+def test_caseworker_review_outcome_rejects_non_finite_and_excessive_approved_amount(
+    invalid_amount: float,
+) -> None:
+    """Verifies officer MANUAL_APPROVE rejects Infinity, NaN, and amounts over statutory cap."""
+    with pytest.raises(ValidationError):
+        CaseworkerReviewOutcomePayload(
+            escalation_case_id="SPP-CASE-2026-981245",
+            reviewer_id="OFFICER-991",
+            governance_action=GovernanceAction.MANUAL_APPROVE,
+            review_notes="Verified land deed manually",
+            approved_amount=invalid_amount,
             reviewed_at=datetime.now(UTC),
         )

@@ -4,14 +4,22 @@ See: decisions/step2.0_canonical_domain_schemas.md#40-shared--reusable-validatio
 See: decisions/step0.3_zero_trust_tokenization.md
 """
 
+import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Final
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field
 
 from src.data_models.common.enums import DomainEntityKey
+from src.domain.taxonomy import CROP_SEASON_REGEX
 
 __all__ = [
+    "MAX_AUDIO_DURATION_SECONDS",
+    "MAX_LAND_AREA_HECTARES",
+    "MAX_SDRF_APPROVAL_AMOUNT_INR",
+    "MAX_SDRF_RATE_PER_HA_INR",
     "AiConfidenceScore",
     "AudioDurationSeconds",
     "ChannelMessageId",
@@ -22,10 +30,54 @@ __all__ = [
     "ExtractionPayloadId",
     "HmacCitizenToken",
     "PhoneNumberE164",
+    "PositiveSdrfAmountInr",
+    "SdrfApprovalAmountInr",
+    "SdrfRatePerHectareInr",
     "SessionId",
     "UnprocessedInputContent",
     "UtcTimestamp",
+    "VerifiedLandAreaHectares",
+    "validate_domain_entities_scalars",
     "validate_utc_freshness",
+]
+
+# Statutory upper bounds preventing non-finite or overflow values on financial/land fields.
+MAX_AUDIO_DURATION_SECONDS: Final[int] = 600
+MAX_SDRF_APPROVAL_AMOUNT_INR: Final[float] = 1_000_000.0
+MAX_LAND_AREA_HECTARES: Final[float] = 500.0
+MAX_SDRF_RATE_PER_HA_INR: Final[float] = 100_000.0
+
+SdrfApprovalAmountInr = Annotated[
+    float,
+    Field(
+        ge=0.0,
+        le=MAX_SDRF_APPROVAL_AMOUNT_INR,
+        description="Statutory bounded SDRF relief approval amount in INR",
+    ),
+]
+PositiveSdrfAmountInr = Annotated[
+    float,
+    Field(
+        gt=0.0,
+        le=MAX_SDRF_APPROVAL_AMOUNT_INR,
+        description="Positive statutory bounded SDRF relief amount in INR",
+    ),
+]
+VerifiedLandAreaHectares = Annotated[
+    float,
+    Field(
+        gt=0.0,
+        le=MAX_LAND_AREA_HECTARES,
+        description="Verified cultivable parcel area in hectares",
+    ),
+]
+SdrfRatePerHectareInr = Annotated[
+    float,
+    Field(
+        gt=0.0,
+        le=MAX_SDRF_RATE_PER_HA_INR,
+        description="Applicable statutory MHA SDRF rate per hectare in INR",
+    ),
 ]
 
 # Allow 5 seconds of clock skew between edge connectors and core services to handle
@@ -127,7 +179,7 @@ AudioDurationSeconds = Annotated[
     int,
     Field(
         ge=1,
-        le=600,
+        le=MAX_AUDIO_DURATION_SECONDS,
         description="Voice audio recording duration in seconds (1 to 600s ceiling)",
     ),
 ]
@@ -146,8 +198,8 @@ CropSeason = Annotated[
     Field(
         min_length=4,
         max_length=64,
-        pattern=r"^[A-Z0-9_\-]+$",
-        description="Agricultural crop season identifier (e.g. KHARIF-2026, RABI-2026, ZAID-2026)",
+        pattern=CROP_SEASON_REGEX,
+        description="Crop season identifier (e.g. KHARIF-2026, RABI-2026-27, ZAID-2026)",
     ),
 ]
 
@@ -182,11 +234,40 @@ UtcTimestamp = Annotated[
     AfterValidator(validate_utc_freshness),
 ]
 
+
+def validate_domain_entities_scalars(raw_entities: object) -> object:
+    """Rejects booleans, non-finite floats, and negative numeric values in DomainEntities.
+
+    Runs as a BeforeValidator so Python booleans (`True`/`False`) cannot be silently coerced
+    into numeric `1.0`/`0.0` by Pydantic's `str | float | int` union.
+    """
+    if not isinstance(raw_entities, Mapping):
+        return raw_entities
+    for entity_key, entity_value in raw_entities.items():
+        if isinstance(entity_value, bool):
+            raise ValueError(
+                f"Domain entity '{entity_key}' cannot use boolean values; "
+                "expected str, int, or float."
+            )
+        if isinstance(entity_value, (int, float, Decimal)):
+            # Guard math.isfinite with isinstance(..., float): arbitrary-precision ints >= 2**1024
+            # raise OverflowError when implicitly converted to C double by math.isfinite().
+            is_non_finite = (
+                isinstance(entity_value, float) and not math.isfinite(entity_value)
+            ) or (isinstance(entity_value, Decimal) and not entity_value.is_finite())
+            if is_non_finite:
+                raise ValueError(f"Domain entity '{entity_key}' must be a finite numeric value.")
+            if entity_value < 0:
+                raise ValueError(f"Domain entity '{entity_key}' cannot be negative.")
+    return raw_entities
+
+
 # Canonical domain parameters mapped to primitive scalars (str, float, int):
 # Enforces key membership in DomainEntityKey and scalar strictness (str, float, int),
-# preventing nested dictionary injection attacks and type drift across layers.
+# preventing nested dictionary injection, bool coercion, and non-finite/negative numbers.
 DomainEntities = Annotated[
     dict[DomainEntityKey, str | float | int],
+    BeforeValidator(validate_domain_entities_scalars),
     Field(
         default_factory=dict,
         description="Canonical domain parameters mapped to primitive scalars (str, float, int)",

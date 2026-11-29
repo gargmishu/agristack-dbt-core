@@ -12,14 +12,20 @@ Verifies that LedgerPersistenceService and ClaimOrchestrator automatically persi
 
 from __future__ import annotations
 
+import json
+import logging
+import re
+import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from src.data_models.common import (
     ApplicationIntent,
@@ -35,9 +41,14 @@ from src.data_models.common import (
 from src.data_models.disbursement import DisbursementCallbackPayload
 from src.data_models.governance import ExtractedEntityPayload
 from src.data_models.public_agent import PublicAgentStandardizedIntakePayload
+from src.domain.taxonomy import (
+    CANONICAL_DISTRICT_ALIASES,
+    INTERNAL_LAND_KEY_TO_CITIZEN_SURVEY,
+)
 from src.orchestrator.claim_orchestrator import ClaimOrchestrator
 from src.services.dpi import FakeSovereignRegistryStore
 from src.services.persistence import (
+    CaseworkerTicketRow,
     DatabaseDialect,
     LedgerPersistenceService,
     detect_database_dialect,
@@ -276,10 +287,12 @@ async def test_persistent_anti_double_dipping_and_payment_callback_reconciliatio
             claimant_eligibility_status="ELIGIBLE",
             governance_action="AUTO_APPROVE",
             disbursement_status="PENDING",
+            active_season="RABI-2026-27",
             governance_metadata={
                 "reviewer_id": "SYSTEM:GATE3_ADJUDICATOR",
                 "approval_amount": 15000.0,
                 "disbursement_txn_id": pending_txn_id,
+                "active_season": "RABI-2026-27",
             },
         )
 
@@ -433,14 +446,19 @@ def test_fetch_prior_session_entities_blocks_tainted_security_zeroed_session() -
 
 
 _EXPECTED_POSTGRES_TABLE_COUNT: Final[int] = 5
-_EXPECTED_POSTGRES_FUNCTION_COUNT: Final[int] = 2
-_EXPECTED_POSTGRES_TRIGGER_COUNT: Final[int] = 3
+_EXPECTED_POSTGRES_FUNCTION_COUNT: Final[int] = 3
+_EXPECTED_POSTGRES_TRIGGER_COUNT: Final[int] = 4
 _EXPECTED_POSTGRES_VIEW_COUNT: Final[int] = 3
 _EXPECTED_SQLITE_TABLE_COUNT: Final[int] = 5
-_EXPECTED_SQLITE_TRIGGER_COUNT: Final[int] = 4
-_EXPECTED_SQLITE_VIEW_COUNT: Final[int] = 2
+_EXPECTED_SQLITE_TRIGGER_COUNT: Final[int] = 5
+_EXPECTED_SQLITE_VIEW_COUNT: Final[int] = 3
 _EXPECTED_DOLLAR_DELIMITERS_PER_FUNCTION: Final[int] = 2
 _EXPECTED_CONFIDENCE_FLOAT: Final[float] = 0.945
+_EXPECTED_SQLITE_BUSY_TIMEOUT_MS: Final[int] = 5000
+_SECOND_CITIZEN_HMAC: Final[str] = (
+    "b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f"  # noqa: S105
+)
+_THIRD_CITIZEN_HMAC: Final[str] = "c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f70"  # noqa: S105
 
 
 class _RecordingQueryResult:
@@ -803,6 +821,7 @@ def test_check_readiness_uses_postgres_information_schema_queries(
             {"trigger_name": "trg_audit_governance_ledger_insert"},
             {"trigger_name": "trg_audit_governance_ledger_update"},
             {"trigger_name": "trg_prevent_governance_ledger_history_mutation"},
+            {"trigger_name": "trg_prevent_governance_ledger_delete"},
         ],
     }
     recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
@@ -899,3 +918,1003 @@ def test_fetch_latest_citizen_claim_prioritizes_approved_over_duplicate_rejectio
         assert latest["disbursement_status"] == "SUCCESS"
     finally:
         persistence_service.dispose()
+
+
+@pytest.fixture
+def sqlite_ledger_service() -> Iterator[LedgerPersistenceService]:
+    """Provides a fresh in-memory SQLite LedgerPersistenceService and disposes it cleanly."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        yield persistence_service
+    finally:
+        persistence_service.dispose()
+
+
+def _seed_session_and_extraction(
+    persistence_service: LedgerPersistenceService,
+    *,
+    session_id: str,
+    payload_id: str,
+    tokenized_citizen_id: str,
+) -> None:
+    """Seeds parent telemetry and extraction rows required by foreign key constraints."""
+    persistence_service.record_session_telemetry(
+        session_id=session_id,
+        tokenized_phone_hash=tokenized_citizen_id,
+        ingress_channel="WHATSAPP",
+        session_status="COMPLETED",
+    )
+    persistence_service.record_extraction_attempt(
+        payload_id=payload_id,
+        session_id=session_id,
+        attempt_id=1,
+        raw_unstructured_text="Karnal Wheat 101/2",
+        extraction_confidence=0.96,
+        processing_state="COMMITTED",
+        extracted_district="Karnal",
+        extracted_crop_type="Wheat",
+        extracted_survey_number="101/2",
+    )
+
+
+def _seed_approved_claim(  # noqa: PLR0913
+    persistence_service: LedgerPersistenceService,
+    *,
+    claim_id: str,
+    session_id: str,
+    payload_id: str,
+    tokenized_citizen_id: str,
+    active_season: str = "KHARIF-2026",
+    verified_district: str = "Karnal",
+    verified_survey_number: str = "101/2",
+    disbursement_txn_id: str = "PFMS-UQ-0001",
+) -> None:
+    """Seeds parent rows and one APPROVED governance claim for uniqueness and retry tests."""
+    _seed_session_and_extraction(
+        persistence_service,
+        session_id=session_id,
+        payload_id=payload_id,
+        tokenized_citizen_id=tokenized_citizen_id,
+    )
+    persistence_service.record_governance_decision(
+        claim_id=claim_id,
+        session_id=session_id,
+        payload_id=payload_id,
+        tokenized_identity_hash=tokenized_citizen_id,
+        application_status="APPROVED",
+        claimant_eligibility_status="ELIGIBLE",
+        governance_action="AUTO_APPROVE",
+        disbursement_status="PENDING",
+        active_season=active_season,
+        governance_metadata={
+            "approval_amount": 17000.0,
+            "active_season": active_season,
+            "verified_district": verified_district,
+            "verified_survey_number": verified_survey_number,
+            "disbursement_txn_id": disbursement_txn_id,
+        },
+    )
+
+
+def test_sqlite_runtime_pragmas_enforce_foreign_keys_and_file_wal_mode(tmp_path: Path) -> None:
+    """Verifies SQLite sets foreign_keys=ON, busy_timeout=5000, WAL on disk, and blocks orphans."""
+    sqlite_file = tmp_path / "pilot_wal_check.db"
+    persistence_service = LedgerPersistenceService(database_url=f"sqlite:///{sqlite_file}")
+    try:
+        with persistence_service.database_engine.connect() as connection:
+            foreign_keys_enabled = connection.execute(text("PRAGMA foreign_keys")).scalar()
+            busy_timeout_ms = connection.execute(text("PRAGMA busy_timeout")).scalar()
+            journal_mode = str(connection.execute(text("PRAGMA journal_mode")).scalar()).lower()
+
+        assert foreign_keys_enabled == 1
+        assert busy_timeout_ms == _EXPECTED_SQLITE_BUSY_TIMEOUT_MS
+        assert journal_mode == "wal"
+
+        with pytest.raises(IntegrityError):
+            persistence_service.record_governance_decision(
+                claim_id="claim-orphan-fk-001",
+                session_id="sess-nonexistent-parent",
+                payload_id="ext-nonexistent-parent",
+                tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+                application_status="APPROVED",
+                claimant_eligibility_status="ELIGIBLE",
+                governance_action="AUTO_APPROVE",
+                disbursement_status="PENDING",
+                active_season="KHARIF-2026",
+                governance_metadata={"approval_amount": 6000.0},
+            )
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.parametrize(
+    ("application_status", "governance_action", "disbursement_status", "governance_metadata"),
+    [
+        ("BOGUS_STATUS", "AUTO_APPROVE", "PENDING", {"approval_amount": 6000.0}),
+        ("APPROVED", "AUTO_APPROVE", "NOT_A_VALID_STATE", {"approval_amount": 6000.0}),
+        ("APPROVED", "AUTO_APPROVE", "PENDING", {"approval_amount": "not_numeric"}),
+        ("UNDER_REVIEW", "ROUTE_FOR_MANUAL_REVIEW", None, {"approval_amount": None}),
+        ("UNDER_REVIEW", "ROUTE_FOR_MANUAL_REVIEW", None, {"rejection_reason": None}),
+        (
+            "UNDER_REVIEW",
+            "ROUTE_FOR_MANUAL_REVIEW",
+            None,
+            {"reviewer_id": "X" * 129},
+        ),
+    ],
+)
+def test_sqlite_check_constraints_reject_invalid_enums_null_json_and_long_actor(
+    sqlite_ledger_service: LedgerPersistenceService,
+    application_status: str,
+    governance_action: str,
+    disbursement_status: str | None,
+    governance_metadata: dict[str, object],
+) -> None:
+    """Verifies SQLite CHECK constraints match PostgreSQL enum, JSON null, and length parity."""
+    _seed_session_and_extraction(
+        sqlite_ledger_service,
+        session_id="sess-chk-001",
+        payload_id="ext-chk-001",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+    )
+
+    with pytest.raises(IntegrityError):
+        sqlite_ledger_service.record_governance_decision(
+            claim_id="claim-chk-invalid",
+            session_id="sess-chk-001",
+            payload_id="ext-chk-001",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status=application_status,
+            claimant_eligibility_status="ELIGIBLE",
+            governance_action=governance_action,
+            disbursement_status=disbursement_status,
+            active_season="KHARIF-2026",
+            governance_metadata=governance_metadata,
+        )
+
+
+def test_sqlite_check_constraint_rejects_malformed_json_metadata(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies SQLite json_valid CHECK rejects malformed governance_metadata payloads."""
+    _seed_session_and_extraction(
+        sqlite_ledger_service,
+        session_id="sess-bad-json-01",
+        payload_id="ext-bad-json-01",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+    )
+
+    with (
+        pytest.raises(IntegrityError),
+        sqlite_ledger_service.database_engine.begin() as connection,
+    ):
+        connection.execute(
+            text(
+                "INSERT INTO application_governance_ledger ("
+                "claim_id, session_id, payload_id, tokenized_identity_hash, "
+                "active_season, application_status, claimant_eligibility_status, "
+                "governance_action, evaluated_at, disbursement_status, governance_metadata"
+                ") VALUES ("
+                "'claim-bad-json-01', 'sess-bad-json-01', 'ext-bad-json-01', :token, "
+                "'KHARIF-2026', 'UNDER_REVIEW', 'REQUIRES_REVIEW', "
+                "'ROUTE_FOR_MANUAL_REVIEW', '2026-09-11T10:00:00Z', NULL, '{invalid_json'"
+                ")"
+            ),
+            {"token": VALID_PILOT_CITIZEN_HMAC},
+        )
+
+
+def test_partial_unique_index_blocks_duplicate_approved_citizen_season(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies uq_approved_citizen_season rejects a second active APPROVED claim per citizen."""
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-uq-cit-1",
+        session_id="sess-uq-cit-1",
+        payload_id="ext-uq-cit-1",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-CIT-1",
+    )
+
+    with pytest.raises(IntegrityError):
+        _seed_approved_claim(
+            sqlite_ledger_service,
+            claim_id="claim-uq-cit-2",
+            session_id="sess-uq-cit-2",
+            payload_id="ext-uq-cit-2",
+            tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+            verified_district="Panipat",
+            verified_survey_number="205/4",
+            disbursement_txn_id="PFMS-CIT-2",
+        )
+
+
+def test_partial_unique_index_blocks_duplicate_approved_parcel_season(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies uq_approved_parcel_season blocks a second citizen claiming the same parcel."""
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-uq-par-1",
+        session_id="sess-uq-par-1",
+        payload_id="ext-uq-par-1",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        verified_district="Karnal",
+        verified_survey_number="101/2",
+        disbursement_txn_id="PFMS-PAR-1",
+    )
+
+    with pytest.raises(IntegrityError):
+        _seed_approved_claim(
+            sqlite_ledger_service,
+            claim_id="claim-uq-par-2",
+            session_id="sess-uq-par-2",
+            payload_id="ext-uq-par-2",
+            tokenized_citizen_id=_SECOND_CITIZEN_HMAC,
+            verified_district="  KARNAL ",
+            verified_survey_number="101/2",
+            disbursement_txn_id="PFMS-PAR-2",
+        )
+
+
+def test_partial_unique_index_blocks_duplicate_disbursement_txn_id(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies uq_disbursement_txn_id blocks colliding PFMS/NPCI disbursement transaction IDs."""
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-uq-txn-1",
+        session_id="sess-uq-txn-1",
+        payload_id="ext-uq-txn-1",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-COLLIDE-01",
+    )
+
+    with pytest.raises(IntegrityError):
+        _seed_approved_claim(
+            sqlite_ledger_service,
+            claim_id="claim-uq-txn-2",
+            session_id="sess-uq-txn-2",
+            payload_id="ext-uq-txn-2",
+            tokenized_citizen_id=_THIRD_CITIZEN_HMAC,
+            verified_district="Sangrur",
+            verified_survey_number="88/9",
+            disbursement_txn_id="PFMS-COLLIDE-01",
+        )
+
+
+@pytest.mark.parametrize(
+    "retryable_status",
+    [DisbursementStatus.FAILED, DisbursementStatus.RETURNED],
+)
+def test_retry_allowed_and_excluded_from_approved_ledgers_after_failed_or_returned(
+    sqlite_ledger_service: LedgerPersistenceService,
+    retryable_status: DisbursementStatus,
+) -> None:
+    """Verifies FAILED/RETURNED rows are excluded from ledger reads and permit a fresh retry."""
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-retry-orig",
+        session_id="sess-retry-orig",
+        payload_id="ext-retry-orig",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-RETRY-ORIG",
+    )
+    failure_callback = DisbursementCallbackPayload(
+        disbursement_txn_id="PFMS-RETRY-ORIG",
+        bank_reference_id="NPCI-RETRY-001",
+        disbursement_status=retryable_status,
+        cleared_at=datetime.now(UTC),
+        failure_reason_code=DisbursementFailureCode.INVALID_IFSC,
+    )
+
+    reconciled = sqlite_ledger_service.reconcile_disbursement_callback(failure_callback)
+    approved_payouts = sqlite_ledger_service.fetch_approved_payouts_ledger()
+    approved_parcels = sqlite_ledger_service.fetch_approved_parcels_ledger()
+
+    assert reconciled is True
+    assert approved_payouts == set()
+    assert approved_parcels == set()
+
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-retry-new",
+        session_id="sess-retry-new",
+        payload_id="ext-retry-new",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-RETRY-NEW",
+    )
+    assert (
+        VALID_PILOT_CITIZEN_HMAC,
+        "KHARIF-2026",
+    ) in sqlite_ledger_service.fetch_approved_payouts_ledger()
+
+
+def test_cag_audit_trigger_logs_disbursement_transitions_and_metadata_only_updates(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies CAG update trigger logs payment settlements and metadata-only mutations."""
+    expected_history_count = 4
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-cag-flow",
+        session_id="sess-cag-flow",
+        payload_id="ext-cag-flow",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-CAG-FLOW",
+    )
+
+    initiated_ok = sqlite_ledger_service.reconcile_disbursement_callback(
+        DisbursementCallbackPayload(
+            disbursement_txn_id="PFMS-CAG-FLOW",
+            bank_reference_id="NPCI-CAG-INIT-1",
+            disbursement_status=DisbursementStatus.INITIATED,
+            cleared_at=datetime.now(UTC),
+        )
+    )
+    success_ok = sqlite_ledger_service.reconcile_disbursement_callback(
+        DisbursementCallbackPayload(
+            disbursement_txn_id="PFMS-CAG-FLOW",
+            bank_reference_id="NPCI-CAG-SUCC-1",
+            disbursement_status=DisbursementStatus.SUCCESS,
+            cleared_at=datetime.now(UTC),
+        )
+    )
+    sqlite_ledger_service.record_governance_decision(
+        claim_id="claim-cag-flow",
+        session_id="sess-cag-flow",
+        payload_id="ext-cag-flow",
+        tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+        application_status="APPROVED",
+        claimant_eligibility_status="ELIGIBLE",
+        governance_action="AUTO_APPROVE",
+        disbursement_status="SUCCESS",
+        active_season="KHARIF-2026",
+        governance_metadata={
+            "approval_amount": 17000.0,
+            "disbursement_txn_id": "PFMS-CAG-FLOW",
+            "audit_note": "Verified post-settlement UTR receipt",
+        },
+    )
+    history_rows = sqlite_ledger_service.fetch_governance_audit_history("claim-cag-flow")
+
+    assert initiated_ok is True
+    assert success_ok is True
+    assert len(history_rows) == expected_history_count
+    assert history_rows[0]["previous_disbursement_status"] is None
+    assert history_rows[0]["new_disbursement_status"] == "PENDING"
+    assert history_rows[1]["previous_disbursement_status"] == "PENDING"
+    assert history_rows[1]["new_disbursement_status"] == "INITIATED"
+    assert history_rows[1]["metadata_changed"] == 1
+    assert history_rows[2]["previous_disbursement_status"] == "INITIATED"
+    assert history_rows[2]["new_disbursement_status"] == "SUCCESS"
+    assert history_rows[3]["previous_disbursement_status"] == "SUCCESS"
+    assert history_rows[3]["new_disbursement_status"] == "SUCCESS"
+    assert history_rows[3]["metadata_changed"] == 1
+
+
+def test_cag_audit_trigger_handles_128_char_actor_whitespace_fallback_and_db_commit_time(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies 128-char actor_id, blank reviewer_id -> SYSTEM:DEFAULT, and DB commit time."""
+    long_reviewer_id = "CASEWORKER:" + ("A" * 117)
+    backdated_evaluated_at = "2020-01-01T00:00:00Z"
+    _seed_session_and_extraction(
+        sqlite_ledger_service,
+        session_id="sess-cag-actor",
+        payload_id="ext-cag-actor",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+    )
+
+    sqlite_ledger_service.record_governance_decision(
+        claim_id="claim-cag-actor",
+        session_id="sess-cag-actor",
+        payload_id="ext-cag-actor",
+        tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+        application_status="UNDER_REVIEW",
+        claimant_eligibility_status="REQUIRES_REVIEW",
+        governance_action="ROUTE_FOR_MANUAL_REVIEW",
+        evaluated_at=backdated_evaluated_at,
+        active_season="KHARIF-2026",
+        governance_metadata={"reviewer_id": "   "},
+    )
+    sqlite_ledger_service.record_governance_decision(
+        claim_id="claim-cag-actor",
+        session_id="sess-cag-actor",
+        payload_id="ext-cag-actor",
+        tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+        application_status="APPROVED",
+        claimant_eligibility_status="ELIGIBLE",
+        governance_action="MANUAL_APPROVE",
+        evaluated_at=backdated_evaluated_at,
+        disbursement_status="PENDING",
+        active_season="KHARIF-2026",
+        governance_metadata={"reviewer_id": long_reviewer_id, "approval_amount": 17000.0},
+    )
+
+    history_rows = sqlite_ledger_service.fetch_governance_audit_history("claim-cag-actor")
+    assert history_rows[0]["actor_id"] == "SYSTEM:DEFAULT"
+    assert history_rows[0]["changed_at"] != backdated_evaluated_at
+    assert history_rows[1]["actor_id"] == long_reviewer_id
+    assert history_rows[1]["changed_at"] != backdated_evaluated_at
+
+
+def test_cag_before_delete_trigger_blocks_governance_ledger_deletion(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies BEFORE DELETE trigger blocks DELETE on application_governance_ledger."""
+    _seed_approved_claim(
+        sqlite_ledger_service,
+        claim_id="claim-no-delete",
+        session_id="sess-no-delete",
+        payload_id="ext-no-delete",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        disbursement_txn_id="PFMS-NO-DELETE",
+    )
+
+    with (
+        pytest.raises(IntegrityError, match="immutable and cannot be deleted"),
+        sqlite_ledger_service.database_engine.begin() as connection,
+    ):
+        connection.execute(
+            text("DELETE FROM application_governance_ledger WHERE claim_id = 'claim-no-delete'")
+        )
+
+
+_LEGACY_PRE_W1P1_SQLITE_DDL: Final[str] = """
+CREATE TABLE session_telemetry_log (
+    session_id TEXT PRIMARY KEY,
+    tokenized_phone_hash TEXT NOT NULL,
+    ingress_channel TEXT NOT NULL,
+    session_status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE TABLE session_extraction_details (
+    payload_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    attempt_id INTEGER NOT NULL,
+    raw_unstructured_text TEXT NOT NULL,
+    extraction_confidence REAL NOT NULL,
+    extracted_district TEXT,
+    extracted_crop_type TEXT,
+    processing_state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (session_id, attempt_id)
+);
+CREATE TABLE application_governance_ledger (
+    claim_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    payload_id TEXT NOT NULL,
+    tokenized_identity_hash TEXT NOT NULL,
+    application_status TEXT NOT NULL,
+    claimant_eligibility_status TEXT NOT NULL,
+    governance_action TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL,
+    disbursement_status TEXT,
+    governance_metadata TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE application_governance_ledger_history (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id TEXT NOT NULL,
+    previous_application_status TEXT,
+    new_application_status TEXT NOT NULL,
+    governance_action TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    changed_at TEXT NOT NULL
+);
+CREATE TABLE caseworker_review_queue (
+    escalation_case_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    payload_id TEXT NOT NULL,
+    tokenized_citizen_id TEXT NOT NULL,
+    case_status TEXT NOT NULL,
+    case_payload_json TEXT NOT NULL,
+    review_audit_json TEXT NOT NULL DEFAULT '[]',
+    staged_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE VIEW citizen_journey_funnel AS
+SELECT session_id, tokenized_phone_hash FROM session_telemetry_log;
+CREATE TRIGGER trg_audit_governance_ledger_insert
+AFTER INSERT ON application_governance_ledger
+BEGIN
+    INSERT INTO application_governance_ledger_history (
+        claim_id, previous_application_status, new_application_status,
+        governance_action, actor_id, changed_at
+    ) VALUES (
+        NEW.claim_id, NULL, NEW.application_status,
+        NEW.governance_action, 'SYSTEM:LEGACY', NEW.evaluated_at
+    );
+END;
+CREATE TRIGGER trg_audit_governance_ledger_update
+AFTER UPDATE ON application_governance_ledger
+BEGIN
+    INSERT INTO application_governance_ledger_history (
+        claim_id, previous_application_status, new_application_status,
+        governance_action, actor_id, changed_at
+    ) VALUES (
+        NEW.claim_id, OLD.application_status, NEW.application_status,
+        NEW.governance_action, 'SYSTEM:LEGACY', NEW.evaluated_at
+    );
+END;
+"""
+
+
+def test_legacy_sqlite_database_upgrades_columns_backfills_seasons_and_refreshes_views_triggers(
+    tmp_path: Path,
+) -> None:
+    """Verifies upgrading a pre-W1-P1 SQLite pilot DB preserves seasons and upgrades views."""
+    legacy_db_path = tmp_path / "legacy_pre_w1p1_pilot.db"
+    expected_funnel_column_count = 24
+    raw_connection = sqlite3.connect(legacy_db_path)
+    try:
+        raw_connection.executescript(_LEGACY_PRE_W1P1_SQLITE_DDL)
+        raw_connection.executemany(
+            "INSERT INTO session_telemetry_log VALUES (?, ?, 'WHATSAPP', 'COMPLETED', ?, NULL)",
+            [
+                ("sess-leg-1", VALID_PILOT_CITIZEN_HMAC, "2025-08-01T10:00:00Z"),
+                ("sess-leg-2", VALID_PILOT_CITIZEN_HMAC, "2026-01-15T10:00:00Z"),
+                ("sess-leg-3", _SECOND_CITIZEN_HMAC, "2025-09-01T10:00:00Z"),
+            ],
+        )
+        raw_connection.executemany(
+            "INSERT INTO session_extraction_details VALUES "
+            "(?, ?, 1, 'Karnal Wheat', 0.95, 'Karnal', 'Wheat', 'COMMITTED', ?)",
+            [
+                ("ext-leg-1", "sess-leg-1", "2025-08-01T10:00:10Z"),
+                ("ext-leg-2", "sess-leg-2", "2026-01-15T10:00:10Z"),
+                ("ext-leg-3", "sess-leg-3", "2025-09-01T10:00:10Z"),
+            ],
+        )
+        legacy_metadata_one = json.dumps(
+            {
+                "approval_amount": 15000.0,
+                "active_season": "KHARIF-2025",
+                "verified_district": "करनाल",
+                "verified_survey_number": "LAND-REC-4008",
+                "disbursement_txn_id": "PFMS-LEG-1",
+            }
+        )
+        legacy_metadata_two = json.dumps(
+            {
+                "approval_amount": 15000.0,
+                "active_season": "RABI-2025-26",
+                "verified_district": "Karnal",
+                "verified_survey_number": "104/2",
+                "disbursement_txn_id": "PFMS-LEG-2",
+            }
+        )
+        legacy_metadata_oversized = json.dumps(
+            {
+                "approval_amount": 15000.0,
+                "active_season": "S" * 80,
+                "verified_district": "D" * 150,
+                "verified_survey_number": "V" * 150,
+                "disbursement_txn_id": "T" * 150,
+            }
+        )
+        raw_connection.executemany(
+            "INSERT INTO application_governance_ledger VALUES "
+            "(?, ?, ?, ?, 'APPROVED', 'ELIGIBLE', 'AUTO_APPROVE', ?, 'SUCCESS', ?)",
+            [
+                (
+                    "claim-leg-1",
+                    "sess-leg-1",
+                    "ext-leg-1",
+                    VALID_PILOT_CITIZEN_HMAC,
+                    "2025-08-01T10:01:00Z",
+                    legacy_metadata_one,
+                ),
+                (
+                    "claim-leg-2",
+                    "sess-leg-2",
+                    "ext-leg-2",
+                    VALID_PILOT_CITIZEN_HMAC,
+                    "2026-01-15T10:01:00Z",
+                    legacy_metadata_two,
+                ),
+                (
+                    "claim-leg-3",
+                    "sess-leg-3",
+                    "ext-leg-3",
+                    _SECOND_CITIZEN_HMAC,
+                    "2025-09-01T10:01:00Z",
+                    legacy_metadata_oversized,
+                ),
+            ],
+        )
+        # Clear history created by initial legacy insert so we can prove upgrade backfill
+        # emits zero synthetic audit history rows.
+        raw_connection.execute("DELETE FROM application_governance_ledger_history")
+        raw_connection.commit()
+    finally:
+        raw_connection.close()
+
+    upgraded_service = LedgerPersistenceService(database_url=f"sqlite:///{legacy_db_path}")
+    try:
+        approved_payouts = upgraded_service.fetch_approved_payouts_ledger()
+        approved_parcels = upgraded_service.fetch_approved_parcels_ledger()
+        with upgraded_service.database_engine.connect() as connection:
+            funnel_result = connection.execute(text("SELECT * FROM citizen_journey_funnel"))
+            funnel_column_names = list(funnel_result.keys())
+
+        assert (VALID_PILOT_CITIZEN_HMAC, "KHARIF-2025") in approved_payouts
+        assert (VALID_PILOT_CITIZEN_HMAC, "RABI-2025-26") in approved_payouts
+        assert ("karnal", "104/2", "KHARIF-2025") in approved_parcels
+        assert ("karnal", "104/2", "RABI-2025-26") in approved_parcels
+        assert len(funnel_column_names) == expected_funnel_column_count
+        assert upgraded_service.fetch_governance_audit_history("claim-leg-1") == []
+        assert upgraded_service.fetch_governance_audit_history("claim-leg-2") == []
+        assert upgraded_service.check_readiness().is_ready is True
+    finally:
+        upgraded_service.dispose()
+
+
+def test_upsert_preserves_historical_season_and_callback_backfills_disbursement_txn(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies ON CONFLICT(claim_id) preserves prior active_season and callback backfills TXN."""
+    _seed_session_and_extraction(
+        sqlite_ledger_service,
+        session_id="sess-hist-001",
+        payload_id="ext-hist-001",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+    )
+    sqlite_ledger_service.record_governance_decision(
+        claim_id="claim-hist-001",
+        session_id="sess-hist-001",
+        payload_id="ext-hist-001",
+        tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+        application_status="APPROVED",
+        claimant_eligibility_status="ELIGIBLE",
+        governance_action="AUTO_APPROVE",
+        disbursement_status="PENDING",
+        active_season="RABI-2025-26",
+        governance_metadata={
+            "approval_amount": 15000.0,
+            "disbursement_txn_id": "PFMS-HIST-001",
+        },
+    )
+    # Re-upsert with whitespace active_season during a later season -> must keep RABI-2025-26
+    sqlite_ledger_service.record_governance_decision(
+        claim_id="claim-hist-001",
+        session_id="sess-hist-001",
+        payload_id="ext-hist-001",
+        tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+        application_status="APPROVED",
+        claimant_eligibility_status="ELIGIBLE",
+        governance_action="AUTO_APPROVE",
+        disbursement_status="PENDING",
+        active_season="   ",
+        governance_metadata={
+            "approval_amount": 15000.0,
+            "disbursement_txn_id": "PFMS-HIST-001",
+            "audit_note": "Reconciled",
+        },
+    )
+    # Simulate legacy row with NULL promoted disbursement_txn_id column right before callback
+    with sqlite_ledger_service.database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE application_governance_ledger "
+                "SET disbursement_txn_id = NULL WHERE claim_id = 'claim-hist-001'"
+            )
+        )
+    reconciled = sqlite_ledger_service.reconcile_disbursement_callback(
+        DisbursementCallbackPayload(
+            disbursement_txn_id="PFMS-HIST-001",
+            bank_reference_id="NPCI-HIST-UTR-1",
+            disbursement_status=DisbursementStatus.SUCCESS,
+            cleared_at=datetime.now(UTC),
+        )
+    )
+
+    assert reconciled is True
+    assert sqlite_ledger_service.fetch_approved_payouts_ledger() == {
+        (VALID_PILOT_CITIZEN_HMAC, "RABI-2025-26")
+    }
+    with sqlite_ledger_service.database_engine.connect() as connection:
+        stored_row = (
+            connection.execute(
+                text(
+                    "SELECT disbursement_txn_id, governance_metadata "
+                    "FROM application_governance_ledger "
+                    "WHERE claim_id = 'claim-hist-001'"
+                )
+            )
+            .mappings()
+            .first()
+        )
+    assert stored_row is not None
+    assert stored_row["disbursement_txn_id"] == "PFMS-HIST-001"
+    parsed_metadata = json.loads(str(stored_row["governance_metadata"]))
+    assert parsed_metadata["active_season"] == "RABI-2025-26"
+
+
+def test_kharif_2026_claim_survives_cross_season_upsert_and_service_restart(
+    tmp_path: Path,
+) -> None:
+    """Verifies KHARIF-2026 claims stay KHARIF-2026 after RABI-2026-27 upsert and DB restart."""
+    sqlite_file = tmp_path / "cross_season_restart.db"
+    first_service = LedgerPersistenceService(database_url=f"sqlite:///{sqlite_file}")
+    try:
+        _seed_session_and_extraction(
+            first_service,
+            session_id="sess-kharif-001",
+            payload_id="ext-kharif-001",
+            tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        )
+        first_service.record_governance_decision(
+            claim_id="claim-kharif-001",
+            session_id="sess-kharif-001",
+            payload_id="ext-kharif-001",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status="UNDER_REVIEW",
+            claimant_eligibility_status="REQUIRES_REVIEW",
+            governance_action="ROUTE_FOR_MANUAL_REVIEW",
+            active_season="KHARIF-2026",
+            governance_metadata={"reviewer_id": "SYSTEM:GATE3"},
+        )
+        # Officer approves the Nov 30 Kharif claim on Dec 1 during RABI-2026-27
+        first_service.record_governance_decision(
+            claim_id="claim-kharif-001",
+            session_id="sess-kharif-001",
+            payload_id="ext-kharif-001",
+            tokenized_identity_hash=VALID_PILOT_CITIZEN_HMAC,
+            application_status="APPROVED",
+            claimant_eligibility_status="ELIGIBLE",
+            governance_action="MANUAL_APPROVE",
+            disbursement_status="SUCCESS",
+            active_season="RABI-2026-27",
+            governance_metadata={
+                "reviewer_id": "OFFICER-KARNAL-01",
+                "approval_amount": 17000.0,
+                "active_season": "RABI-2026-27",
+                "disbursement_txn_id": "PFMS-KHARIF-LATE-01",
+            },
+        )
+        # Same farmer also has a legitimate new RABI-2026-27 approval
+        _seed_approved_claim(
+            first_service,
+            claim_id="claim-rabi-002",
+            session_id="sess-rabi-002",
+            payload_id="ext-rabi-002",
+            tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+            active_season="RABI-2026-27",
+            disbursement_txn_id="PFMS-RABI-NEW-02",
+        )
+    finally:
+        first_service.dispose()
+
+    restarted_service = LedgerPersistenceService(database_url=f"sqlite:///{sqlite_file}")
+    try:
+        approved_payouts = restarted_service.fetch_approved_payouts_ledger()
+        with restarted_service.database_engine.connect() as connection:
+            kharif_metadata_raw = connection.execute(
+                text(
+                    "SELECT governance_metadata FROM application_governance_ledger "
+                    "WHERE claim_id = 'claim-kharif-001'"
+                )
+            ).scalar()
+
+        assert approved_payouts == {
+            (VALID_PILOT_CITIZEN_HMAC, "KHARIF-2026"),
+            (VALID_PILOT_CITIZEN_HMAC, "RABI-2026-27"),
+        }
+        assert json.loads(str(kharif_metadata_raw))["active_season"] == "KHARIF-2026"
+    finally:
+        restarted_service.dispose()
+
+
+def test_fetch_approved_parcels_ledger_canonicalizes_non_null_vernacular_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies non-NULL uncanonicalized promoted columns still normalize via taxonomy rules."""
+    canned_rows: dict[str, list[dict[str, object]]] = {
+        "WHERE application_status = 'APPROVED'": [
+            {
+                "claim_id": "claim-non-null-vernacular",
+                "tokenized_identity_hash": VALID_PILOT_CITIZEN_HMAC,
+                "active_season": "KHARIF-2026",
+                "canonical_district": "करनाल",
+                "canonical_survey_number": "LAND-REC-4008",
+                "disbursement_txn_id": "PFMS-VERN-COL-01",
+                "disbursement_status": "SUCCESS",
+                "governance_metadata": {"approval_amount": 15000.0},
+            }
+        ]
+    }
+    recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
+    monkeypatch.setattr(
+        persistence_module,
+        "create_engine",
+        lambda *_args, **_kwargs: recording_engine,
+    )
+    service = LedgerPersistenceService(
+        database_url="postgresql+psycopg://agristack:secret@db.internal:5432/agristack_dbt"
+    )
+    try:
+        approved_parcels = service.fetch_approved_parcels_ledger()
+
+        assert approved_parcels == {("karnal", "104/2", "KHARIF-2026")}
+    finally:
+        service.dispose()
+
+
+def test_postgres_and_sqlite_ddl_maintain_static_table_index_and_view_parity() -> None:
+    """Statically verifies PostgreSQL and SQLite DDL expose identical tables, indexes, and views."""
+    pg_ddl = "\n".join(load_schema_ddl_statements(DatabaseDialect.POSTGRESQL))
+    sqlite_ddl = "\n".join(load_schema_ddl_statements(DatabaseDialect.SQLITE))
+    table_pattern = re.compile(r"CREATE TABLE IF NOT EXISTS\s+(\w+)")
+    unique_index_pattern = re.compile(r"CREATE UNIQUE INDEX IF NOT EXISTS\s+(\w+)")
+    index_pattern = re.compile(r"CREATE INDEX IF NOT EXISTS\s+(\w+)")
+    view_pattern = re.compile(r"CREATE (?:OR REPLACE )?VIEW (?:IF NOT EXISTS )?(\w+)")
+
+    assert set(table_pattern.findall(pg_ddl)) == set(table_pattern.findall(sqlite_ddl))
+    assert set(unique_index_pattern.findall(pg_ddl)) == set(
+        unique_index_pattern.findall(sqlite_ddl)
+    )
+    assert set(index_pattern.findall(pg_ddl)) == set(index_pattern.findall(sqlite_ddl))
+    assert set(view_pattern.findall(pg_ddl)) == set(view_pattern.findall(sqlite_ddl))
+
+
+def test_postgres_backfill_taxonomy_matches_domain_single_source_of_truth() -> None:
+    """Verifies postgres_schema.sql backfill aliases stay in sync with src.domain.taxonomy."""
+    pg_ddl = "\n".join(load_schema_ddl_statements(DatabaseDialect.POSTGRESQL))
+    vernacular_districts = {
+        alias: canonical
+        for alias, canonical in CANONICAL_DISTRICT_ALIASES.items()
+        if alias != canonical
+    }
+
+    for alias, canonical in vernacular_districts.items():
+        assert f"WHEN '{alias}' THEN '{canonical}'" in pg_ddl
+    for internal_key, survey_display in INTERNAL_LAND_KEY_TO_CITIZEN_SURVEY.items():
+        assert f"WHEN '{internal_key}' THEN '{survey_display}'" in pg_ddl
+
+
+def test_stage_caseworker_ticket_retries_when_racing_ticket_closes_before_conflict_lookup(
+    sqlite_ledger_service: LedgerPersistenceService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies a transient slot conflict retries once if the racing ticket closed in between."""
+    expected_attempt_count = 2
+    original_upsert = sqlite_ledger_service.upsert_caseworker_ticket
+    attempts = {"count": 0}
+
+    def flaky_upsert(ticket_row: CaseworkerTicketRow) -> None:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+        original_upsert(ticket_row)
+
+    monkeypatch.setattr(sqlite_ledger_service, "upsert_caseworker_ticket", flaky_upsert)
+    ticket_row = CaseworkerTicketRow(
+        escalation_case_id="SPP-CASE-2026-400500",
+        session_id="sess-retry-slot-01",
+        payload_id="ext-retry-slot-01",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        case_status="UNDER_REVIEW",
+        case_payload_json="{}",
+        review_audit_json="[]",
+        staged_at="2026-09-11T10:00:00Z",
+    )
+
+    was_staged, canonical_case_id = sqlite_ledger_service.stage_caseworker_ticket_if_open_slot(
+        ticket_row
+    )
+
+    assert was_staged is True
+    assert canonical_case_id == "SPP-CASE-2026-400500"
+    assert attempts["count"] == expected_attempt_count
+
+
+def test_stage_caseworker_ticket_propagates_non_slot_integrity_error(
+    sqlite_ledger_service: LedgerPersistenceService,
+) -> None:
+    """Verifies non-slot CHECK constraint failures propagate as IntegrityError."""
+    invalid_ticket_row = CaseworkerTicketRow(
+        escalation_case_id="SPP-CASE-2026-400501",
+        session_id="sess-invalid-slot-01",
+        payload_id="ext-invalid-slot-01",
+        tokenized_citizen_id=VALID_PILOT_CITIZEN_HMAC,
+        case_status="INVALID_STATUS",
+        case_payload_json="{}",
+        review_audit_json="[]",
+        staged_at="2026-09-11T10:00:00Z",
+    )
+
+    with pytest.raises(IntegrityError):
+        sqlite_ledger_service.stage_caseworker_ticket_if_open_slot(invalid_ticket_row)
+
+
+def test_fetch_approved_parcels_ledger_canonicalizes_legacy_null_column_vernacular_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies legacy NULL-column parcel fallback canonicalizes vernacular/land keys."""
+    canned_rows: dict[str, list[dict[str, object]]] = {
+        "WHERE application_status = 'APPROVED'": [
+            {
+                "claim_id": "claim-legacy-vernacular",
+                "tokenized_identity_hash": VALID_PILOT_CITIZEN_HMAC,
+                "active_season": "KHARIF-2026",
+                "canonical_district": None,
+                "canonical_survey_number": None,
+                "disbursement_txn_id": "PFMS-VERN-01",
+                "disbursement_status": "SUCCESS",
+                "governance_metadata": {
+                    "approval_amount": 15000.0,
+                    "verified_district": "करनाल",
+                    "verified_survey_number": "LAND-REC-4008",
+                    "active_season": "KHARIF-2026",
+                },
+            }
+        ]
+    }
+    recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
+    monkeypatch.setattr(
+        persistence_module,
+        "create_engine",
+        lambda *_args, **_kwargs: recording_engine,
+    )
+    service = LedgerPersistenceService(
+        database_url="postgresql+psycopg://agristack:secret@db.internal:5432/agristack_dbt"
+    )
+    try:
+        approved_parcels = service.fetch_approved_parcels_ledger()
+
+        assert approved_parcels == {("karnal", "104/2", "KHARIF-2026")}
+    finally:
+        service.dispose()
+
+
+def test_approved_ledgers_skip_corrupt_missing_season_instead_of_today_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verifies approved ledger reads skip missing active_season instead of today fallback."""
+    canned_rows: dict[str, list[dict[str, object]]] = {
+        "WHERE application_status = 'APPROVED'": [
+            {
+                "claim_id": "claim-corrupt-season",
+                "tokenized_identity_hash": VALID_PILOT_CITIZEN_HMAC,
+                "active_season": "",
+                "canonical_district": "karnal",
+                "canonical_survey_number": "101/2",
+                "disbursement_txn_id": "PFMS-CORRUPT-01",
+                "disbursement_status": "SUCCESS",
+                "governance_metadata": {"approval_amount": 15000.0},
+            },
+            {
+                "claim_id": "claim-valid-season",
+                "tokenized_identity_hash": _SECOND_CITIZEN_HMAC,
+                "active_season": "RABI-2025-26",
+                "canonical_district": "sangrur",
+                "canonical_survey_number": "104/2",
+                "disbursement_txn_id": "PFMS-VALID-01",
+                "disbursement_status": "SUCCESS",
+                "governance_metadata": {"approval_amount": 15000.0},
+            },
+        ]
+    }
+    recording_engine = _RecordingEngine(canned_rows_by_substring=canned_rows)
+    monkeypatch.setattr(
+        persistence_module,
+        "create_engine",
+        lambda *_args, **_kwargs: recording_engine,
+    )
+    caplog.set_level(logging.ERROR, logger="src.services.persistence.ledger_persistence_service")
+    service = LedgerPersistenceService(
+        database_url="postgresql+psycopg://agristack:secret@db.internal:5432/agristack_dbt"
+    )
+    try:
+        approved_payouts = service.fetch_approved_payouts_ledger()
+        approved_parcels = service.fetch_approved_parcels_ledger()
+
+        assert approved_payouts == {(_SECOND_CITIZEN_HMAC, "RABI-2025-26")}
+        assert approved_parcels == {("sangrur", "104/2", "RABI-2025-26")}
+        assert any("claim-corrupt-season" in record.getMessage() for record in caplog.records)
+    finally:
+        service.dispose()

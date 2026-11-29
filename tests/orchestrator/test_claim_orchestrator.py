@@ -603,3 +603,61 @@ async def test_claim_orchestrator_pending_dcs_escalates_to_officer_with_zero_pii
         assert raw_phone_sentinel not in combined_audit_surface
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_orchestrator_reuses_canonical_open_ticket_on_second_escalation_turn() -> None:
+    """Verifies repeated escalation turns on one session propagate the canonical open ticket ID."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        case_service = CaseManagementService(ledger_persistence_service=persistence_service)
+        orchestrator = ClaimOrchestrator(
+            case_management_service=case_service,
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=_build_seeded_store(
+                district="Karnal",
+                crop_name="Wheat",
+                survey_number="DCS-PLOT-PENDING-909",
+                survey_status=CropVerificationStatus.PENDING_SURVEY,
+                verification_confidence=0.70,
+                crop_loss_percentage=None,
+            ),
+        )
+        intake = PublicAgentStandardizedIntakePayload(
+            session_id="sess-repeat-esc-01",
+            tokenized_citizen_id=TEST_CITIZEN_TOKEN,
+            channel_type=ChannelType.WHATSAPP,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.ENGLISH,
+            unprocessed_input_content="Karnal wheat survey DCS-PLOT-PENDING-909",
+            received_at=datetime.now(UTC),
+        )
+        extracted = ExtractedEntityPayload(
+            application_intent=ApplicationIntent.APPLY_SUBSIDY,
+            ai_confidence_score=0.95,
+            domain_entities={
+                DomainEntityKey.DISTRICT: "Karnal",
+                DomainEntityKey.CROP_NAME: "Wheat",
+                DomainEntityKey.SURVEY_NUMBER: "DCS-PLOT-PENDING-909",
+            },
+        )
+
+        first_turn = await orchestrator.execute_orchestration_cycle(
+            intake=intake,
+            extracted_entities=extracted,
+            attempt_count=1,
+        )
+        second_turn = await orchestrator.execute_orchestration_cycle(
+            intake=intake,
+            extracted_entities=extracted,
+            attempt_count=2,
+        )
+
+        assert first_turn.caseworker_ticket_id is not None
+        assert second_turn.caseworker_ticket_id == first_turn.caseworker_ticket_id
+        assert second_turn.governance_outcome.escalation_case_id == first_turn.caseworker_ticket_id
+        assert case_service.get_staged_case(second_turn.caseworker_ticket_id) is not None
+        assert len(case_service.list_staged_cases()) == 1
+    finally:
+        persistence_service.dispose()

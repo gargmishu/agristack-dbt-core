@@ -15,8 +15,10 @@ from src.data_models.common import (
     GovernanceAction,
     LanguageLocale,
     RejectionReasonCode,
+    SdrfApprovalAmountInr,
     SessionId,
     StrictBaseModel,
+    VerifiedLandAreaHectares,
 )
 
 __all__ = ["NotificationRequestPayload"]
@@ -90,9 +92,8 @@ class NotificationRequestPayload(StrictBaseModel):
         default=False,
         description="True when zero-confidence security firewall blocked an adversarial payload",
     )
-    approved_amount: float | None = Field(
+    approved_amount: SdrfApprovalAmountInr | None = Field(
         default=None,
-        ge=0.0,
         description="Approved relief payout amount in INR when available",
     )
     verified_by_officer: bool = Field(
@@ -117,9 +118,8 @@ class NotificationRequestPayload(StrictBaseModel):
         max_length=120,
         description="Verified revenue village and tehsil/taluka from AgriStack land registry",
     )
-    verified_land_area_ha: float | None = Field(
+    verified_land_area_ha: VerifiedLandAreaHectares | None = Field(
         default=None,
-        gt=0.0,
         description="Verified parcel land area in hectares used to compute SDRF relief",
     )
     masked_farmer_id: str | None = Field(

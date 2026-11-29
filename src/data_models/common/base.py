@@ -30,6 +30,7 @@ class StrictBaseModel(BaseModel):
     """
 
     model_config = ConfigDict(
+        allow_inf_nan=False,
         extra="forbid",
         frozen=True,
         validate_assignment=True,

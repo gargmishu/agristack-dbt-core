@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from src.data_models.common import (
+    MAX_LAND_AREA_HECTARES,
+    MAX_SDRF_APPROVAL_AMOUNT_INR,
     ChannelType,
     DomainEntityKey,
     GovernanceAction,
@@ -129,3 +131,31 @@ def test_notification_request_invalid_missing_entity_enum() -> None:
             governance_action=GovernanceAction.REQUEST_MORE_INFO,
             missing_entity="INVALID_ENTITY_KEY",  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("approved_amount", float("inf")),
+        ("approved_amount", float("nan")),
+        ("approved_amount", MAX_SDRF_APPROVAL_AMOUNT_INR + 1.0),
+        ("verified_land_area_ha", float("inf")),
+        ("verified_land_area_ha", float("-inf")),
+        ("verified_land_area_ha", MAX_LAND_AREA_HECTARES + 1.0),
+    ],
+)
+def test_notification_request_rejects_non_finite_and_over_cap_financial_fields(
+    field_name: str,
+    invalid_value: float,
+) -> None:
+    """Verifies NotificationRequestPayload rejects non-finite and over-ceiling amounts/areas."""
+    payload_fields: dict[str, object] = {
+        "session_id": "sess_12345678",
+        "channel_type": ChannelType.WHATSAPP,
+        "governance_action": GovernanceAction.AUTO_APPROVE,
+        "disbursement_txn_id": "TXN-2026-981245",
+        field_name: invalid_value,
+    }
+
+    with pytest.raises(ValidationError):
+        NotificationRequestPayload(**payload_fields)  # type: ignore[arg-type]

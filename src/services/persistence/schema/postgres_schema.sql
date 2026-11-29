@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger (
     session_id TEXT NOT NULL REFERENCES session_telemetry_log(session_id),
     payload_id TEXT NOT NULL REFERENCES session_extraction_details(payload_id),
     tokenized_identity_hash VARCHAR(64) NOT NULL CHECK (length(tokenized_identity_hash) = 64),
+    active_season VARCHAR(64) NOT NULL DEFAULT 'KHARIF-2026'
+        CONSTRAINT chk_active_season_length CHECK (length(trim(active_season)) >= 4),
+    canonical_district VARCHAR(128),
+    canonical_survey_number VARCHAR(128),
+    disbursement_txn_id VARCHAR(128),
     application_status TEXT NOT NULL CHECK (
         application_status IN (
             'DRAFT',
@@ -105,19 +110,161 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger (
     )
 );
 
+-- Gate promoted column additions + legacy metadata backfills so each runs strictly ONCE on
+-- pre-W1-P1 upgrades (before partial UNIQUE indexes and before trg_audit_governance_ledger_update
+-- watches disbursement_txn_id), never scanning or emitting synthetic audit rows on restarts.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'application_governance_ledger'
+          AND column_name = 'active_season'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD COLUMN active_season VARCHAR(64) NOT NULL DEFAULT 'KHARIF-2026';
+        UPDATE application_governance_ledger
+        SET active_season = UPPER(TRIM(governance_metadata->>'active_season'))
+        WHERE governance_metadata ? 'active_season'
+          AND length(trim(governance_metadata->>'active_season')) BETWEEN 4 AND 64
+          AND UPPER(TRIM(governance_metadata->>'active_season')) <> 'KHARIF-2026';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'application_governance_ledger'
+          AND column_name = 'disbursement_txn_id'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD COLUMN disbursement_txn_id VARCHAR(128);
+        UPDATE application_governance_ledger
+        SET disbursement_txn_id = NULLIF(TRIM(governance_metadata->>'disbursement_txn_id'), '')
+        WHERE disbursement_txn_id IS NULL
+          AND governance_metadata ? 'disbursement_txn_id'
+          AND length(trim(governance_metadata->>'disbursement_txn_id')) BETWEEN 1 AND 128;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'application_governance_ledger'
+          AND column_name = 'canonical_district'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD COLUMN canonical_district VARCHAR(128);
+        UPDATE application_governance_ledger
+        SET canonical_district = CASE LOWER(TRIM(governance_metadata->>'verified_district'))
+            WHEN 'संगरूर' THEN 'sangrur'
+            WHEN 'करनाल' THEN 'karnal'
+            WHEN 'पुणे' THEN 'pune'
+            WHEN 'नाशिक' THEN 'nashik'
+            WHEN 'नासिक' THEN 'nashik'
+            WHEN 'बाराबंकी' THEN 'barabanki'
+            WHEN 'बरनाला' THEN 'barnala'
+            ELSE LOWER(TRIM(governance_metadata->>'verified_district'))
+        END
+        WHERE canonical_district IS NULL
+          AND governance_metadata ? 'verified_district'
+          AND length(trim(governance_metadata->>'verified_district')) BETWEEN 1 AND 128;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'application_governance_ledger'
+          AND column_name = 'canonical_survey_number'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD COLUMN canonical_survey_number VARCHAR(128);
+        UPDATE application_governance_ledger
+        SET canonical_survey_number = CASE UPPER(TRIM(governance_metadata->>'verified_survey_number'))
+            WHEN 'LAND-REC-1002' THEN '124/2A'
+            WHEN 'LAND-REC-2004' THEN '45/1B'
+            WHEN 'LAND-REC-2088' THEN '88/3A'
+            WHEN 'LAND-REC-2202' THEN '202/1B'
+            WHEN 'LAND-REC-3006' THEN '99/4C'
+            WHEN 'LAND-REC-4008' THEN '104/2'
+            ELSE UPPER(TRIM(governance_metadata->>'verified_survey_number'))
+        END
+        WHERE canonical_survey_number IS NULL
+          AND governance_metadata ? 'verified_survey_number'
+          AND length(trim(governance_metadata->>'verified_survey_number')) BETWEEN 1 AND 128;
+    END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS application_governance_ledger_history (
     history_id BIGSERIAL PRIMARY KEY,
     claim_id TEXT NOT NULL
-        REFERENCES application_governance_ledger(claim_id) ON DELETE CASCADE,
+        REFERENCES application_governance_ledger(claim_id) ON DELETE RESTRICT,
     previous_application_status TEXT,
     new_application_status TEXT NOT NULL,
+    previous_disbursement_status TEXT,
+    new_disbursement_status TEXT,
+    metadata_changed BOOLEAN NOT NULL DEFAULT FALSE,
     governance_action TEXT NOT NULL,
-    actor_id VARCHAR(100) NOT NULL,
+    actor_id VARCHAR(128) NOT NULL
+        CONSTRAINT chk_actor_id_nonempty CHECK (length(trim(actor_id)) > 0),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE application_governance_ledger_history
+    ADD COLUMN IF NOT EXISTS previous_disbursement_status TEXT;
+
+ALTER TABLE application_governance_ledger_history
+    ADD COLUMN IF NOT EXISTS new_disbursement_status TEXT;
+
+ALTER TABLE application_governance_ledger_history
+    ADD COLUMN IF NOT EXISTS metadata_changed BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE application_governance_ledger_history
+    ALTER COLUMN actor_id TYPE VARCHAR(128);
+
+-- Idempotent constraint upgrades for existing pre-W1-P1 PostgreSQL deployments.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'application_governance_ledger'::regclass
+          AND conname = 'chk_active_season_length'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD CONSTRAINT chk_active_season_length CHECK (length(trim(active_season)) >= 4);
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'application_governance_ledger_history'::regclass
+          AND conname = 'chk_actor_id_nonempty'
+    ) THEN
+        ALTER TABLE application_governance_ledger_history
+            ADD CONSTRAINT chk_actor_id_nonempty
+            CHECK (length(trim(actor_id)) > 0) NOT VALID;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'application_governance_ledger_history'::regclass
+          AND conname = 'application_governance_ledger_history_claim_id_fkey'
+          AND confdeltype = 'c'
+    ) THEN
+        ALTER TABLE application_governance_ledger_history
+            DROP CONSTRAINT application_governance_ledger_history_claim_id_fkey;
+        ALTER TABLE application_governance_ledger_history
+            ADD CONSTRAINT application_governance_ledger_history_claim_id_fkey
+            FOREIGN KEY (claim_id)
+            REFERENCES application_governance_ledger(claim_id)
+            ON DELETE RESTRICT;
+    END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS caseworker_review_queue (
     escalation_case_id TEXT PRIMARY KEY,
+    claim_id VARCHAR(128),
+    -- Foreign key to session_telemetry_log(session_id) is deferred to W1-P2 once
+    -- ClaimOrchestrator persists turns atomically before staging tickets.
     session_id TEXT NOT NULL,
     payload_id TEXT NOT NULL,
     tokenized_citizen_id VARCHAR(64) NOT NULL CHECK (length(tokenized_citizen_id) = 64),
@@ -129,8 +276,11 @@ CREATE TABLE IF NOT EXISTS caseworker_review_queue (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE caseworker_review_queue
+    ADD COLUMN IF NOT EXISTS claim_id VARCHAR(128);
+
 -- ==============================================================================
--- 2. INDEXES (Idempotent Operational & Analytical Lookup Indexes)
+-- 2. INDEXES (Idempotent Operational, Analytical & Anti-Double-Dipping Indexes)
 -- ==============================================================================
 
 CREATE INDEX IF NOT EXISTS idx_active_session_resume
@@ -146,8 +296,34 @@ CREATE INDEX IF NOT EXISTS idx_application_governance_session
 CREATE INDEX IF NOT EXISTS idx_governance_identity_lookup
     ON application_governance_ledger (tokenized_identity_hash, evaluated_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_governance_application_status
+    ON application_governance_ledger (application_status);
+
 CREATE INDEX IF NOT EXISTS idx_governance_history_claim_time
     ON application_governance_ledger_history (claim_id, changed_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_caseworker_queue_status_staged
+    ON caseworker_review_queue (case_status, staged_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approved_citizen_season
+    ON application_governance_ledger (tokenized_identity_hash, active_season)
+    WHERE application_status = 'APPROVED'
+      AND COALESCE(disbursement_status, 'PENDING') NOT IN ('FAILED', 'RETURNED');
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approved_parcel_season
+    ON application_governance_ledger (canonical_district, canonical_survey_number, active_season)
+    WHERE application_status = 'APPROVED'
+      AND canonical_district IS NOT NULL
+      AND canonical_survey_number IS NOT NULL
+      AND COALESCE(disbursement_status, 'PENDING') NOT IN ('FAILED', 'RETURNED');
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_disbursement_txn_id
+    ON application_governance_ledger (disbursement_txn_id)
+    WHERE disbursement_txn_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_open_caseworker_ticket_per_session
+    ON caseworker_review_queue (session_id)
+    WHERE case_status IN ('UNDER_REVIEW', 'INFO_REQUESTED');
 
 -- ==============================================================================
 -- 3. IMMUTABLE CAG AUDIT TRIGGER FUNCTIONS & TRIGGERS
@@ -157,17 +333,26 @@ CREATE OR REPLACE FUNCTION log_governance_ledger_history()
 RETURNS TRIGGER AS $$
 DECLARE
     previous_status TEXT;
+    previous_disbursement TEXT;
+    did_metadata_change BOOLEAN;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
         previous_status := OLD.application_status;
+        previous_disbursement := OLD.disbursement_status;
+        did_metadata_change := OLD.governance_metadata IS DISTINCT FROM NEW.governance_metadata;
     ELSE
         previous_status := NULL;
+        previous_disbursement := NULL;
+        did_metadata_change := FALSE;
     END IF;
 
     INSERT INTO application_governance_ledger_history (
         claim_id,
         previous_application_status,
         new_application_status,
+        previous_disbursement_status,
+        new_disbursement_status,
+        metadata_changed,
         governance_action,
         actor_id,
         changed_at
@@ -175,9 +360,12 @@ BEGIN
         NEW.claim_id,
         previous_status,
         NEW.application_status,
+        previous_disbursement,
+        NEW.disbursement_status,
+        did_metadata_change,
         NEW.governance_action,
-        COALESCE(NEW.governance_metadata->>'reviewer_id', 'SYSTEM:DEFAULT'),
-        COALESCE(NEW.evaluated_at, NOW())
+        COALESCE(NULLIF(trim(NEW.governance_metadata->>'reviewer_id'), ''), 'SYSTEM:DEFAULT'),
+        NOW()
     );
     RETURN NEW;
 END;
@@ -189,11 +377,20 @@ CREATE OR REPLACE TRIGGER trg_audit_governance_ledger_insert
     EXECUTE FUNCTION log_governance_ledger_history();
 
 CREATE OR REPLACE TRIGGER trg_audit_governance_ledger_update
-    AFTER UPDATE OF application_status, governance_action ON application_governance_ledger
+    AFTER UPDATE OF
+        application_status,
+        governance_action,
+        disbursement_status,
+        disbursement_txn_id,
+        governance_metadata
+    ON application_governance_ledger
     FOR EACH ROW
     WHEN (
         OLD.application_status IS DISTINCT FROM NEW.application_status
         OR OLD.governance_action IS DISTINCT FROM NEW.governance_action
+        OR OLD.disbursement_status IS DISTINCT FROM NEW.disbursement_status
+        OR OLD.disbursement_txn_id IS DISTINCT FROM NEW.disbursement_txn_id
+        OR OLD.governance_metadata IS DISTINCT FROM NEW.governance_metadata
     )
     EXECUTE FUNCTION log_governance_ledger_history();
 
@@ -208,6 +405,18 @@ CREATE OR REPLACE TRIGGER trg_prevent_governance_ledger_history_mutation
     BEFORE UPDATE OR DELETE ON application_governance_ledger_history
     FOR EACH ROW
     EXECUTE FUNCTION prevent_governance_ledger_history_mutation();
+
+CREATE OR REPLACE FUNCTION prevent_governance_ledger_delete()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'Governance ledger rows are immutable and cannot be deleted.';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER trg_prevent_governance_ledger_delete
+    BEFORE DELETE ON application_governance_ledger
+    FOR EACH ROW
+    EXECUTE FUNCTION prevent_governance_ledger_delete();
 
 -- ==============================================================================
 -- 4. DEDUPLICATION & ANALYTICAL VIEWS
@@ -234,7 +443,10 @@ SELECT
     governance_metadata->>'reviewer_id' AS reviewer_id,
     governance_metadata->>'review_notes' AS review_notes,
     governance_metadata->>'fraud_flag_code' AS fraud_flag_code,
-    governance_metadata->>'disbursement_txn_id' AS disbursement_txn_id,
+    COALESCE(
+        disbursement_txn_id,
+        governance_metadata->>'disbursement_txn_id'
+    ) AS disbursement_txn_id,
     governance_metadata->>'crop_verification_source' AS crop_verification_source
 FROM application_governance_ledger;
 

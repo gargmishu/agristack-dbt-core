@@ -10,6 +10,7 @@ from src.data_models.common import (
     EscalationCaseId,
     GovernanceAction,
     RejectionReasonCode,
+    SdrfApprovalAmountInr,
     StrictBaseModel,
     UtcTimestamp,
 )
@@ -52,7 +53,10 @@ class CaseworkerReviewOutcomePayload(StrictBaseModel):
     reviewed_at: UtcTimestamp = Field(
         ..., description="UTC timestamp when officer submitted review outcome on dashboard"
     )
-    approved_amount: float | None = Field(None, ge=0.0, description="Populated for MANUAL_APPROVE")
+    approved_amount: SdrfApprovalAmountInr | None = Field(
+        None,
+        description="Populated for MANUAL_APPROVE (bounded by statutory SDRF ceiling)",
+    )
     rejection_reason: RejectionReasonCode | None = Field(
         None, description="Populated for MANUAL_REJECT"
     )

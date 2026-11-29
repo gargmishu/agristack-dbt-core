@@ -291,12 +291,49 @@ def test_relational_persistence_and_multi_attempt_analytical_deduplication() -> 
         "STAGED",
     )
 
-    # 3. Verify Unified Citizen Journey Funnel View (OBT) has zero fan-out
+    # 3. Verify Unified Citizen Journey Funnel View (OBT) has zero fan-out and 24-col PG parity
+    expected_funnel_columns = [
+        "session_id",
+        "tokenized_phone_hash",
+        "ingress_channel",
+        "session_status",
+        "session_started_at",
+        "session_completed_at",
+        "payload_id",
+        "total_conversational_turns",
+        "extracted_district",
+        "extracted_crop_type",
+        "extracted_survey_number",
+        "final_extraction_confidence",
+        "claim_id",
+        "tokenized_identity_hash",
+        "application_status",
+        "claimant_eligibility_status",
+        "governance_action",
+        "evaluated_at",
+        "disbursement_status",
+        "approval_amount",
+        "rejection_reason",
+        "fraud_flag_code",
+        "disbursement_txn_id",
+        "crop_verification_source",
+    ]
+    funnel_cursor = cursor.execute(
+        """
+        SELECT *
+        FROM citizen_journey_funnel
+        ORDER BY session_id ASC
+        """
+    )
+    actual_funnel_columns = [column[0] for column in funnel_cursor.description]
+    assert actual_funnel_columns == expected_funnel_columns
+    assert len(actual_funnel_columns) == 24  # noqa: PLR2004
+
     funnel_rows = cursor.execute(
         """
         SELECT
             session_id,
-            attempt_id,
+            total_conversational_turns,
             extracted_district,
             extracted_crop_type,
             governance_action,
@@ -308,7 +345,7 @@ def test_relational_persistence_and_multi_attempt_analytical_deduplication() -> 
 
     assert len(funnel_rows) == 2  # noqa: PLR2004
     assert funnel_rows[0] == ("sess-3turn-001", 3, "Karnal", "Wheat", "AUTO_APPROVE", 15000.0)
-    assert funnel_rows[1] == ("sess-abandoned-002", None, None, None, None, None)
+    assert funnel_rows[1] == ("sess-abandoned-002", 2, "Pune", None, None, None)
 
     connection.close()
 

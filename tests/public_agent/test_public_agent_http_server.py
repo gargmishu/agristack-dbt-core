@@ -2557,3 +2557,76 @@ async def test_e2e_bilingual_whatsapp_cards_and_devanagari_auto_detection(
             assert "`104/2`" in en_text
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("non_finite_literal", ["Infinity", "-Infinity", "NaN"])
+async def test_http_endpoints_reject_non_finite_json_constants(
+    non_finite_literal: str,
+) -> None:
+    """Verifies officer review and /sandbox/media reject Infinity, -Infinity, and NaN JSON."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        raw_review_body = (
+            '{"reviewer_id":"OFFICER-991","governance_action":"MANUAL_APPROVE",'
+            f'"review_notes":"Verified manually","approved_amount":{non_finite_literal}}}'
+        ).encode()
+        raw_media_body = (
+            f'{{"transcript_text":"Karnal Wheat 101/2","duration_seconds":{non_finite_literal}}}'
+        ).encode()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            review_response = await client.post(
+                "/v1/caseworker/cases/SPP-CASE-2026-000001/review",
+                content=raw_review_body,
+                headers={"Content-Type": "application/json"},
+            )
+            media_response = await client.post(
+                "/sandbox/media",
+                content=raw_media_body,
+                headers={"Content-Type": "application/json"},
+            )
+
+        assert review_response.status_code == HTTPStatus.BAD_REQUEST
+        assert media_response.status_code == HTTPStatus.BAD_REQUEST
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_duration_literal",
+    ["true", "false", "null", '"five"', "-5", str(10**400)],
+)
+async def test_sandbox_media_rejects_non_numeric_and_boolean_durations(
+    raw_duration_literal: str,
+) -> None:
+    """Verifies /sandbox/media rejects booleans, nulls, negatives, and huge ints cleanly (400)."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        server = PublicAgentHttpServer(
+            ledger_persistence_service=persistence_service,
+            enable_sandbox_ui=True,
+        )
+        raw_body = (
+            f'{{"transcript_text":"Karnal Wheat 101/2","duration_seconds":{raw_duration_literal}}}'
+        ).encode()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url=BASE_TEST_URL
+        ) as client:
+            response = await client.post(
+                "/sandbox/media",
+                content=raw_body,
+                headers={"Content-Type": "application/json"},
+            )
+
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+    finally:
+        persistence_service.dispose()

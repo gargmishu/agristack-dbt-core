@@ -9,6 +9,7 @@ class SampleModel(StrictBaseModel):
 
     name: str
     age: int
+    amount: float = 0.0
 
 
 def test_strict_base_model_valid() -> None:
@@ -20,3 +21,10 @@ def test_strict_base_model_valid() -> None:
 def test_strict_base_model_extra_forbid() -> None:
     with pytest.raises(ValidationError):
         SampleModel(name="Farmer", age=40, extra_field="forbidden")  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("non_finite_value", [float("inf"), float("-inf"), float("nan")])
+def test_strict_base_model_rejects_non_finite_floats(non_finite_value: float) -> None:
+    """Verifies StrictBaseModel enforces allow_inf_nan=False for all float fields."""
+    with pytest.raises(ValidationError):
+        SampleModel(name="Farmer", age=40, amount=non_finite_value)

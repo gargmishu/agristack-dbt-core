@@ -25,6 +25,10 @@ from src.data_models.common.enums import (
     ThreatCategory,
 )
 from src.data_models.common.field_types import (
+    MAX_AUDIO_DURATION_SECONDS,
+    MAX_LAND_AREA_HECTARES,
+    MAX_SDRF_APPROVAL_AMOUNT_INR,
+    MAX_SDRF_RATE_PER_HA_INR,
     AiConfidenceScore,
     AudioDurationSeconds,
     ChannelMessageId,
@@ -35,13 +39,21 @@ from src.data_models.common.field_types import (
     ExtractionPayloadId,
     HmacCitizenToken,
     PhoneNumberE164,
+    PositiveSdrfAmountInr,
+    SdrfApprovalAmountInr,
+    SdrfRatePerHectareInr,
     SessionId,
     UnprocessedInputContent,
     UtcTimestamp,
+    VerifiedLandAreaHectares,
 )
 
 __all__ = [
     "APPROVE_GOVERNANCE_ACTIONS",
+    "MAX_AUDIO_DURATION_SECONDS",
+    "MAX_LAND_AREA_HECTARES",
+    "MAX_SDRF_APPROVAL_AMOUNT_INR",
+    "MAX_SDRF_RATE_PER_HA_INR",
     "REJECT_GOVERNANCE_ACTIONS",
     "REVIEW_GOVERNANCE_ACTIONS",
     "AiConfidenceScore",
@@ -68,7 +80,10 @@ __all__ = [
     "NotificationDeliveryStatus",
     "PayloadType",
     "PhoneNumberE164",
+    "PositiveSdrfAmountInr",
     "RejectionReasonCode",
+    "SdrfApprovalAmountInr",
+    "SdrfRatePerHectareInr",
     "SessionId",
     "SessionStatus",
     "StrictBaseModel",
@@ -76,4 +91,5 @@ __all__ = [
     "ThreatCategory",
     "UnprocessedInputContent",
     "UtcTimestamp",
+    "VerifiedLandAreaHectares",
 ]

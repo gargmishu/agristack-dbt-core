@@ -12,19 +12,27 @@ See: decisions/step4.5_database_persistence_and_analytical_deduplication.md
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import logging
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
 
 from src.config.service_settings import get_active_crop_season, get_database_url
 from src.data_models.disbursement import DisbursementCallbackPayload
-from src.domain.taxonomy import format_masked_farmer_id, is_restart_application_reply
+from src.domain.taxonomy import (
+    canonicalize_district_key,
+    format_masked_farmer_id,
+    is_restart_application_reply,
+    resolve_citizen_survey_display,
+)
 from src.services.persistence.ledger_sql_queries import (
     CASEWORKER_TICKET_UPSERT_BY_DIALECT,
     DEDUPLICATED_CITIZEN_JOURNEY_FUNNEL_SQL,
@@ -41,6 +49,7 @@ from src.services.persistence.ledger_sql_queries import (
     FETCH_GOVERNANCE_AUDIT_HISTORY_SQL,
     FETCH_LATEST_CITIZEN_CLAIM_SQL,
     FETCH_NEXT_ATTEMPT_COUNT_SQL,
+    FETCH_OPEN_CASEWORKER_TICKET_FOR_SESSION_SQL,
     FETCH_RECENT_SESSIONS_SQL,
     FETCH_SESSION_EXTRACTED_ENTITIES_SQL,
     GOVERNANCE_UPSERT_BY_DIALECT,
@@ -61,6 +70,7 @@ from src.services.persistence.schema_ddl_loader import (
 )
 
 __all__ = [
+    "CaseworkerTicketRow",
     "DatabaseDialect",
     "LedgerPersistenceService",
     "LedgerReadinessReport",
@@ -69,10 +79,39 @@ __all__ = [
 ]
 
 _EXPECTED_TOKEN_HEX_LENGTH: Final[int] = 64
+_SQLITE_BUSY_TIMEOUT_MS: Final[int] = 5000
+_MIN_SEASON_LENGTH: Final[int] = 4
+_MAX_SEASON_LENGTH: Final[int] = 64
+_MAX_PROMOTED_COLUMN_LENGTH: Final[int] = 128
+_LEGACY_DEFAULT_SEASON: Final[str] = "KHARIF-2026"
 _TERMINAL_DISBURSEMENT_STATUSES: Final[frozenset[str]] = frozenset(
     {"SUCCESS", "FAILED", "RETURNED"}
 )
+_RETRYABLE_DISBURSEMENT_STATUSES: Final[frozenset[str]] = frozenset({"FAILED", "RETURNED"})
+# SQLite lacks CREATE OR REPLACE for triggers/views; derive DROP statements from sqlite_schema.sql
+# headers and execute BEFORE column migration/backfill so stale triggers cannot block upgrades or
+# emit synthetic CAG audit history rows.
+_SQLITE_TRIGGER_OR_VIEW_HEADER_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^CREATE\s+(TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
+    re.IGNORECASE,
+)
 _FETCH_LATEST_CITIZEN_CLAIM_SQL: Final[str] = FETCH_LATEST_CITIZEN_CLAIM_SQL
+_LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CaseworkerTicketRow:
+    """Serialized Zero-PII relational row for `caseworker_review_queue` persistence writes."""
+
+    escalation_case_id: str
+    session_id: str
+    payload_id: str
+    tokenized_citizen_id: str
+    case_status: str
+    case_payload_json: str
+    review_audit_json: str
+    staged_at: str
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +140,10 @@ class LedgerPersistenceService:
         self._database_url: Final[str] = resolved_database_url
         self._dialect: Final[DatabaseDialect] = detect_database_dialect(resolved_database_url)
 
-        if self._dialect == DatabaseDialect.SQLITE and ":memory:" in resolved_database_url:
+        is_in_memory_sqlite = (
+            self._dialect == DatabaseDialect.SQLITE and ":memory:" in resolved_database_url
+        )
+        if is_in_memory_sqlite:
             self._database_engine: Engine = create_engine(
                 resolved_database_url,
                 connect_args={"check_same_thread": False},
@@ -114,6 +156,12 @@ class LedgerPersistenceService:
             )
         else:
             self._database_engine = create_engine(resolved_database_url, pool_pre_ping=True)
+
+        if self._dialect == DatabaseDialect.SQLITE:
+            self._register_sqlite_pragmas(
+                self._database_engine,
+                enable_wal_mode=not is_in_memory_sqlite,
+            )
 
         self._initialize_relational_schema()
 
@@ -215,11 +263,25 @@ class LedgerPersistenceService:
         evaluated_at: str | None = None,
         disbursement_status: str | None = None,
         governance_metadata: dict[str, object] | None = None,
+        active_season: str | None = None,
     ) -> None:
         """Persists or updates a governance decision in application_governance_ledger."""
         self._validate_token_length(tokenized_identity_hash, field_name="tokenized_identity_hash")
         effective_evaluated_at = evaluated_at or datetime.now(UTC).isoformat()
-        metadata_json_string = json.dumps(governance_metadata or {})
+        metadata_payload: dict[str, object] = dict(governance_metadata or {})
+        resolved_season = self._resolve_write_season(
+            explicit_season=active_season,
+            metadata_payload=metadata_payload,
+        )
+        metadata_payload["active_season"] = resolved_season
+        canonical_district = self._canonicalize_district_value(
+            metadata_payload.get("verified_district")
+        )
+        canonical_survey = self._canonicalize_survey_value(
+            metadata_payload.get("verified_survey_number")
+        )
+        resolved_txn_id = self._clean_optional_text(metadata_payload.get("disbursement_txn_id"))
+        metadata_json_string = json.dumps(metadata_payload)
         upsert_sql = text(GOVERNANCE_UPSERT_BY_DIALECT[self.dialect])
         with self.database_engine.begin() as database_connection:
             database_connection.execute(
@@ -229,6 +291,10 @@ class LedgerPersistenceService:
                     "session_id": session_id,
                     "payload_id": payload_id,
                     "tokenized_identity_hash": tokenized_identity_hash,
+                    "active_season": resolved_season,
+                    "canonical_district": canonical_district,
+                    "canonical_survey_number": canonical_survey,
+                    "disbursement_txn_id": resolved_txn_id,
                     "application_status": application_status,
                     "claimant_eligibility_status": claimant_eligibility_status,
                     "governance_action": governance_action,
@@ -239,75 +305,101 @@ class LedgerPersistenceService:
             )
 
     def fetch_approved_payouts_ledger(self) -> set[tuple[str, str]]:
-        """Returns the set of (tokenized_identity_hash, active_season) for all APPROVED claims."""
-        payouts_query = text(FETCH_APPROVED_CLAIMS_SQL)
-        approved_entries: set[tuple[str, str]] = set()
-        with self.database_engine.connect() as database_connection:
-            for row_mapping in database_connection.execute(payouts_query).mappings():
-                tokenized_hash = str(row_mapping["tokenized_identity_hash"])
-                metadata_dict = self._parse_metadata_dictionary(row_mapping["governance_metadata"])
-                raw_season = metadata_dict.get("active_season")
-                active_season = (
-                    str(raw_season).strip()
-                    if raw_season is not None and str(raw_season).strip()
-                    else get_active_crop_season()
-                )
-                approved_entries.add((tokenized_hash, active_season))
-        return approved_entries
+        """Returns active (tokenized_identity_hash, active_season) APPROVED claims.
+
+        Excludes FAILED and RETURNED disbursements to stay consistent with
+        `uq_approved_citizen_season` and allow legitimate post-failure retries.
+        """
+        return {
+            (str(row_mapping["tokenized_identity_hash"]), resolved_season)
+            for row_mapping, _metadata_dict, resolved_season in self._iter_active_approved_claims()
+        }
 
     def fetch_approved_parcels_ledger(self) -> set[tuple[str, str, str]]:
-        """Returns normalized (district, survey_number, season) tuples for all APPROVED claims."""
-        payouts_query = text(FETCH_APPROVED_CLAIMS_SQL)
+        """Returns active normalized (district, survey_number, season) APPROVED parcels.
+
+        Excludes FAILED and RETURNED disbursements to match `uq_approved_parcel_season`,
+        and unconditionally applies canonical taxonomy normalization to both promoted columns
+        and legacy JSON metadata fallbacks.
+        """
         approved_parcels: set[tuple[str, str, str]] = set()
-        with self.database_engine.connect() as database_connection:
-            for row_mapping in database_connection.execute(payouts_query).mappings():
-                metadata_dict = self._parse_metadata_dictionary(row_mapping["governance_metadata"])
-                raw_district = metadata_dict.get("verified_district")
-                raw_survey = metadata_dict.get("verified_survey_number")
-                if not raw_district or not raw_survey:
-                    continue
-                district_key = str(raw_district).strip().lower()
-                survey_key = str(raw_survey).strip().upper()
-                if not district_key or not survey_key:
-                    continue
-                raw_season = metadata_dict.get("active_season")
-                season_key = (
-                    str(raw_season).strip().upper()
-                    if raw_season is not None and str(raw_season).strip()
-                    else get_active_crop_season().strip().upper()
-                )
-                approved_parcels.add((district_key, survey_key, season_key))
+        for row_mapping, metadata_dict, resolved_season in self._iter_active_approved_claims():
+            district_key = self._canonicalize_district_value(
+                row_mapping.get("canonical_district")
+            ) or self._canonicalize_district_value(metadata_dict.get("verified_district"))
+            survey_key = self._canonicalize_survey_value(
+                row_mapping.get("canonical_survey_number")
+            ) or self._canonicalize_survey_value(metadata_dict.get("verified_survey_number"))
+            if not district_key or not survey_key:
+                continue
+            approved_parcels.add((district_key, survey_key, resolved_season))
         return approved_parcels
 
-    def upsert_caseworker_ticket(  # noqa: PLR0913
+    def stage_caseworker_ticket_if_open_slot(
         self,
-        *,
-        escalation_case_id: str,
-        session_id: str,
-        payload_id: str,
-        tokenized_citizen_id: str,
-        case_status: str,
-        case_payload_json: str,
-        review_audit_json: str,
-        staged_at: str,
-        updated_at: str | None = None,
-    ) -> None:
+        ticket_row: CaseworkerTicketRow,
+    ) -> tuple[bool, str]:
+        """Stages a ticket if the session has no open ticket, else returns the existing ticket ID.
+
+        Preserves existing tickets with the same `escalation_case_id` that have already advanced
+        beyond `UNDER_REVIEW` (`INFO_REQUESTED`, `APPROVED`, `REJECTED`) so replays never clobber
+        officer review audit history or revert lifecycle status.
+
+        Returns:
+            Tuple `(was_staged, canonical_case_id)`. Raises `IntegrityError` if persistence fails
+            due to a non-slot constraint violation (e.g., invalid status or malformed JSON).
+        """
+        existing_same_ticket = self.fetch_caseworker_ticket(ticket_row.escalation_case_id)
+        if existing_same_ticket is not None:
+            existing_status = str(existing_same_ticket["case_status"]).strip().upper()
+            if existing_status != "UNDER_REVIEW":
+                return False, ticket_row.escalation_case_id
+
+        # Retry once if a racing open ticket closes between uq_open_caseworker_ticket_per_session
+        # conflict detection and the follow-up open-ticket lookup.
+        for attempt_index in range(2):
+            existing_open_ticket = self.fetch_open_caseworker_ticket_for_session(
+                ticket_row.session_id
+            )
+            if existing_open_ticket is not None:
+                existing_case_id = str(existing_open_ticket["escalation_case_id"])
+                if existing_case_id != ticket_row.escalation_case_id:
+                    return False, existing_case_id
+            try:
+                self.upsert_caseworker_ticket(ticket_row)
+            except IntegrityError:
+                concurrent_ticket = self.fetch_open_caseworker_ticket_for_session(
+                    ticket_row.session_id
+                )
+                if concurrent_ticket is not None:
+                    concurrent_case_id = str(concurrent_ticket["escalation_case_id"])
+                    if concurrent_case_id != ticket_row.escalation_case_id:
+                        return False, concurrent_case_id
+                if attempt_index == 0:
+                    continue
+                raise
+            return True, ticket_row.escalation_case_id
+        raise RuntimeError("Unreachable: open-slot staging retry loop exhausted without outcome.")
+
+    def upsert_caseworker_ticket(self, ticket_row: CaseworkerTicketRow) -> None:
         """Persists or updates an officer HITL review ticket in caseworker_review_queue."""
-        self._validate_token_length(tokenized_citizen_id, field_name="tokenized_citizen_id")
-        effective_updated_at = updated_at or datetime.now(UTC).isoformat()
+        self._validate_token_length(
+            ticket_row.tokenized_citizen_id, field_name="tokenized_citizen_id"
+        )
+        effective_updated_at = ticket_row.updated_at or datetime.now(UTC).isoformat()
         upsert_query = text(CASEWORKER_TICKET_UPSERT_BY_DIALECT[self.dialect])
         with self.database_engine.begin() as database_connection:
             database_connection.execute(
                 upsert_query,
                 {
-                    "escalation_case_id": escalation_case_id,
-                    "session_id": session_id,
-                    "payload_id": payload_id,
-                    "tokenized_citizen_id": tokenized_citizen_id,
-                    "case_status": case_status,
-                    "case_payload_json": case_payload_json,
-                    "review_audit_json": review_audit_json,
-                    "staged_at": staged_at,
+                    "escalation_case_id": ticket_row.escalation_case_id,
+                    "session_id": ticket_row.session_id,
+                    "payload_id": ticket_row.payload_id,
+                    "tokenized_citizen_id": ticket_row.tokenized_citizen_id,
+                    "case_status": ticket_row.case_status,
+                    "case_payload_json": ticket_row.case_payload_json,
+                    "review_audit_json": ticket_row.review_audit_json,
+                    "staged_at": ticket_row.staged_at,
                     "updated_at": effective_updated_at,
                 },
             )
@@ -320,6 +412,22 @@ class LedgerPersistenceService:
                 database_connection.execute(
                     ticket_query,
                     {"escalation_case_id": escalation_case_id},
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            return self._normalize_row_values(row)
+
+    def fetch_open_caseworker_ticket_for_session(self, session_id: str) -> dict[str, object] | None:
+        """Returns the active open (UNDER_REVIEW/INFO_REQUESTED) ticket for a session, if any."""
+        ticket_query = text(FETCH_OPEN_CASEWORKER_TICKET_FOR_SESSION_SQL)
+        with self.database_engine.connect() as database_connection:
+            row = (
+                database_connection.execute(
+                    ticket_query,
+                    {"session_id": session_id},
                 )
                 .mappings()
                 .first()
@@ -365,7 +473,10 @@ class LedgerPersistenceService:
         with self.database_engine.begin() as database_connection:
             for row_mapping in database_connection.execute(select_query).mappings():
                 metadata_dict = self._parse_metadata_dictionary(row_mapping["governance_metadata"])
-                if metadata_dict.get("disbursement_txn_id") != target_txn_id:
+                stored_txn_id = row_mapping.get("disbursement_txn_id") or metadata_dict.get(
+                    "disbursement_txn_id"
+                )
+                if stored_txn_id != target_txn_id:
                     continue
 
                 raw_current_status = row_mapping["disbursement_status"]
@@ -383,6 +494,7 @@ class LedgerPersistenceService:
                     {
                         "claim_id": str(row_mapping["claim_id"]),
                         "disbursement_status": target_status,
+                        "disbursement_txn_id": target_txn_id,
                         "governance_metadata": json.dumps(metadata_dict),
                     },
                 )
@@ -631,6 +743,99 @@ class LedgerPersistenceService:
     # -------------------------------------------------------------------------
 
     @staticmethod
+    def _register_sqlite_pragmas(database_engine: Engine, *, enable_wal_mode: bool) -> None:
+        """Registers SQLite connection pragmas (foreign keys, busy timeout, and WAL mode)."""
+
+        @event.listens_for(database_engine, "connect")
+        def _configure_sqlite_connection(dbapi_connection: Any, _connection_record: object) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys = ON")
+                cursor.execute(f"PRAGMA busy_timeout = {_SQLITE_BUSY_TIMEOUT_MS}")
+                if enable_wal_mode:
+                    cursor.execute("PRAGMA journal_mode = WAL")
+            finally:
+                cursor.close()
+
+    def _iter_active_approved_claims(
+        self,
+    ) -> Iterator[tuple[Mapping[Any, object], dict[str, object], str]]:
+        """Yields active (row, parsed_metadata, stored_season) excluding FAILED/RETURNED rows."""
+        payouts_query = text(FETCH_APPROVED_CLAIMS_SQL)
+        with self.database_engine.connect() as database_connection:
+            for row_mapping in database_connection.execute(payouts_query).mappings():
+                normalized_disbursement = (
+                    str(row_mapping.get("disbursement_status") or "").strip().upper()
+                )
+                if normalized_disbursement in _RETRYABLE_DISBURSEMENT_STATUSES:
+                    continue
+                metadata_dict = self._parse_metadata_dictionary(row_mapping["governance_metadata"])
+                resolved_season = self._extract_stored_season(row_mapping, metadata_dict)
+                if resolved_season is None:
+                    _LOGGER.error(
+                        "Skipping approved ledger row '%s' missing explicit active_season.",
+                        row_mapping["claim_id"],
+                    )
+                    continue
+                yield row_mapping, metadata_dict, resolved_season
+
+    @staticmethod
+    def _clean_optional_text(raw_value: object) -> str | None:
+        """Returns stripped non-empty text representation or None."""
+        if raw_value is None:
+            return None
+        cleaned = str(raw_value).strip()
+        return cleaned or None
+
+    @classmethod
+    def _resolve_write_season(
+        cls,
+        *,
+        explicit_season: str | None,
+        metadata_payload: Mapping[str, object],
+    ) -> str:
+        """Resolves a normalized active_season string for governance ledger writes."""
+        cleaned_explicit = cls._clean_optional_text(explicit_season)
+        if cleaned_explicit is not None:
+            return cleaned_explicit.upper()
+        cleaned_metadata = cls._clean_optional_text(metadata_payload.get("active_season"))
+        if cleaned_metadata is not None:
+            return cleaned_metadata.upper()
+        return get_active_crop_season().strip().upper()
+
+    @classmethod
+    def _extract_stored_season(
+        cls,
+        row_mapping: Mapping[Any, object],
+        metadata_dict: Mapping[str, object],
+    ) -> str | None:
+        """Reads explicit persisted active_season without falling back to today's calendar."""
+        column_season = cls._clean_optional_text(row_mapping.get("active_season"))
+        if column_season is not None:
+            return column_season.upper()
+        metadata_season = cls._clean_optional_text(metadata_dict.get("active_season"))
+        if metadata_season is not None:
+            return metadata_season.upper()
+        return None
+
+    @classmethod
+    def _canonicalize_district_value(cls, raw_value: object) -> str | None:
+        """Normalizes a district string via canonical taxonomy rules, or returns None."""
+        cleaned = cls._clean_optional_text(raw_value)
+        if cleaned is None:
+            return None
+        return canonicalize_district_key(cleaned).strip().lower() or None
+
+    @classmethod
+    def _canonicalize_survey_value(cls, raw_value: object) -> str | None:
+        """Normalizes a survey/Khasra string via canonical taxonomy rules, or returns None."""
+        cleaned = cls._clean_optional_text(raw_value)
+        if cleaned is None:
+            return None
+        resolved_survey = resolve_citizen_survey_display(cleaned) or cleaned
+        return resolved_survey.strip().upper() or None
+
+    @staticmethod
     def _validate_token_length(token_value: str, *, field_name: str) -> None:
         """Enforces Zero-Trust 64-character HMAC token length before database writes/queries."""
         if len(token_value) != _EXPECTED_TOKEN_HEX_LENGTH:
@@ -670,24 +875,209 @@ class LedgerPersistenceService:
         """Executes dialect-appropriate idempotent DDL to initialize tables, triggers, and views."""
         ddl_statements = load_schema_ddl_statements(self._dialect)
         with self._database_engine.begin() as database_connection:
+            if self._dialect == DatabaseDialect.SQLITE:
+                table_statements = [
+                    statement
+                    for statement in ddl_statements
+                    if statement.lstrip().upper().startswith("CREATE TABLE")
+                ]
+                dependent_statements = [
+                    statement
+                    for statement in ddl_statements
+                    if not statement.lstrip().upper().startswith("CREATE TABLE")
+                ]
+                for statement in table_statements:
+                    database_connection.execute(text(statement))
+                for drop_statement in self._build_sqlite_recreate_drops(dependent_statements):
+                    database_connection.execute(text(drop_statement))
+                self._ensure_sqlite_migrated_columns(database_connection)
+                for statement in dependent_statements:
+                    database_connection.execute(text(statement))
+                return
             for statement in ddl_statements:
                 database_connection.execute(text(statement))
-            if self._dialect == DatabaseDialect.SQLITE:
-                self._ensure_sqlite_survey_number_column(database_connection)
 
     @staticmethod
-    def _ensure_sqlite_survey_number_column(database_connection: Connection) -> None:
-        """Adds extracted_survey_number column to legacy SQLite pilot databases if absent."""
-        column_rows = database_connection.execute(
-            text("PRAGMA table_info(session_extraction_details)")
-        ).mappings()
-        existing_columns = {str(row["name"]) for row in column_rows}
-        if "extracted_survey_number" not in existing_columns:
-            database_connection.execute(
-                text(
-                    "ALTER TABLE session_extraction_details ADD COLUMN extracted_survey_number TEXT"
+    def _build_sqlite_recreate_drops(dependent_statements: Sequence[str]) -> tuple[str, ...]:
+        """Derives DROP TRIGGER/VIEW IF EXISTS statements directly from sqlite_schema.sql."""
+        drops: list[str] = []
+        for statement in dependent_statements:
+            header_match = _SQLITE_TRIGGER_OR_VIEW_HEADER_PATTERN.match(statement.lstrip())
+            if header_match is not None:
+                object_kind = header_match.group(1).upper()
+                object_name = header_match.group(2)
+                drops.append(f"DROP {object_kind} IF EXISTS {object_name}")
+        return tuple(drops)
+
+    @classmethod
+    def _ensure_sqlite_migrated_columns(cls, database_connection: Connection) -> None:
+        """Adds newly promoted columns and backfills legacy metadata on SQLite pilot databases."""
+        max_col = _MAX_PROMOTED_COLUMN_LENGTH
+        migrations: Final[tuple[tuple[str, str, str], ...]] = (
+            ("session_extraction_details", "extracted_survey_number", "TEXT"),
+            (
+                "application_governance_ledger",
+                "active_season",
+                f"TEXT NOT NULL DEFAULT '{_LEGACY_DEFAULT_SEASON}' "
+                f"CHECK (length(trim(active_season)) >= {_MIN_SEASON_LENGTH} "
+                f"AND length(active_season) <= {_MAX_SEASON_LENGTH})",
+            ),
+            (
+                "application_governance_ledger",
+                "canonical_district",
+                "TEXT CHECK (canonical_district IS NULL "
+                f"OR length(canonical_district) <= {max_col})",
+            ),
+            (
+                "application_governance_ledger",
+                "canonical_survey_number",
+                "TEXT CHECK (canonical_survey_number IS NULL "
+                f"OR length(canonical_survey_number) <= {max_col})",
+            ),
+            (
+                "application_governance_ledger",
+                "disbursement_txn_id",
+                "TEXT CHECK (disbursement_txn_id IS NULL "
+                f"OR length(disbursement_txn_id) <= {max_col})",
+            ),
+            ("application_governance_ledger_history", "previous_disbursement_status", "TEXT"),
+            ("application_governance_ledger_history", "new_disbursement_status", "TEXT"),
+            (
+                "application_governance_ledger_history",
+                "metadata_changed",
+                "INTEGER NOT NULL DEFAULT 0 CHECK (metadata_changed IN (0, 1))",
+            ),
+            (
+                "caseworker_review_queue",
+                "claim_id",
+                f"TEXT CHECK (claim_id IS NULL OR length(claim_id) <= {max_col})",
+            ),
+        )
+        columns_by_table: dict[str, set[str]] = {}
+        added_columns: set[tuple[str, str]] = set()
+        for table_name, column_name, column_ddl in migrations:
+            if table_name not in columns_by_table:
+                column_rows = database_connection.execute(
+                    text(f"PRAGMA table_info({table_name})")
+                ).mappings()
+                columns_by_table[table_name] = {str(row["name"]) for row in column_rows}
+            if column_name not in columns_by_table[table_name]:
+                database_connection.execute(
+                    text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_ddl}")
                 )
+                columns_by_table[table_name].add(column_name)
+                added_columns.add((table_name, column_name))
+        cls._backfill_sqlite_promoted_columns(
+            database_connection,
+            backfill_default_season=(
+                ("application_governance_ledger", "active_season") in added_columns
+            ),
+        )
+
+    @classmethod
+    def _backfill_sqlite_promoted_columns(
+        cls,
+        database_connection: Connection,
+        *,
+        backfill_default_season: bool,
+    ) -> None:
+        """Backfills promoted season, parcel, and TXN columns from legacy JSON metadata.
+
+        Only backfills `active_season` from `'KHARIF-2026'` when `active_season` was newly added
+        during migration; steady-state startups scan only rows with NULL promoted columns.
+        """
+        select_clause = (
+            "SELECT claim_id, active_season, canonical_district, "
+            "canonical_survey_number, disbursement_txn_id, governance_metadata "
+            "FROM application_governance_ledger"
+        )
+        if not backfill_default_season:
+            select_clause += (
+                " WHERE canonical_district IS NULL"
+                " OR canonical_survey_number IS NULL"
+                " OR disbursement_txn_id IS NULL"
             )
+        legacy_rows = database_connection.execute(text(select_clause)).mappings()
+        update_sql = text(
+            "UPDATE application_governance_ledger "
+            "SET active_season = :active_season, "
+            "canonical_district = :canonical_district, "
+            "canonical_survey_number = :canonical_survey_number, "
+            "disbursement_txn_id = :disbursement_txn_id "
+            "WHERE claim_id = :claim_id"
+        )
+        for row_mapping in legacy_rows:
+            updated_parameters = cls._compute_sqlite_backfilled_row(
+                row_mapping,
+                backfill_default_season=backfill_default_season,
+            )
+            if updated_parameters is not None:
+                database_connection.execute(update_sql, updated_parameters)
+
+    @classmethod
+    def _compute_sqlite_backfilled_row(
+        cls,
+        row_mapping: Mapping[Any, object],
+        *,
+        backfill_default_season: bool,
+    ) -> dict[str, object] | None:
+        """Computes backfilled promoted column values for one legacy row, or None if unchanged."""
+        metadata_dict = cls._parse_metadata_dictionary(row_mapping["governance_metadata"])
+        current_season = (cls._clean_optional_text(row_mapping["active_season"]) or "").upper()
+        next_season = current_season
+        if backfill_default_season and current_season == _LEGACY_DEFAULT_SEASON:
+            metadata_season = cls._clean_optional_text(metadata_dict.get("active_season"))
+            if (
+                metadata_season is not None
+                and _MIN_SEASON_LENGTH <= len(metadata_season) <= _MAX_SEASON_LENGTH
+            ):
+                next_season = metadata_season.upper()
+
+        current_district = row_mapping["canonical_district"]
+        next_district = (
+            current_district
+            if cls._clean_optional_text(current_district) is not None
+            else cls._bounded_promoted_value(
+                cls._canonicalize_district_value(metadata_dict.get("verified_district"))
+            )
+        )
+        current_survey = row_mapping["canonical_survey_number"]
+        next_survey = (
+            current_survey
+            if cls._clean_optional_text(current_survey) is not None
+            else cls._bounded_promoted_value(
+                cls._canonicalize_survey_value(metadata_dict.get("verified_survey_number"))
+            )
+        )
+        current_txn_id = row_mapping["disbursement_txn_id"]
+        next_txn_id = (
+            current_txn_id
+            if cls._clean_optional_text(current_txn_id) is not None
+            else cls._bounded_promoted_value(
+                cls._clean_optional_text(metadata_dict.get("disbursement_txn_id"))
+            )
+        )
+        if (
+            next_season == current_season
+            and next_district == current_district
+            and next_survey == current_survey
+            and next_txn_id == current_txn_id
+        ):
+            return None
+        return {
+            "claim_id": str(row_mapping["claim_id"]),
+            "active_season": next_season,
+            "canonical_district": next_district,
+            "canonical_survey_number": next_survey,
+            "disbursement_txn_id": next_txn_id,
+        }
+
+    @staticmethod
+    def _bounded_promoted_value(candidate: str | None) -> str | None:
+        """Returns candidate if within promoted column VARCHAR(128) ceiling, else None."""
+        if candidate is None or len(candidate) > _MAX_PROMOTED_COLUMN_LENGTH:
+            return None
+        return candidate
 
     @staticmethod
     def _normalize_row_values(row_mapping: Mapping[Any, object]) -> dict[str, object]:

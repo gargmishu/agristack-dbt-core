@@ -30,6 +30,7 @@ __all__ = [
     "FETCH_GOVERNANCE_AUDIT_HISTORY_SQL",
     "FETCH_LATEST_CITIZEN_CLAIM_SQL",
     "FETCH_NEXT_ATTEMPT_COUNT_SQL",
+    "FETCH_OPEN_CASEWORKER_TICKET_FOR_SESSION_SQL",
     "FETCH_RECENT_SESSIONS_SQL",
     "FETCH_SESSION_EXTRACTED_ENTITIES_SQL",
     "GOVERNANCE_UPSERT_BY_DIALECT",
@@ -58,11 +59,13 @@ REQUIRED_AUDIT_TRIGGERS_BY_DIALECT: Final[dict[DatabaseDialect, tuple[str, ...]]
         "trg_audit_governance_ledger_update",
         "trg_prevent_governance_history_update",
         "trg_prevent_governance_history_delete",
+        "trg_prevent_governance_ledger_delete",
     ),
     DatabaseDialect.POSTGRESQL: (
         "trg_audit_governance_ledger_insert",
         "trg_audit_governance_ledger_update",
         "trg_prevent_governance_ledger_history_mutation",
+        "trg_prevent_governance_ledger_delete",
     ),
 }
 
@@ -265,12 +268,17 @@ LEFT JOIN deduplicated_ledger AS ledger
 ORDER BY session_log.created_at ASC
 """
 
-_GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
+
+_GOVERNANCE_LEDGER_UPSERT_TEMPLATE: Final[str] = """
     INSERT INTO application_governance_ledger (
         claim_id,
         session_id,
         payload_id,
         tokenized_identity_hash,
+        active_season,
+        canonical_district,
+        canonical_survey_number,
+        disbursement_txn_id,
         application_status,
         claimant_eligibility_status,
         governance_action,
@@ -282,13 +290,35 @@ _GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
         :session_id,
         :payload_id,
         :tokenized_identity_hash,
+        :active_season,
+        :canonical_district,
+        :canonical_survey_number,
+        :disbursement_txn_id,
         :application_status,
         :claimant_eligibility_status,
         :governance_action,
-        :evaluated_at,
+        __EVALUATED_AT_EXPR__,
         :disbursement_status,
-        :governance_metadata
+        __METADATA_EXPR__
     ) ON CONFLICT(claim_id) DO UPDATE SET
+        -- Intentionally preserve the original persisted season (existing before excluded)
+        -- so cross-season officer reviews or late reconciliations never rewrite claim history.
+        active_season = COALESCE(
+            application_governance_ledger.active_season,
+            excluded.active_season
+        ),
+        canonical_district = COALESCE(
+            excluded.canonical_district,
+            application_governance_ledger.canonical_district
+        ),
+        canonical_survey_number = COALESCE(
+            excluded.canonical_survey_number,
+            application_governance_ledger.canonical_survey_number
+        ),
+        disbursement_txn_id = COALESCE(
+            excluded.disbursement_txn_id,
+            application_governance_ledger.disbursement_txn_id
+        ),
         application_status = excluded.application_status,
         governance_action = excluded.governance_action,
         evaluated_at = excluded.evaluated_at,
@@ -296,61 +326,71 @@ _GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
             excluded.disbursement_status,
             application_governance_ledger.disbursement_status
         ),
-        governance_metadata = excluded.governance_metadata
+        governance_metadata = __UPSERT_METADATA_EXPR__
 """
 
-_POSTGRES_GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = """
-    INSERT INTO application_governance_ledger (
-        claim_id,
-        session_id,
-        payload_id,
-        tokenized_identity_hash,
-        application_status,
-        claimant_eligibility_status,
-        governance_action,
-        evaluated_at,
-        disbursement_status,
-        governance_metadata
-    ) VALUES (
-        :claim_id,
-        :session_id,
-        :payload_id,
-        :tokenized_identity_hash,
-        :application_status,
-        :claimant_eligibility_status,
-        :governance_action,
-        CAST(:evaluated_at AS TIMESTAMPTZ),
-        :disbursement_status,
-        CAST(:governance_metadata AS JSONB)
-    ) ON CONFLICT(claim_id) DO UPDATE SET
-        application_status = excluded.application_status,
-        governance_action = excluded.governance_action,
-        evaluated_at = excluded.evaluated_at,
-        disbursement_status = COALESCE(
-            excluded.disbursement_status,
-            application_governance_ledger.disbursement_status
-        ),
-        governance_metadata = excluded.governance_metadata
-"""
 
-FETCH_GOVERNANCE_AUDIT_HISTORY_SQL: Final[str] = """\
-    SELECT
+def _build_governance_ledger_upsert_sql(
+    *,
+    evaluated_at_expr: str,
+    metadata_expr: str,
+    upsert_metadata_expr: str,
+) -> str:
+    """Builds the dialect-parameterized governance ledger upsert SQL template."""
+    return (
+        _GOVERNANCE_LEDGER_UPSERT_TEMPLATE.replace("__EVALUATED_AT_EXPR__", evaluated_at_expr)
+        .replace("__METADATA_EXPR__", metadata_expr)
+        .replace("__UPSERT_METADATA_EXPR__", upsert_metadata_expr)
+    )
+
+
+_GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = _build_governance_ledger_upsert_sql(
+    evaluated_at_expr=":evaluated_at",
+    metadata_expr=":governance_metadata",
+    upsert_metadata_expr=(
+        "json_set(excluded.governance_metadata, '$.active_season', "
+        "COALESCE(application_governance_ledger.active_season, excluded.active_season))"
+    ),
+)
+
+_POSTGRES_GOVERNANCE_LEDGER_UPSERT_SQL: Final[str] = _build_governance_ledger_upsert_sql(
+    evaluated_at_expr="CAST(:evaluated_at AS TIMESTAMPTZ)",
+    metadata_expr="CAST(:governance_metadata AS JSONB)",
+    upsert_metadata_expr=(
+        "jsonb_set(excluded.governance_metadata, '{active_season}', "
+        "to_jsonb(COALESCE(application_governance_ledger.active_season, "
+        "excluded.active_season)), true)"
+    ),
+)
+
+_GOVERNANCE_AUDIT_HISTORY_SELECT_COLUMNS: Final[str] = """\
         history_id,
         claim_id,
         previous_application_status,
         new_application_status,
+        previous_disbursement_status,
+        new_disbursement_status,
+        metadata_changed,
         governance_action,
         actor_id,
-        changed_at
-    FROM application_governance_ledger_history
-    WHERE claim_id = :claim_id
-    ORDER BY changed_at ASC, history_id ASC\
-"""
+        changed_at"""
+
+FETCH_GOVERNANCE_AUDIT_HISTORY_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_GOVERNANCE_AUDIT_HISTORY_SELECT_COLUMNS}\n"
+    "    FROM application_governance_ledger_history\n"
+    "    WHERE claim_id = :claim_id\n"
+    "    ORDER BY changed_at ASC, history_id ASC"
+)
 
 FETCH_APPROVED_CLAIMS_SQL: Final[str] = """\
     SELECT
         claim_id,
         tokenized_identity_hash,
+        active_season,
+        canonical_district,
+        canonical_survey_number,
+        disbursement_txn_id,
         disbursement_status,
         governance_metadata
     FROM application_governance_ledger
@@ -466,32 +506,30 @@ FETCH_ALL_GOVERNANCE_CLAIMS_SQL: Final[str] = """\
     ORDER BY evaluated_at DESC, claim_id DESC\
 """
 
-FETCH_ALL_AUDIT_HISTORY_SQL: Final[str] = """\
-    SELECT
-        history_id,
-        claim_id,
-        previous_application_status,
-        new_application_status,
-        governance_action,
-        actor_id,
-        changed_at
-    FROM application_governance_ledger_history
-    ORDER BY changed_at ASC, history_id ASC\
-"""
+FETCH_ALL_AUDIT_HISTORY_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_GOVERNANCE_AUDIT_HISTORY_SELECT_COLUMNS}\n"
+    "    FROM application_governance_ledger_history\n"
+    "    ORDER BY changed_at ASC, history_id ASC"
+)
 
-_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
+_UPDATE_DISBURSEMENT_SETTLEMENT_TEMPLATE: Final[str] = """\
     UPDATE application_governance_ledger
     SET disbursement_status = :disbursement_status,
-        governance_metadata = :governance_metadata
+        disbursement_txn_id = COALESCE(disbursement_txn_id, :disbursement_txn_id),
+        governance_metadata = __METADATA_EXPR__
     WHERE claim_id = :claim_id\
 """
 
-_POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = """\
-    UPDATE application_governance_ledger
-    SET disbursement_status = :disbursement_status,
-        governance_metadata = CAST(:governance_metadata AS JSONB)
-    WHERE claim_id = :claim_id\
-"""
+_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = _UPDATE_DISBURSEMENT_SETTLEMENT_TEMPLATE.replace(
+    "__METADATA_EXPR__", ":governance_metadata"
+)
+
+_POSTGRES_UPDATE_DISBURSEMENT_SETTLEMENT_SQL: Final[str] = (
+    _UPDATE_DISBURSEMENT_SETTLEMENT_TEMPLATE.replace(
+        "__METADATA_EXPR__", "CAST(:governance_metadata AS JSONB)"
+    )
+)
 
 _UPSERT_CASEWORKER_TICKET_SQL: Final[str] = """\
     INSERT INTO caseworker_review_queue (
@@ -549,8 +587,7 @@ _POSTGRES_UPSERT_CASEWORKER_TICKET_SQL: Final[str] = """\
         updated_at = excluded.updated_at\
 """
 
-FETCH_CASEWORKER_TICKET_SQL: Final[str] = """\
-    SELECT
+_CASEWORKER_TICKET_SELECT_COLUMNS: Final[str] = """\
         escalation_case_id,
         session_id,
         payload_id,
@@ -559,41 +596,39 @@ FETCH_CASEWORKER_TICKET_SQL: Final[str] = """\
         case_payload_json,
         review_audit_json,
         staged_at,
-        updated_at
-    FROM caseworker_review_queue
-    WHERE escalation_case_id = :escalation_case_id\
-"""
+        updated_at"""
 
-FETCH_CASEWORKER_TICKETS_SQL: Final[str] = """\
-    SELECT
-        escalation_case_id,
-        session_id,
-        payload_id,
-        tokenized_citizen_id,
-        case_status,
-        case_payload_json,
-        review_audit_json,
-        staged_at,
-        updated_at
-    FROM caseworker_review_queue
-    ORDER BY staged_at ASC, escalation_case_id ASC\
-"""
+FETCH_CASEWORKER_TICKET_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_CASEWORKER_TICKET_SELECT_COLUMNS}\n"
+    "    FROM caseworker_review_queue\n"
+    "    WHERE escalation_case_id = :escalation_case_id"
+)
 
-FETCH_CASEWORKER_TICKETS_BY_STATUS_SQL: Final[str] = """\
-    SELECT
-        escalation_case_id,
-        session_id,
-        payload_id,
-        tokenized_citizen_id,
-        case_status,
-        case_payload_json,
-        review_audit_json,
-        staged_at,
-        updated_at
-    FROM caseworker_review_queue
-    WHERE case_status = :case_status
-    ORDER BY staged_at ASC, escalation_case_id ASC\
-"""
+FETCH_OPEN_CASEWORKER_TICKET_FOR_SESSION_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_CASEWORKER_TICKET_SELECT_COLUMNS}\n"
+    "    FROM caseworker_review_queue\n"
+    "    WHERE session_id = :session_id\n"
+    "      AND case_status IN ('UNDER_REVIEW', 'INFO_REQUESTED')\n"
+    "    ORDER BY staged_at ASC, escalation_case_id ASC\n"
+    "    LIMIT 1"
+)
+
+FETCH_CASEWORKER_TICKETS_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_CASEWORKER_TICKET_SELECT_COLUMNS}\n"
+    "    FROM caseworker_review_queue\n"
+    "    ORDER BY staged_at ASC, escalation_case_id ASC"
+)
+
+FETCH_CASEWORKER_TICKETS_BY_STATUS_SQL: Final[str] = (
+    "    SELECT\n"
+    f"{_CASEWORKER_TICKET_SELECT_COLUMNS}\n"
+    "    FROM caseworker_review_queue\n"
+    "    WHERE case_status = :case_status\n"
+    "    ORDER BY staged_at ASC, escalation_case_id ASC"
+)
 
 SESSION_TELEMETRY_UPSERT_BY_DIALECT: Final[dict[DatabaseDialect, str]] = {
     DatabaseDialect.SQLITE: _SESSION_TELEMETRY_LOG_UPSERT,

@@ -341,6 +341,10 @@ class ClaimOrchestrator:
                 extracted_entities=effective_entities,
                 governance_outcome=governance_outcome,
             )
+            if staged_case_id != governance_outcome.escalation_case_id:
+                governance_outcome = governance_outcome.model_copy(
+                    update={"escalation_case_id": staged_case_id}
+                )
 
         verified_village, verified_area_ha, parcel_sdrf_amount = self._resolve_parcel_context(
             governance_outcome.land_verification_result
@@ -963,8 +967,10 @@ class ClaimOrchestrator:
             ),
             staged_at=datetime.now(UTC),
         )
-        await self._case_service.stage_incident_ticket(case_payload)
-        return escalation_case_id
+        _was_staged, canonical_case_id = await self._case_service.stage_or_reuse_incident_ticket(
+            case_payload
+        )
+        return canonical_case_id
 
     @staticmethod
     def _resolve_escalation_reason(

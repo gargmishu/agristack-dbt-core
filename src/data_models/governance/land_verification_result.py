@@ -11,7 +11,12 @@ See: decisions/step4.3_three_gate_governance_and_conversational_loops.md
 
 from pydantic import Field
 
-from src.data_models.common import StrictBaseModel
+from src.data_models.common import (
+    PositiveSdrfAmountInr,
+    SdrfRatePerHectareInr,
+    StrictBaseModel,
+    VerifiedLandAreaHectares,
+)
 
 __all__ = ["LandVerificationResult"]
 
@@ -54,21 +59,12 @@ class LandVerificationResult(StrictBaseModel):
         max_length=128,
         description="Verified revenue village name",
     )
-    land_area_hectares: float | None = Field(
+    land_area_hectares: VerifiedLandAreaHectares | None = None
+    sdrf_relief_amount_inr: PositiveSdrfAmountInr | None = Field(
         default=None,
-        gt=0.0,
-        description="Verified cultivable parcel area in hectares",
-    )
-    sdrf_relief_amount_inr: float | None = Field(
-        default=None,
-        gt=0.0,
         description="Computed statutory MHA SDRF relief amount in INR for the parcel",
     )
-    sdrf_rate_per_ha_inr: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Applicable statutory MHA SDRF rate per hectare in INR",
-    )
+    sdrf_rate_per_ha_inr: SdrfRatePerHectareInr | None = None
     failure_reason: str | None = Field(
         default=None,
         max_length=256,

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import secrets
 import time
 import uuid
@@ -21,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
@@ -48,6 +49,7 @@ from src.data_models.caseworker import (
     CaseworkerReviewOutcomePayload,
 )
 from src.data_models.common import (
+    MAX_AUDIO_DURATION_SECONDS,
     ApplicationIntent,
     ApplicationStatus,
     DomainEntityKey,
@@ -344,9 +346,22 @@ class PublicAgentHttpServer:
         raw_media_type = payload_mapping.get("media_type", "audio/wav")
         media_type = raw_media_type if isinstance(raw_media_type, str) else "audio/wav"
         raw_duration = payload_mapping.get("duration_seconds", 5)
-        duration_seconds = int(raw_duration) if isinstance(raw_duration, (int, float)) else 5
 
         try:
+            # Guard math.isfinite with isinstance(..., float): arbitrary-precision ints >= 2**1024
+            # raise OverflowError when implicitly converted to C double by math.isfinite().
+            if (
+                isinstance(raw_duration, bool)
+                or not isinstance(raw_duration, (int, float))
+                or (isinstance(raw_duration, float) and not math.isfinite(raw_duration))
+                or raw_duration < 0
+                or raw_duration > MAX_AUDIO_DURATION_SECONDS
+            ):
+                raise ValueError(
+                    "duration_seconds must be a finite number between 0 and "
+                    f"{MAX_AUDIO_DURATION_SECONDS}."
+                )
+            duration_seconds = int(raw_duration)
             audio_clip = self._sandbox_audio_store.store_audio_clip(
                 transcript_text=transcript_text,
                 audio_base64=audio_base64,
@@ -1185,8 +1200,12 @@ class PublicAgentHttpServer:
 
     @staticmethod
     async def _parse_json_mapping(incoming_request: Request) -> Mapping[str, object]:
-        """Parses HTTP request JSON body into a dictionary mapping."""
-        parsed_body: Any = await incoming_request.json()
+        """Parses HTTP request JSON body into a dictionary mapping, rejecting NaN/Infinity."""
+        raw_body_bytes = await incoming_request.body()
+        parsed_body: Any = json.loads(
+            raw_body_bytes.decode("utf-8"),
+            parse_constant=_reject_non_finite_json_constant,
+        )
         if not isinstance(parsed_body, Mapping):
             return {}
         return parsed_body
@@ -1397,6 +1416,15 @@ class _ResolvedHttpSecuritySettings:
     caseworker_api_token: str | None
     audit_api_token: str | None
     enable_sandbox_ui: bool
+
+
+def _reject_non_finite_json_constant(constant_token: str) -> NoReturn:
+    """Rejects non-RFC-8259 JSON constants (NaN, Infinity, -Infinity) during body parsing."""
+    raise json.JSONDecodeError(
+        f"Non-finite JSON constant '{constant_token}' is not permitted",
+        constant_token,
+        0,
+    )
 
 
 def _resolve_http_security_settings(

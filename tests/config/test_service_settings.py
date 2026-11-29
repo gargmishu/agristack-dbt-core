@@ -104,13 +104,83 @@ def test_get_active_crop_season_derives_calendar_seasons_and_honors_env_override
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("ACTIVE_CROP_SEASON", raising=False)
-    assert get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC)) == "KHARIF-2026"
-    assert get_active_crop_season(datetime(2026, 4, 20, tzinfo=UTC)) == "ZAID-2026"
-    assert get_active_crop_season(datetime(2026, 12, 10, tzinfo=UTC)) == "RABI-2026"
-    assert get_active_crop_season(datetime(2027, 2, 5, tzinfo=UTC)) == "RABI-2027"
 
-    monkeypatch.setenv("ACTIVE_CROP_SEASON", "rabi-2027")
-    assert get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC)) == "RABI-2027"
+    kharif_season = get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC))
+    zaid_season = get_active_crop_season(datetime(2026, 4, 20, tzinfo=UTC))
+    december_rabi_season = get_active_crop_season(datetime(2026, 12, 10, tzinfo=UTC))
+    february_rabi_season = get_active_crop_season(datetime(2027, 2, 5, tzinfo=UTC))
+
+    assert kharif_season == "KHARIF-2026"
+    assert zaid_season == "ZAID-2026"
+    assert december_rabi_season == "RABI-2026-27"
+    assert february_rabi_season == "RABI-2026-27"
+
+    monkeypatch.setenv("ACTIVE_CROP_SEASON", "rabi-2026-27")
+
+    overridden_season = get_active_crop_season(datetime(2026, 8, 15, tzinfo=UTC))
+
+    assert overridden_season == "RABI-2026-27"
+
+
+def test_get_active_crop_season_rabi_rollover_and_ist_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies Dec 31/Jan 1 share one Rabi key, Jan/Dec same year differ, and IST governs."""
+    monkeypatch.delenv("ACTIVE_CROP_SEASON", raising=False)
+    dec_31_ist_evening = datetime(2026, 12, 31, 15, 0, tzinfo=UTC)
+    jan_01_ist_morning = datetime(2027, 1, 1, 2, 0, tzinfo=UTC)
+    jan_15_2026 = datetime(2026, 1, 15, 10, 0, tzinfo=UTC)
+    dec_15_2026 = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+    ist_june_first_boundary = datetime(2026, 5, 31, 19, 0, tzinfo=UTC)
+    ist_dec_first_boundary = datetime(2026, 11, 30, 19, 0, tzinfo=UTC)
+
+    dec_31_season = get_active_crop_season(dec_31_ist_evening)
+    jan_01_season = get_active_crop_season(jan_01_ist_morning)
+    prior_winter_season = get_active_crop_season(jan_15_2026)
+    next_winter_season = get_active_crop_season(dec_15_2026)
+    june_boundary_season = get_active_crop_season(ist_june_first_boundary)
+    dec_boundary_season = get_active_crop_season(ist_dec_first_boundary)
+
+    assert dec_31_season == "RABI-2026-27"
+    assert jan_01_season == "RABI-2026-27"
+    assert prior_winter_season == "RABI-2025-26"
+    assert next_winter_season == "RABI-2026-27"
+    assert prior_winter_season != next_winter_season
+    assert june_boundary_season == "KHARIF-2026"
+    assert dec_boundary_season == "RABI-2026-27"
+
+
+@pytest.mark.parametrize(
+    "invalid_season",
+    [
+        "BAD",
+        "KHARIF 2026",
+        "KHARIF;DROP TABLE",
+        "RABI/2026",
+        "A" * 65,
+    ],
+)
+def test_get_active_crop_season_rejects_malformed_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_season: str,
+) -> None:
+    """Verifies ACTIVE_CROP_SEASON env override fails fast when syntax is invalid."""
+    monkeypatch.setenv("ACTIVE_CROP_SEASON", invalid_season)
+
+    with pytest.raises(ServiceConfigurationError, match="ACTIVE_CROP_SEASON"):
+        get_active_crop_season()
+
+
+def test_get_active_crop_season_naive_timestamp_as_utc_and_whitespace_env_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies naive datetimes convert via UTC->IST and whitespace-only env falls back."""
+    monkeypatch.setenv("ACTIVE_CROP_SEASON", "   ")
+    naive_may_31_19_00_utc = datetime(2026, 5, 31, 19, 0)  # noqa: DTZ001
+
+    resolved_season = get_active_crop_season(naive_may_31_19_00_utc)
+
+    assert resolved_season == "KHARIF-2026"
 
 
 def test_service_settings_production_fail_fast_when_missing(

@@ -39,8 +39,9 @@ async def test_case_management_stage_incident_ticket() -> None:
     service = CaseManagementService()
     case = build_case()
 
-    staged = await service.stage_incident_ticket(case)
+    staged, canonical_case_id = await service.stage_or_reuse_incident_ticket(case)
     assert staged is True
+    assert canonical_case_id == "SPP-CASE-2026-100200"
     retrieved = service.get_staged_case("SPP-CASE-2026-100200")
     assert retrieved is not None
     assert retrieved.session_id == "sess_stage_1"
@@ -50,7 +51,7 @@ async def test_case_management_stage_incident_ticket() -> None:
 @pytest.mark.asyncio
 async def test_case_management_process_officer_review() -> None:
     service = CaseManagementService()
-    await service.stage_incident_ticket(build_case())
+    await service.stage_or_reuse_incident_ticket(build_case())
     review = CaseworkerReviewOutcomePayload(
         escalation_case_id="SPP-CASE-2026-100200",
         reviewer_id="OFFICER-UUID-12345",
@@ -76,7 +77,7 @@ async def test_case_management_process_officer_review_unsupported_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = CaseManagementService()
-    await service.stage_incident_ticket(build_case())
+    await service.stage_or_reuse_incident_ticket(build_case())
 
     # Construct review outcome with action outside
     # (MANUAL_APPROVE, MANUAL_REJECT, REQUEST_MORE_INFO)
@@ -98,7 +99,7 @@ async def test_case_management_process_officer_review_unsupported_action(
 @pytest.mark.asyncio
 async def test_case_management_resolve_citizen_clarification() -> None:
     service = CaseManagementService()
-    await service.stage_incident_ticket(build_case())
+    await service.stage_or_reuse_incident_ticket(build_case())
     await service.process_officer_review(
         CaseworkerReviewOutcomePayload(
             escalation_case_id="SPP-CASE-2026-100200",
@@ -175,7 +176,7 @@ async def test_case_management_db_backed_queue_survives_restart() -> None:
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:
         initial_service = CaseManagementService(ledger_persistence_service=persistence_service)
-        staged_ok = await initial_service.stage_incident_ticket(build_case())
+        staged_ok, _ = await initial_service.stage_or_reuse_incident_ticket(build_case())
         assert staged_ok is True
 
         # Simulate server restart by constructing a brand-new CaseManagementService on the same DB
@@ -233,3 +234,152 @@ async def test_case_management_db_backed_queue_survives_restart() -> None:
         )
     finally:
         persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_persistence", [False, True])
+async def test_stage_incident_ticket_enforces_single_open_ticket_per_session(
+    use_persistence: bool,
+) -> None:
+    """Verifies duplicate open-session tickets return False and preserve the canonical ticket."""
+    persistence_service = (
+        LedgerPersistenceService(database_url="sqlite:///:memory:") if use_persistence else None
+    )
+    try:
+        service = CaseManagementService(ledger_persistence_service=persistence_service)
+        first_ticket = build_case()
+        second_ticket = first_ticket.model_copy(
+            update={"escalation_case_id": "SPP-CASE-2026-200300", "payload_id": "ext_stage_2"}
+        )
+
+        first_staged, first_case_id = await service.stage_or_reuse_incident_ticket(first_ticket)
+        second_staged, second_case_id = await service.stage_or_reuse_incident_ticket(second_ticket)
+
+        assert first_staged is True
+        assert first_case_id == "SPP-CASE-2026-100200"
+        assert second_staged is False
+        assert second_case_id == "SPP-CASE-2026-100200"
+        assert service.get_open_ticket_id_for_session("sess_stage_1") == "SPP-CASE-2026-100200"
+        assert service.get_staged_case("SPP-CASE-2026-200300") is None
+        assert len(service.list_staged_cases()) == 1
+
+        # Closing the first ticket allows a subsequent ticket on the same session to be staged
+        await service.process_officer_review(
+            CaseworkerReviewOutcomePayload(
+                escalation_case_id="SPP-CASE-2026-100200",
+                reviewer_id="OFFICER-KARNAL-01",
+                governance_action=GovernanceAction.MANUAL_APPROVE,
+                review_notes="Verified land record document manually",
+                approved_amount=6000.0,
+                reviewed_at=datetime.now(UTC),
+            )
+        )
+        post_close_staged, post_close_case_id = await service.stage_or_reuse_incident_ticket(
+            second_ticket
+        )
+
+        assert post_close_staged is True
+        assert post_close_case_id == "SPP-CASE-2026-200300"
+        assert service.get_open_ticket_id_for_session("sess_stage_1") == "SPP-CASE-2026-200300"
+    finally:
+        if persistence_service is not None:
+            persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stage_or_reuse_incident_ticket_handles_concurrent_unique_index_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies concurrent open-session race returns (False, existing_case_id) cleanly."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        worker_one = CaseManagementService(ledger_persistence_service=persistence_service)
+        worker_two = CaseManagementService(ledger_persistence_service=persistence_service)
+        first_ticket = build_case()
+        second_ticket = first_ticket.model_copy(
+            update={"escalation_case_id": "SPP-CASE-2026-300400", "payload_id": "ext_stage_race"}
+        )
+
+        # Simulate race: worker_two checks before worker_one commits, then hits UNIQUE index
+        original_fetch = persistence_service.fetch_open_caseworker_ticket_for_session
+        check_counter = {"calls": 0}
+
+        def racy_fetch(session_id: str) -> dict[str, object] | None:
+            check_counter["calls"] += 1
+            if check_counter["calls"] == 1:
+                return None
+            return original_fetch(session_id)
+
+        first_staged, _ = await worker_one.stage_or_reuse_incident_ticket(first_ticket)
+        monkeypatch.setattr(
+            persistence_service,
+            "fetch_open_caseworker_ticket_for_session",
+            racy_fetch,
+        )
+
+        raced_staged, canonical_case_id = await worker_two.stage_or_reuse_incident_ticket(
+            second_ticket
+        )
+
+        assert first_staged is True
+        assert raced_staged is False
+        assert canonical_case_id == "SPP-CASE-2026-100200"
+        assert worker_two.get_staged_case("SPP-CASE-2026-300400") is None
+        assert worker_two.get_open_ticket_id_for_session("sess_stage_1") == "SPP-CASE-2026-100200"
+    finally:
+        persistence_service.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_persistence", [False, True])
+@pytest.mark.parametrize(
+    ("review_action", "approved_amount", "expected_status"),
+    [
+        (GovernanceAction.REQUEST_MORE_INFO, None, ApplicationStatus.INFO_REQUESTED),
+        (GovernanceAction.MANUAL_APPROVE, 15000.0, ApplicationStatus.APPROVED),
+    ],
+)
+async def test_re_staging_existing_ticket_after_review_preserves_status_and_audit_history(
+    use_persistence: bool,
+    review_action: GovernanceAction,
+    approved_amount: float | None,
+    expected_status: ApplicationStatus,
+) -> None:
+    """Verifies replaying same escalation_case_id never reverts status or wipes audit entries."""
+    persistence_service = (
+        LedgerPersistenceService(database_url="sqlite:///:memory:") if use_persistence else None
+    )
+    try:
+        initial_service = CaseManagementService(ledger_persistence_service=persistence_service)
+        ticket = build_case()
+        await initial_service.stage_or_reuse_incident_ticket(ticket)
+        officer_review = CaseworkerReviewOutcomePayload(
+            escalation_case_id=ticket.escalation_case_id,
+            reviewer_id="OFFICER-KARNAL-01",
+            governance_action=review_action,
+            review_notes="Officer reviewed cadastral evidence carefully",
+            approved_amount=approved_amount,
+            reviewed_at=datetime.now(UTC),
+        )
+        await initial_service.process_officer_review(officer_review)
+
+        # Simulate service restart in DB mode so RAM caches start empty
+        replay_service = (
+            CaseManagementService(ledger_persistence_service=persistence_service)
+            if use_persistence
+            else initial_service
+        )
+
+        replayed_staged, replayed_case_id = await replay_service.stage_or_reuse_incident_ticket(
+            ticket
+        )
+
+        assert replayed_staged is False
+        assert replayed_case_id == ticket.escalation_case_id
+        assert replay_service.get_case_status(ticket.escalation_case_id) == expected_status
+        assert replay_service.list_review_audit_entries(ticket.escalation_case_id) == [
+            officer_review
+        ]
+    finally:
+        if persistence_service is not None:
+            persistence_service.dispose()

@@ -9,11 +9,14 @@ See: .agents/skills/zero-trust-security/SKILL.md (Section 2: Fail-Fast Configura
 
 import math
 import os
+import re
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Final
+from zoneinfo import ZoneInfo
 
+from src.domain.taxonomy import CROP_SEASON_REGEX
 from src.errors.service_errors import ServiceConfigurationError
 
 # Denylisted development-only pepper secret used by local sandbox scripts and Docker dev
@@ -25,14 +28,18 @@ DEFAULT_SLM_TIMEOUT_SECONDS: Final[float] = 2.0
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
 _DEFAULT_DATABASE_URL: Final[str] = "sqlite:///./agristack_pilot.db"
+_IST_TIMEZONE: Final[ZoneInfo] = ZoneInfo("Asia/Kolkata")
+_CROP_SEASON_PATTERN: Final[re.Pattern[str]] = re.compile(CROP_SEASON_REGEX)
 _KHARIF_START_MONTH: Final[int] = 6
 _KHARIF_END_MONTH: Final[int] = 11
 _ZAID_START_MONTH: Final[int] = 4
 _ZAID_END_MONTH: Final[int] = 5
+_RABI_DECEMBER_MONTH: Final[int] = 12
 _TRUTHY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
 _FALSY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"})
 
 __all__ = [
+    "CROP_SEASON_REGEX",
     "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
     "DEFAULT_SLM_TIMEOUT_SECONDS",
     "DEV_DEFAULT_PEPPER_SECRET",
@@ -488,25 +495,50 @@ def get_vc_verifier_api_key() -> str | None:
 
 
 def get_active_crop_season(reference_timestamp: datetime | None = None) -> str:
-    """Resolves the active agricultural season from ACTIVE_CROP_SEASON or the UTC calendar.
+    """Resolves the active agricultural season from ACTIVE_CROP_SEASON or the IST calendar.
 
-    Follows Indian agricultural season boundaries when `ACTIVE_CROP_SEASON` is unset:
+    Follows Indian agricultural season boundaries in IST (`Asia/Kolkata`) when
+    `ACTIVE_CROP_SEASON` is unset or whitespace-only:
     - Kharif: June–November (`KHARIF-<YYYY>`)
     - Zaid: April–May (`ZAID-<YYYY>`)
-    - Rabi: December–March (`RABI-<YYYY>`)
+    - Rabi: December–March spanning the agricultural year (`RABI-<YYYY>-<YY>`, e.g.,
+      Dec 2026 and Jan–Mar 2027 both resolve to `RABI-2026-27`)
+
+    Args:
+        reference_timestamp: Optional point-in-time timestamp used when `ACTIVE_CROP_SEASON`
+            is unset or whitespace-only. Naive datetimes are interpreted as UTC before IST
+            conversion; defaults to current UTC time.
+
+    Raises:
+        ServiceConfigurationError: If `ACTIVE_CROP_SEASON` is set to an invalid syntax.
     """
     configured_season = os.getenv("ACTIVE_CROP_SEASON")
     if configured_season and configured_season.strip():
-        return configured_season.strip().upper()
+        normalized_season = configured_season.strip().upper()
+        if not _CROP_SEASON_PATTERN.fullmatch(normalized_season):
+            raise ServiceConfigurationError(
+                service_name="configuration",
+                message=(
+                    f"ACTIVE_CROP_SEASON must match {CROP_SEASON_REGEX}, "
+                    f"got invalid value '{normalized_season}'."
+                ),
+            )
+        return normalized_season
 
-    effective_timestamp = reference_timestamp or datetime.now(UTC)
-    month = effective_timestamp.month
-    year = effective_timestamp.year
+    raw_timestamp = reference_timestamp or datetime.now(UTC)
+    aware_timestamp = (
+        raw_timestamp if raw_timestamp.tzinfo is not None else raw_timestamp.replace(tzinfo=UTC)
+    )
+    ist_timestamp = aware_timestamp.astimezone(_IST_TIMEZONE)
+    month = ist_timestamp.month
+    year = ist_timestamp.year
     if _KHARIF_START_MONTH <= month <= _KHARIF_END_MONTH:
         return f"KHARIF-{year}"
     if _ZAID_START_MONTH <= month <= _ZAID_END_MONTH:
         return f"ZAID-{year}"
-    return f"RABI-{year}"
+    rabi_start_year = year if month == _RABI_DECEMBER_MONTH else year - 1
+    rabi_end_short = str(rabi_start_year + 1)[-2:]
+    return f"RABI-{rabi_start_year}-{rabi_end_short}"
 
 
 def get_whatsapp_app_secret() -> str | None:
