@@ -11,7 +11,6 @@ See: roadmap.md (Phase 3 Step 3.3 Layer 4 Governance Router)
 """
 
 import logging
-import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -34,7 +33,12 @@ from src.data_models.governance import (
     GovernanceOutcomePayload,
     LandVerificationResult,
 )
-from src.domain.taxonomy import AUTO_APPROVE_CONFIDENCE_THRESHOLD
+from src.domain.taxonomy import (
+    AUTO_APPROVE_CONFIDENCE_THRESHOLD,
+    build_canonical_parcel_key,
+    generate_disbursement_txn_id,
+    generate_escalation_case_id,
+)
 from src.services.dpi import (
     BeneficiaryRegistryService,
     CropVerificationService,
@@ -155,7 +159,6 @@ class ClaimAdjudicator:
             Fully validated GovernanceOutcomePayload representing the adjudication outcome.
         """
         ledger = payload.approved_payouts_ledger or set()
-        case_ticket_suffix = f"{secrets.randbelow(900000) + 100000:06d}"
         evaluated_at = datetime.now(UTC)
         extracted_payload = payload.extracted_payload
 
@@ -183,7 +186,7 @@ class ClaimAdjudicator:
                 ai_confidence_score=0.0,
                 eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
                 governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
-                escalation_case_id=f"SPP-CASE-2026-{case_ticket_suffix}",
+                escalation_case_id=generate_escalation_case_id(evaluated_at),
                 evaluated_at=evaluated_at,
                 verification_checks=checks,
             )
@@ -227,7 +230,7 @@ class ClaimAdjudicator:
                 ai_confidence_score=extracted_payload.ai_confidence_score,
                 eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
                 governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
-                escalation_case_id=f"SPP-CASE-2026-{case_ticket_suffix}",
+                escalation_case_id=generate_escalation_case_id(evaluated_at),
                 evaluated_at=evaluated_at,
                 verification_checks=checks,
             )
@@ -320,7 +323,7 @@ class ClaimAdjudicator:
                 ai_confidence_score=extracted_payload.ai_confidence_score,
                 eligibility_status=EligibilityStatus.ELIGIBLE,
                 governance_action=GovernanceAction.AUTO_APPROVE,
-                disbursement_txn_id=f"TXN-2026-{case_ticket_suffix}",
+                disbursement_txn_id=generate_disbursement_txn_id(evaluated_at),
                 disbursement_status=DisbursementStatus.PENDING,
                 crop_verification_source=crop_source,
                 crop_verification_status=crop_status,
@@ -355,7 +358,7 @@ class ClaimAdjudicator:
             ai_confidence_score=extracted_payload.ai_confidence_score,
             eligibility_status=EligibilityStatus.REQUIRES_REVIEW,
             governance_action=GovernanceAction.ROUTE_FOR_MANUAL_REVIEW,
-            escalation_case_id=f"SPP-CASE-2026-{case_ticket_suffix}",
+            escalation_case_id=generate_escalation_case_id(evaluated_at),
             crop_verification_source=crop_source,
             crop_verification_status=crop_status,
             evaluated_at=evaluated_at,
@@ -415,6 +418,18 @@ class ClaimAdjudicator:
             return "FAKE_REGISTRY"
         return "CUSTOM"
 
+    @staticmethod
+    def _canonicalize_parcels_ledger(
+        raw_parcels_ledger: set[tuple[str, str, str]],
+    ) -> set[tuple[str, str, str]]:
+        """Normalizes parcel ledger tuples via the single canonical taxonomy helper."""
+        canonical_parcels: set[tuple[str, str, str]] = set()
+        for district_name, survey_number, season_name in raw_parcels_ledger:
+            parcel_key = build_canonical_parcel_key(district_name, survey_number, season_name)
+            if parcel_key is not None:
+                canonical_parcels.add(parcel_key)
+        return canonical_parcels
+
     @classmethod
     def _evaluate_duplicate_ledger_check(
         cls,
@@ -423,7 +438,15 @@ class ClaimAdjudicator:
         approved_payouts_ledger: set[tuple[str, str]],
     ) -> dict[str, str]:
         """Checks citizen-level AND parcel-level cross-SIM seasonal anti-double-dipping."""
-        if (payload.tokenized_citizen_id, payload.active_season) in approved_payouts_ledger:
+        normalized_citizen_key = (
+            payload.tokenized_citizen_id.strip().lower(),
+            payload.active_season.strip().upper(),
+        )
+        normalized_payouts_ledger = {
+            (token.strip().lower(), season.strip().upper())
+            for token, season in approved_payouts_ledger
+        }
+        if normalized_citizen_key in normalized_payouts_ledger:
             return cls._make_check(
                 step="2",
                 check_name="Anti-Double-Dipping Seasonal Ledger",
@@ -435,22 +458,24 @@ class ClaimAdjudicator:
             )
 
         entities = payload.extracted_payload.domain_entities
-        raw_district = str(entities.get(DomainEntityKey.DISTRICT, "")).strip().lower()
-        raw_survey = str(entities.get(DomainEntityKey.SURVEY_NUMBER, "")).strip().upper()
-        if (
-            raw_district
-            and raw_survey
-            and (raw_district, raw_survey, payload.active_season.strip().upper())
-            in payload.approved_parcels_ledger
-        ):
+        candidate_parcel_key = build_canonical_parcel_key(
+            entities.get(DomainEntityKey.DISTRICT),
+            entities.get(DomainEntityKey.SURVEY_NUMBER),
+            payload.active_season,
+        )
+        normalized_parcels_ledger = cls._canonicalize_parcels_ledger(
+            payload.approved_parcels_ledger
+        )
+        if candidate_parcel_key is not None and candidate_parcel_key in normalized_parcels_ledger:
+            canonical_district, canonical_survey, _canonical_season = candidate_parcel_key
             return cls._make_check(
                 step="2",
                 check_name="Anti-Double-Dipping Seasonal Ledger",
                 status="FAIL",
                 mode="DB_RULE",
                 detail=(
-                    f"Parcel ({raw_district}, {raw_survey}) already has an APPROVED payout in "
-                    f"{payload.active_season} (cross-SIM parcel dedup triggered)."
+                    f"Parcel ({canonical_district}, {canonical_survey}) already has an APPROVED "
+                    f"payout in {payload.active_season} (cross-SIM parcel dedup triggered)."
                 ),
             )
 
@@ -567,16 +592,19 @@ class ClaimAdjudicator:
         )
 
         # 4b. Authoritative Canonical Parcel Anti-Double-Dipping (handles script/alias variants)
+        normalized_parcels_ledger = self._canonicalize_parcels_ledger(
+            payload.approved_parcels_ledger
+        )
+        authoritative_parcel_key = build_canonical_parcel_key(
+            land_result.district or claimed_district,
+            land_result.citizen_survey_number or land_result.land_record_id,
+            payload.active_season,
+        )
         if (
-            land_result.district
-            and land_result.citizen_survey_number
-            and (
-                land_result.district.strip().lower(),
-                land_result.citizen_survey_number.strip().upper(),
-                payload.active_season.strip().upper(),
-            )
-            in payload.approved_parcels_ledger
+            authoritative_parcel_key is not None
+            and authoritative_parcel_key in normalized_parcels_ledger
         ):
+            canonical_district, canonical_survey, _canonical_season = authoritative_parcel_key
             step_checks.append(
                 self._make_check(
                     step="4b",
@@ -584,16 +612,15 @@ class ClaimAdjudicator:
                     status="FAIL",
                     mode="DB_RULE",
                     detail=(
-                        f"Resolved parcel ({land_result.district}, "
-                        f"{land_result.citizen_survey_number}) already has an APPROVED payout in "
-                        f"{payload.active_season}."
+                        f"Resolved parcel ({canonical_district}, {canonical_survey}) already has "
+                        f"an APPROVED payout in {payload.active_season}."
                     ),
                 )
             )
             logger.warning(
                 "Authoritative parcel duplicate district=%s survey=%s season=%s; rejecting",
-                land_result.district,
-                land_result.citizen_survey_number,
+                canonical_district,
+                canonical_survey,
                 payload.active_season,
             )
             return land_result, RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON, step_checks

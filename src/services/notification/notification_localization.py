@@ -14,7 +14,11 @@ from typing import Final
 
 from src.data_models.common import DomainEntityKey, RejectionReasonCode
 from src.data_models.notification import NotificationRequestPayload
-from src.domain.taxonomy import DEFAULT_APPROVAL_AMOUNT_INR, resolve_citizen_survey_display
+from src.domain.taxonomy import (
+    EscalationReasonHint,
+    resolve_citizen_survey_display,
+    resolve_statutory_sdrf_amount_inr,
+)
 
 __all__ = [
     "ESCALATION_REASON_ENGLISH",
@@ -33,9 +37,11 @@ __all__ = [
     "format_spoken_mobile_tail",
     "format_spoken_reference_id",
     "format_spoken_village_hindi",
+    "format_statutory_inr_value",
     "format_village_display_hindi",
     "format_whatsapp_masked_mobile",
     "parcel_term_for_district",
+    "resolve_escalation_reason_text",
     "to_ascii_gsm_crop",
     "to_ascii_gsm_district",
     "to_spoken_devanagari",
@@ -44,7 +50,7 @@ __all__ = [
 ]
 
 _SEASON_PARTS_COUNT: Final[int] = 2
-_REFERENCE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"(\d{4})-(\d+)$")
+_REFERENCE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"(\d{4})-([A-Za-z0-9_]+)$")
 
 MAHARASHTRA_DISTRICTS: Final[frozenset[str]] = frozenset(
     {
@@ -227,20 +233,38 @@ _SEASON_HINDI_NAMES: Final[dict[str, str]] = {
     "ZAID": "जायद",
 }
 
-ESCALATION_REASON_HINDI: Final[dict[str, str]] = {
-    "APPEAL": "अस्वीकृत दावे पर किसान अपील की पुनः समीक्षा।",
-    "DCS_PENDING": "इस भूमि का डिजिटल फसल सर्वेक्षण अभी लंबित है।",
-    "DCS_DISPUTED": "इस भूमि के फसल सर्वेक्षण रिकॉर्ड में विसंगति पाई गई है।",
-    "UNKNOWN_KHASRA": "खसरा / सर्वे नंबर दर्ज न होने के कारण राजस्व रिकॉर्ड से सत्यापन आवश्यक है।",
-    "VERIFICATION_NEEDED": "भूमि व फसल विवरण का अधिकारी द्वारा सत्यापन आवश्यक है।",
+ESCALATION_REASON_HINDI: Final[dict[EscalationReasonHint, str]] = {
+    EscalationReasonHint.APPEAL: "अस्वीकृत दावे पर किसान अपील की पुनः समीक्षा।",
+    EscalationReasonHint.DCS_PENDING: "इस भूमि का डिजिटल फसल सर्वेक्षण अभी लंबित है।",
+    EscalationReasonHint.DCS_DISPUTED: "इस भूमि के फसल सर्वेक्षण रिकॉर्ड में विसंगति पाई गई है।",
+    EscalationReasonHint.UNKNOWN_KHASRA: (
+        "खसरा / सर्वे नंबर दर्ज न होने के कारण राजस्व रिकॉर्ड से सत्यापन आवश्यक है।"
+    ),
+    EscalationReasonHint.MISSING_STATUTORY_PAYOUT_BASIS: (
+        "भूमि क्षेत्रफल या वैधानिक एसडीआरएफ राहत राशि रिकॉर्ड में उपलब्ध न होने के कारण "
+        "अधिकारी सत्यापन आवश्यक है।"
+    ),
+    EscalationReasonHint.VERIFICATION_NEEDED: ("भूमि व फसल विवरण का अधिकारी द्वारा सत्यापन आवश्यक है।"),
 }
 
-ESCALATION_REASON_ENGLISH: Final[dict[str, str]] = {
-    "APPEAL": "Citizen grievance appeal requesting officer re-verification",
-    "DCS_PENDING": "Digital Crop Survey verification is pending for this land record",
-    "DCS_DISPUTED": "Digital Crop Survey record for this land requires officer resolution",
-    "UNKNOWN_KHASRA": "Khasra or survey number not provided; revenue land record lookup required",
-    "VERIFICATION_NEEDED": "Manual verification of submitted land and crop details required",
+ESCALATION_REASON_ENGLISH: Final[dict[EscalationReasonHint, str]] = {
+    EscalationReasonHint.APPEAL: "Citizen grievance appeal requesting officer re-verification",
+    EscalationReasonHint.DCS_PENDING: (
+        "Digital Crop Survey verification is pending for this land record"
+    ),
+    EscalationReasonHint.DCS_DISPUTED: (
+        "Digital Crop Survey record for this land requires officer resolution"
+    ),
+    EscalationReasonHint.UNKNOWN_KHASRA: (
+        "Khasra or survey number not provided; revenue land record lookup required"
+    ),
+    EscalationReasonHint.MISSING_STATUTORY_PAYOUT_BASIS: (
+        "Statutory SDRF relief amount or verified land area is missing from cadastral records; "
+        "officer review required"
+    ),
+    EscalationReasonHint.VERIFICATION_NEEDED: (
+        "Manual verification of submitted land and crop details required"
+    ),
 }
 
 _REJECTION_REASON_ENGLISH: Final[dict[RejectionReasonCode, str]] = {
@@ -344,8 +368,8 @@ def format_spoken_reference_id(raw_reference_id: str | None) -> str:
     match = _REFERENCE_ID_PATTERN.search(cleaned)
     if match:
         year_part, number_part = match.groups()
-        spaced_digits = " ".join(number_part)
-        return f"{year_part}, {spaced_digits}"
+        spaced_characters = " ".join(character for character in number_part if character != "_")
+        return f"{year_part}, {spaced_characters}"
     return cleaned
 
 
@@ -457,10 +481,28 @@ def format_season_label(raw_season: str | None, *, is_hindi: bool) -> str:
     return f"{season_key.title()} {season_year}"
 
 
+def format_statutory_inr_value(
+    approved_amount: float | None,
+    *,
+    include_commas: bool = True,
+) -> str:
+    """Formats strictly positive statutory INR text, keeping exact 2 decimals on fractional INR."""
+    resolved_amount = resolve_statutory_sdrf_amount_inr(
+        explicit_relief_amount_inr=approved_amount,
+        land_area_hectares=None,
+    )
+    if resolved_amount is None:
+        return ""
+    if resolved_amount.is_integer():
+        whole_rupees = int(resolved_amount)
+        return f"{whole_rupees:,}" if include_commas else str(whole_rupees)
+    return f"{resolved_amount:,.2f}" if include_commas else f"{resolved_amount:.2f}"
+
+
 def format_inr_amount(approved_amount: float | None) -> str:
-    """Formats INR relief amount cleanly with comma separation."""
-    amount_inr = int(round(approved_amount or DEFAULT_APPROVAL_AMOUNT_INR))
-    return f"₹{amount_inr:,}"
+    """Formats strictly positive finite statutory INR relief amount, or empty string if absent."""
+    numeric_text = format_statutory_inr_value(approved_amount, include_commas=True)
+    return f"₹{numeric_text}" if numeric_text else ""
 
 
 def format_whatsapp_masked_mobile(masked_mobile: str | None) -> str:
@@ -484,19 +526,31 @@ def format_spoken_mobile_tail(masked_mobile: str | None) -> str:
     return " ".join(digits[-min_tail:])
 
 
+def resolve_escalation_reason_text(
+    reason_hint: EscalationReasonHint | str | None,
+    *,
+    is_hindi: bool,
+) -> str:
+    """Resolves a localized escalation reason phrase for a typed or string hint, or empty string."""
+    typed_hint = EscalationReasonHint.coerce(reason_hint)
+    if typed_hint is None:
+        return ""
+    reason_table = ESCALATION_REASON_HINDI if is_hindi else ESCALATION_REASON_ENGLISH
+    return reason_table.get(typed_hint, "")
+
+
 def format_escalation_reason_line(
     request: NotificationRequestPayload,
     *,
     is_hindi: bool,
 ) -> str:
     """Formats plain-language reason why the claim was routed for officer review."""
-    if not request.escalation_reason_hint:
+    reason_text = resolve_escalation_reason_text(request.escalation_reason_hint, is_hindi=is_hindi)
+    if not reason_text:
         return ""
     if is_hindi:
-        reason_hindi = ESCALATION_REASON_HINDI.get(request.escalation_reason_hint)
-        return f"• *जांच का कारण:* {reason_hindi}\n" if reason_hindi else ""
-    reason_english = ESCALATION_REASON_ENGLISH.get(request.escalation_reason_hint)
-    return f"• *Review Reason:* {reason_english}\n" if reason_english else ""
+        return f"• *जांच का कारण:* {reason_text}\n"
+    return f"• *Review Reason:* {reason_text}\n"
 
 
 def format_citizen_survey_number(raw_survey_number: str | None) -> str | None:

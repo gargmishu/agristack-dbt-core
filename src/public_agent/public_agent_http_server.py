@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import secrets
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -50,7 +49,6 @@ from src.data_models.caseworker import (
 )
 from src.data_models.common import (
     MAX_AUDIO_DURATION_SECONDS,
-    ApplicationIntent,
     ApplicationStatus,
     DomainEntityKey,
     EligibilityStatus,
@@ -64,8 +62,17 @@ from src.data_models.raw_ingress import (
     UssdIngressPayload,
     WhatsAppIngressPayload,
 )
-from src.domain.taxonomy import SDRF_IRRIGATED_RATE_PER_HA_INR, format_masked_farmer_id
-from src.errors import AudioPayloadTooLargeError, validation_exception_handler
+from src.domain.taxonomy import (
+    build_legacy_claim_id,
+    clean_optional_text,
+    generate_disbursement_txn_id,
+    normalize_required_claim_id,
+)
+from src.errors import (
+    AudioPayloadTooLargeError,
+    SessionOwnershipMismatchError,
+    validation_exception_handler,
+)
 from src.gateway import CarrierAuthValidator, PiiPurgeGuard
 from src.orchestrator import CaseManagementService, ClaimAdjudicator, ClaimOrchestrator
 from src.public_agent.http_observability import (
@@ -85,6 +92,7 @@ from src.public_agent.http_observability import (
     build_request_body_openapi_extra,
 )
 from src.public_agent.intake_entity_extractor import IntakeEntityExtractor
+from src.public_agent.officer_case_presenter import OfficerCasePresenter
 from src.public_agent.public_agent_api import PublicAgentApi, PublicAgentIntakeResult
 from src.public_agent.public_agent_sandbox_renderer import PublicAgentSandboxRenderer
 from src.public_agent.sandbox_audio_store import SandboxAudioStore
@@ -138,7 +146,6 @@ _AUDIT_HISTORY_PATH: Final[str] = "/v1/audit/history/{claim_id}"
 _SIGNATURE_HEADER_NAME: Final[str] = "X-Hub-Signature-256"
 _AUTHORIZATION_HEADER_NAME: Final[str] = "Authorization"
 _LANGUAGE_HEADER_NAME: Final[str] = "X-Language-Locale"
-_ATTEMPT_HEADER_NAME: Final[str] = "X-Attempt-Count"
 _REQUEST_ID_HEADER_NAME: Final[str] = "X-Request-ID"
 _MAX_REQUEST_ID_LENGTH: Final[int] = 128
 _UNMATCHED_ROUTE_LABEL: Final[str] = "unmatched"
@@ -192,6 +199,10 @@ class PublicAgentHttpServer:
                 else None
             ),
             ledger_persistence_service=self._ledger_persistence_service,
+        )
+        self._officer_case_presenter = OfficerCasePresenter(
+            ledger_persistence_service=self._ledger_persistence_service,
+            fake_registry_store=self._fake_registry_store,
         )
         self._bhashini_service: BhashiniService | None = bhashini_service
         self._sandbox_audio_store = sandbox_audio_store or SandboxAudioStore()
@@ -475,7 +486,7 @@ class PublicAgentHttpServer:
             return auth_error_response
 
         staged_cases = [
-            self._enrich_staged_case_for_officer_ui(case_item)
+            self._officer_case_presenter.present_staged_case(case_item).model_dump(mode="json")
             for case_item in self._case_management_service.list_staged_cases()
         ]
         return JSONResponse(
@@ -575,12 +586,24 @@ class PublicAgentHttpServer:
         if auth_error_response is not None:
             return auth_error_response
 
+        try:
+            normalized_claim_id = normalize_required_claim_id(claim_id)
+        except ValueError as validation_error:
+            reason_text = str(validation_error)
+            return self._build_problem_response(
+                http_status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                error_type="https://api.agristack.gov.in/errors/invalid-payload",
+                title="Invalid Claim Identifier",
+                detail=f"Path parameter {reason_text}",
+                invalid_params=[{"field": "claim_id", "reason": reason_text}],
+            )
+
         audit_history = self._ledger_persistence_service.fetch_governance_audit_history(
-            claim_id=claim_id
+            claim_id=normalized_claim_id
         )
         return JSONResponse(
             status_code=HTTPStatus.OK,
-            content={"claim_id": claim_id, "audit_history": audit_history},
+            content={"claim_id": normalized_claim_id, "audit_history": audit_history},
         )
 
     async def _handle_debug_records(self, incoming_request: Request) -> JSONResponse:
@@ -938,16 +961,18 @@ class PublicAgentHttpServer:
     ) -> JSONResponse:
         """Runs the Layer 2-4 intake pipeline and maps security errors to RFC 7807 responses."""
         language_locale = self._resolve_language_locale(incoming_request, validated_payload)
-        attempt_count = self._resolve_attempt_count(
-            incoming_request=incoming_request,
-            session_id=str(validated_payload.session_id),
-        )
 
         try:
             intake_result = await self._public_agent_api.process_raw_ingress(
                 raw_payload=validated_payload,
                 language_locale=language_locale,
-                attempt_count=attempt_count,
+            )
+        except SessionOwnershipMismatchError as ownership_error:
+            return self._build_problem_response(
+                http_status=HTTPStatus.FORBIDDEN,
+                error_type="https://api.agristack.gov.in/errors/session-ownership-mismatch",
+                title="Session Ownership Mismatch",
+                detail=str(ownership_error),
             )
         except PermissionError as rate_limit_error:
             return self._build_problem_response(
@@ -1082,35 +1107,35 @@ class PublicAgentHttpServer:
         disbursement_status: str | None = None
         if review_outcome.governance_action == GovernanceAction.MANUAL_APPROVE:
             eligibility_status = EligibilityStatus.ELIGIBLE
-            disbursement_txn_id = f"TXN-2026-{secrets.randbelow(900000) + 100000:06d}"
+            disbursement_txn_id = generate_disbursement_txn_id(review_outcome.reviewed_at)
             disbursement_status = "PENDING"
         if review_outcome.governance_action == GovernanceAction.MANUAL_REJECT:
             eligibility_status = EligibilityStatus.INELIGIBLE
 
-        metadata: dict[str, object] = {
-            "reviewer_id": review_outcome.reviewer_id,
-            "escalation_case_id": review_outcome.escalation_case_id,
-            "review_notes": review_outcome.review_notes,
-            "active_season": get_active_crop_season(review_outcome.reviewed_at),
-        }
-        entity_metadata_map = (
-            (DomainEntityKey.DISTRICT, "verified_district"),
-            (DomainEntityKey.CROP_NAME, "verified_crop_name"),
-            (DomainEntityKey.SURVEY_NUMBER, "verified_survey_number"),
+        existing_claim = self._ledger_persistence_service.fetch_claim_for_ticket(
+            claim_id=staged_case.claim_id,
+            session_id=str(staged_case.session_id),
+            tokenized_identity_hash=staged_case.tokenized_citizen_id,
         )
-        for entity_key, metadata_key in entity_metadata_map:
-            raw_entity = staged_case.extracted_entities.get(entity_key)
-            if raw_entity is not None and str(raw_entity).strip():
-                metadata[metadata_key] = str(raw_entity).strip()
-        if disbursement_txn_id is not None:
-            metadata["disbursement_txn_id"] = disbursement_txn_id
-        if review_outcome.approved_amount is not None:
-            metadata["approval_amount"] = review_outcome.approved_amount
-        if review_outcome.rejection_reason is not None:
-            metadata["rejection_reason"] = str(review_outcome.rejection_reason)
+        raw_existing_metadata = (
+            existing_claim.get("governance_metadata") if existing_claim is not None else None
+        )
+        metadata = self._merge_caseworker_review_metadata(
+            raw_existing_metadata=raw_existing_metadata,
+            staged_case=staged_case,
+            review_outcome=review_outcome,
+            disbursement_txn_id=disbursement_txn_id,
+        )
 
+        # Fallback to linked claim_id or legacy claim-{session_id} only for upgraded rows where
+        # caseworker_review_queue.claim_id was not populated before UUID4 claim IDs.
+        resolved_claim_id = (
+            staged_case.claim_id
+            or (str(existing_claim["claim_id"]) if existing_claim is not None else None)
+            or build_legacy_claim_id(staged_case.session_id)
+        )
         self._ledger_persistence_service.record_governance_decision(
-            claim_id=f"claim-{staged_case.session_id}",
+            claim_id=resolved_claim_id,
             session_id=staged_case.session_id,
             payload_id=staged_case.payload_id,
             tokenized_identity_hash=staged_case.tokenized_citizen_id,
@@ -1123,66 +1148,43 @@ class PublicAgentHttpServer:
         )
         return disbursement_txn_id
 
-    def _enrich_staged_case_for_officer_ui(
-        self,
-        case_item: CaseworkerCaseReviewPayload,
+    @staticmethod
+    def _merge_caseworker_review_metadata(
+        *,
+        raw_existing_metadata: object,
+        staged_case: CaseworkerCaseReviewPayload,
+        review_outcome: CaseworkerReviewOutcomePayload,
+        disbursement_txn_id: str | None,
     ) -> dict[str, object]:
-        """Adds non-PII parcel evidence & statutory SDRF payout metadata from ledger/registry."""
-        serialized: dict[str, object] = case_item.model_dump(mode="json")
-        reason_labels: dict[str, str] = {
-            "POLICY_REVIEW_REQUIRED": "Officer Verification Required",
-            "MISSING_MANDATORY_ENTITIES": "Missing Land/Crop Details",
-            "LOW_AI_CONFIDENCE": "Low Extraction Confidence",
-            "ADVERSARIAL_ATTEMPT_FLAGGED": "Security Firewall Review",
-            "SYSTEM_ERROR": "System Verification Hold",
-        }
-        raw_reason = str(serialized.get("escalation_reason", ""))
-        review_reason_label = reason_labels.get(raw_reason, raw_reason.replace("_", " ").title())
-        if case_item.application_intent == ApplicationIntent.SUBMIT_APPEAL:
-            review_reason_label = "Citizen Grievance Appeal"
-
-        verified_village: str | None = None
-        verified_land_area_ha: float | None = None
-        estimated_sdrf_amount_inr: float = SDRF_IRRIGATED_RATE_PER_HA_INR
-
-        latest_claim = self._ledger_persistence_service.fetch_latest_citizen_claim(
-            case_item.tokenized_citizen_id
+        """Merges officer review fields onto persisted cadastral/SDRF metadata without wiping it."""
+        # Preserve persisted cadastral evidence, SDRF rate/bounds flags, DCS status, and
+        # verification checks across officer REQUEST_MORE_INFO / MANUAL_APPROVE / MANUAL_REJECT
+        # updates rather than overwriting governance_metadata with a sparse review-only dict.
+        metadata: dict[str, object] = (
+            dict(raw_existing_metadata) if isinstance(raw_existing_metadata, dict) else {}
         )
-        raw_metadata = latest_claim.get("governance_metadata") if latest_claim else None
-        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-
-        stored_village = metadata.get("verified_village")
-        if stored_village is not None and str(stored_village).strip():
-            verified_village = str(stored_village).strip()
-
-        stored_area = metadata.get("verified_land_area_ha")
-        if isinstance(stored_area, (int, float)) and not isinstance(stored_area, bool):
-            verified_land_area_ha = float(stored_area)
-            estimated_sdrf_amount_inr = round(
-                verified_land_area_ha * SDRF_IRRIGATED_RATE_PER_HA_INR, 2
-            )
-
-        raw_survey = case_item.extracted_entities.get(DomainEntityKey.SURVEY_NUMBER)
-        if verified_village is None and self._fake_registry_store is not None and raw_survey:
-            fake_parcel = self._fake_registry_store.lookup_parcel(str(raw_survey))
-            if fake_parcel is not None:
-                verified_village = f"{fake_parcel.village} ({fake_parcel.taluka})"
-                verified_land_area_ha = fake_parcel.land_area_hectares
-                estimated_sdrf_amount_inr = fake_parcel.sdrf_relief_amount_inr
-
-        escalation_hint = str(metadata.get("escalation_reason_hint") or "").strip().upper()
-        crop_status = str(metadata.get("crop_verification_status") or "").strip().upper()
-        if escalation_hint == "DCS_PENDING" or crop_status == "PENDING_SURVEY":
-            review_reason_label = "Digital Crop Survey Pending"
-        elif escalation_hint == "DCS_DISPUTED" or crop_status == "DISPUTED":
-            review_reason_label = "Digital Crop Survey Disputed"
-
-        serialized["masked_farmer_id"] = format_masked_farmer_id(case_item.tokenized_citizen_id)
-        serialized["verified_village"] = verified_village
-        serialized["verified_land_area_ha"] = verified_land_area_ha
-        serialized["estimated_sdrf_amount_inr"] = estimated_sdrf_amount_inr
-        serialized["review_reason_label"] = review_reason_label
-        return serialized
+        metadata["reviewer_id"] = review_outcome.reviewer_id
+        metadata["escalation_case_id"] = review_outcome.escalation_case_id
+        metadata["review_notes"] = review_outcome.review_notes
+        if clean_optional_text(metadata.get("active_season")) is None:
+            metadata["active_season"] = get_active_crop_season(review_outcome.reviewed_at)
+        for entity_key, metadata_key in (
+            (DomainEntityKey.DISTRICT, "verified_district"),
+            (DomainEntityKey.CROP_NAME, "verified_crop_name"),
+            (DomainEntityKey.SURVEY_NUMBER, "verified_survey_number"),
+        ):
+            if clean_optional_text(metadata.get(metadata_key)) is not None:
+                continue
+            cleaned_entity = clean_optional_text(staged_case.extracted_entities.get(entity_key))
+            if cleaned_entity is not None:
+                metadata[metadata_key] = cleaned_entity
+        if disbursement_txn_id is not None:
+            metadata["disbursement_txn_id"] = disbursement_txn_id
+        if review_outcome.approved_amount is not None:
+            metadata["approval_amount"] = review_outcome.approved_amount
+        if review_outcome.rejection_reason is not None:
+            metadata["rejection_reason"] = str(review_outcome.rejection_reason)
+        return metadata
 
     @classmethod
     def _handle_malformed_json_exception(
@@ -1236,17 +1238,6 @@ class PublicAgentHttpServer:
                 return LanguageLocale.HINDI
         return resolved
 
-    def _resolve_attempt_count(self, incoming_request: Request, session_id: str) -> int:
-        """Resolves attempt count from X-Attempt-Count header or session extraction history."""
-        raw_attempt = incoming_request.headers.get(_ATTEMPT_HEADER_NAME)
-        if raw_attempt is None:
-            return self._ledger_persistence_service.fetch_next_attempt_count(session_id)
-        try:
-            parsed_attempt = int(raw_attempt.strip())
-        except ValueError:
-            return 1
-        return max(1, parsed_attempt)
-
     @staticmethod
     def _serialize_intake_result(intake_result: PublicAgentIntakeResult) -> dict[str, object]:
         """Serializes PublicAgentIntakeResult into a JSON-compatible dictionary."""
@@ -1263,6 +1254,7 @@ class PublicAgentHttpServer:
         )
         return {
             "session_id": intake_result.session_id,
+            "claim_id": orchestration_outcome.claim_id,
             "channel_type": intake_result.channel_type,
             "tokenized_citizen_id": intake_result.intake_payload.tokenized_citizen_id,
             "detected_threat_category": intake_result.intake_payload.detected_threat_category,
@@ -1357,16 +1349,21 @@ class PublicAgentHttpServer:
         error_type: str,
         title: str,
         detail: str,
+        *,
+        invalid_params: list[dict[str, str]] | None = None,
     ) -> JSONResponse:
         """Constructs a standardized RFC 7807 Problem Details JSONResponse."""
+        content: dict[str, object] = {
+            "type": error_type,
+            "title": title,
+            "status": int(http_status),
+            "detail": detail,
+        }
+        if invalid_params is not None:
+            content["invalid_params"] = invalid_params
         return JSONResponse(
             status_code=http_status,
-            content={
-                "type": error_type,
-                "title": title,
-                "status": int(http_status),
-                "detail": detail,
-            },
+            content=content,
         )
 
 

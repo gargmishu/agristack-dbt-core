@@ -5,11 +5,13 @@ from typing import Final
 
 from src.errors.service_errors import (
     AudioPayloadTooLargeError,
+    DuplicateApprovedClaimError,
     ServiceAuthenticationError,
     ServiceConfigurationError,
     ServiceIntegrationError,
     ServiceRequestPayloadError,
     ServiceUnavailableError,
+    SessionOwnershipMismatchError,
 )
 
 _SAMPLE_ACTUAL_AUDIO_BYTES: Final[int] = 6 * 1024 * 1024
@@ -105,3 +107,21 @@ def test_audio_payload_too_large_error_rfc7807_problem_details() -> None:
     assert details["actual_bytes"] == _SAMPLE_ACTUAL_AUDIO_BYTES
     assert details["max_bytes"] == _SAMPLE_MAX_AUDIO_BYTES
     assert details["retryable"] is False
+
+
+def test_session_ownership_mismatch_and_duplicate_approved_claim_errors() -> None:
+    """Verifies ledger integrity exception hierarchies and structured attributes."""
+    ownership_error = SessionOwnershipMismatchError("Session bound to another citizen.")
+    duplicate_error = DuplicateApprovedClaimError(
+        "Duplicate active season claim.",
+        claim_id="claim-11112222_33334444_55556666_77778888",
+        active_season="KHARIF-2026",
+        conflict_scope="duplicate_parcel_season",
+    )
+
+    assert isinstance(ownership_error, PermissionError)
+    assert str(ownership_error) == "Session bound to another citizen."
+    assert isinstance(duplicate_error, RuntimeError)
+    assert duplicate_error.claim_id == "claim-11112222_33334444_55556666_77778888"
+    assert duplicate_error.active_season == "KHARIF-2026"
+    assert duplicate_error.conflict_scope == "duplicate_parcel_season"

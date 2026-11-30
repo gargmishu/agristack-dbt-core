@@ -13,7 +13,13 @@ from typing import Annotated, Final
 from pydantic import AfterValidator, BeforeValidator, Field
 
 from src.data_models.common.enums import DomainEntityKey
-from src.domain.taxonomy import CROP_SEASON_REGEX
+from src.domain.taxonomy import (
+    CROP_SEASON_REGEX,
+    MAX_LAND_AREA_HECTARES,
+    MAX_SDRF_APPROVAL_AMOUNT_INR,
+    MAX_SDRF_RATE_PER_HA_INR,
+    normalize_required_claim_id,
+)
 
 __all__ = [
     "MAX_AUDIO_DURATION_SECONDS",
@@ -23,6 +29,7 @@ __all__ = [
     "AiConfidenceScore",
     "AudioDurationSeconds",
     "ChannelMessageId",
+    "ClaimId",
     "CropSeason",
     "DisbursementTxnId",
     "DomainEntities",
@@ -37,18 +44,26 @@ __all__ = [
     "UnprocessedInputContent",
     "UtcTimestamp",
     "VerifiedLandAreaHectares",
+    "validate_claim_id",
     "validate_domain_entities_scalars",
+    "validate_non_boolean_numeric",
     "validate_utc_freshness",
 ]
 
-# Statutory upper bounds preventing non-finite or overflow values on financial/land fields.
+# Audio duration ceiling (10 minutes) preventing ASR OOM and SLM context truncation.
 MAX_AUDIO_DURATION_SECONDS: Final[int] = 600
-MAX_SDRF_APPROVAL_AMOUNT_INR: Final[float] = 1_000_000.0
-MAX_LAND_AREA_HECTARES: Final[float] = 500.0
-MAX_SDRF_RATE_PER_HA_INR: Final[float] = 100_000.0
+
+
+def validate_non_boolean_numeric(raw_value: object) -> object:
+    """Rejects JSON/Python booleans before Pydantic int/float coercion on numeric fields."""
+    if isinstance(raw_value, bool):
+        raise ValueError("Constrained numeric fields cannot accept boolean values.")
+    return raw_value
+
 
 SdrfApprovalAmountInr = Annotated[
     float,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         ge=0.0,
         le=MAX_SDRF_APPROVAL_AMOUNT_INR,
@@ -57,6 +72,7 @@ SdrfApprovalAmountInr = Annotated[
 ]
 PositiveSdrfAmountInr = Annotated[
     float,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         gt=0.0,
         le=MAX_SDRF_APPROVAL_AMOUNT_INR,
@@ -65,6 +81,7 @@ PositiveSdrfAmountInr = Annotated[
 ]
 VerifiedLandAreaHectares = Annotated[
     float,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         gt=0.0,
         le=MAX_LAND_AREA_HECTARES,
@@ -73,6 +90,7 @@ VerifiedLandAreaHectares = Annotated[
 ]
 SdrfRatePerHectareInr = Annotated[
     float,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         gt=0.0,
         le=MAX_SDRF_RATE_PER_HA_INR,
@@ -127,6 +145,7 @@ HmacCitizenToken = Annotated[
         pattern=r"^[a-fA-F0-9]{64}$",
         description="Zero-PII SHA-256 HMAC citizen identity token (exact 64-char hex string)",
     ),
+    AfterValidator(str.lower),
 ]
 
 EscalationCaseId = Annotated[
@@ -134,8 +153,32 @@ EscalationCaseId = Annotated[
     Field(
         min_length=16,
         max_length=64,
-        pattern=r"^\w+-CASE-\d{4}-\d{6,}$",
-        description="Incident ticket ID pattern (e.g. SPP-CASE-2026-981245)",
+        pattern=r"^\w+-CASE-\d{4}-[A-Za-z0-9_]{6,}$",
+        description=(
+            "Incident ticket ID pattern (e.g. SPP-CASE-2026-C1A2B3C4D_5E6F7890 "
+            "or legacy numeric SPP-CASE-2026-981245)"
+        ),
+    ),
+]
+
+
+def validate_claim_id(raw_value: object) -> object:
+    """Normalizes ClaimId strings and rejects ASCII control bytes before Pydantic str stripping."""
+    if not isinstance(raw_value, str):
+        return raw_value
+    return normalize_required_claim_id(raw_value)
+
+
+ClaimId = Annotated[
+    str,
+    BeforeValidator(validate_claim_id),
+    Field(
+        min_length=8,
+        max_length=128,
+        description=(
+            "Immutable governance ledger claim identifier "
+            "(e.g. claim-a1b2c3d4_e5f60718_293a4b5c_6d7e8f9a)"
+        ),
     ),
 ]
 
@@ -177,6 +220,7 @@ UnprocessedInputContent = Annotated[
 #   on SLM workers.
 AudioDurationSeconds = Annotated[
     int,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         ge=1,
         le=MAX_AUDIO_DURATION_SECONDS,
@@ -186,6 +230,7 @@ AudioDurationSeconds = Annotated[
 
 AiConfidenceScore = Annotated[
     float,
+    BeforeValidator(validate_non_boolean_numeric),
     Field(
         ge=0.0,
         le=1.0,

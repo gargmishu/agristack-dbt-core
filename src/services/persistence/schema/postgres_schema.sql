@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS session_telemetry_log (
     session_status TEXT NOT NULL
         CHECK (session_status IN ('ACTIVE', 'PENDING', 'COMPLETED', 'ABANDONED', 'TIMEOUT')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    completed_at TIMESTAMPTZ
+    completed_at TIMESTAMPTZ,
+    CONSTRAINT uq_session_telemetry_owner UNIQUE (session_id, tokenized_phone_hash)
 );
 
 CREATE TABLE IF NOT EXISTS session_extraction_details (
@@ -110,9 +111,10 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger (
     )
 );
 
--- Gate promoted column additions + legacy metadata backfills so each runs strictly ONCE on
--- pre-W1-P1 upgrades (before partial UNIQUE indexes and before trg_audit_governance_ledger_update
--- watches disbursement_txn_id), never scanning or emitting synthetic audit rows on restarts.
+-- Gate promoted column additions + initial legacy metadata backfills so each runs strictly ONCE
+-- on schema upgrades (before partial UNIQUE indexes and before trg_audit_governance_ledger_update
+-- watches disbursement_txn_id), followed by an idempotent zero-write steady-state normalization
+-- pass that performs zero updates and emits zero synthetic audit rows on already-normalized DBs.
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -178,19 +180,50 @@ BEGIN
         ALTER TABLE application_governance_ledger
             ADD COLUMN canonical_survey_number VARCHAR(128);
         UPDATE application_governance_ledger
-        SET canonical_survey_number = CASE UPPER(TRIM(governance_metadata->>'verified_survey_number'))
-            WHEN 'LAND-REC-1002' THEN '124/2A'
-            WHEN 'LAND-REC-2004' THEN '45/1B'
-            WHEN 'LAND-REC-2088' THEN '88/3A'
-            WHEN 'LAND-REC-2202' THEN '202/1B'
-            WHEN 'LAND-REC-3006' THEN '99/4C'
-            WHEN 'LAND-REC-4008' THEN '104/2'
-            ELSE UPPER(TRIM(governance_metadata->>'verified_survey_number'))
-        END
+        SET canonical_survey_number = TRIM(governance_metadata->>'verified_survey_number')
         WHERE canonical_survey_number IS NULL
           AND governance_metadata ? 'verified_survey_number'
           AND length(trim(governance_metadata->>'verified_survey_number')) BETWEEN 1 AND 128;
     END IF;
+
+    -- Single-source idempotent normalization for legacy LAND-REC-* keys, mixed-case values,
+    -- empty/whitespace strings, and Devanagari digits via two-stage CTE + IS DISTINCT FROM so
+    -- steady-state restarts perform zero no-op writes while uq_approved_parcel_season blocks
+    -- cross-script duplicates.
+    WITH cleaned_surveys AS (
+        SELECT
+            claim_id,
+            UPPER(
+                BTRIM(
+                    translate(canonical_survey_number, '०१२३४५६७८९', '0123456789'),
+                    E' \t\n\r'
+                )
+            ) AS cleaned_survey
+        FROM application_governance_ledger
+        WHERE canonical_survey_number IS NOT NULL
+    ),
+    normalized_surveys AS (
+        SELECT
+            claim_id,
+            NULLIF(
+                CASE cleaned_survey
+                    WHEN 'LAND-REC-1002' THEN '124/2A'
+                    WHEN 'LAND-REC-2004' THEN '45/1B'
+                    WHEN 'LAND-REC-2088' THEN '88/3A'
+                    WHEN 'LAND-REC-2202' THEN '202/1B'
+                    WHEN 'LAND-REC-3006' THEN '99/4C'
+                    WHEN 'LAND-REC-4008' THEN '104/2'
+                    ELSE cleaned_survey
+                END,
+                ''
+            ) AS next_survey
+        FROM cleaned_surveys
+    )
+    UPDATE application_governance_ledger AS ledger
+    SET canonical_survey_number = normalized_surveys.next_survey
+    FROM normalized_surveys
+    WHERE ledger.claim_id = normalized_surveys.claim_id
+      AND ledger.canonical_survey_number IS DISTINCT FROM normalized_surveys.next_survey;
 END
 $$;
 
@@ -221,7 +254,7 @@ ALTER TABLE application_governance_ledger_history
 ALTER TABLE application_governance_ledger_history
     ALTER COLUMN actor_id TYPE VARCHAR(128);
 
--- Idempotent constraint upgrades for existing pre-W1-P1 PostgreSQL deployments.
+-- Idempotent constraint upgrades for existing legacy PostgreSQL deployments.
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -263,9 +296,7 @@ $$;
 CREATE TABLE IF NOT EXISTS caseworker_review_queue (
     escalation_case_id TEXT PRIMARY KEY,
     claim_id VARCHAR(128),
-    -- Foreign key to session_telemetry_log(session_id) is deferred to W1-P2 once
-    -- ClaimOrchestrator persists turns atomically before staging tickets.
-    session_id TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES session_telemetry_log(session_id),
     payload_id TEXT NOT NULL,
     tokenized_citizen_id VARCHAR(64) NOT NULL CHECK (length(tokenized_citizen_id) = 64),
     case_status TEXT NOT NULL
@@ -278,6 +309,90 @@ CREATE TABLE IF NOT EXISTS caseworker_review_queue (
 
 ALTER TABLE caseworker_review_queue
     ADD COLUMN IF NOT EXISTS claim_id VARCHAR(128);
+
+-- Use NOT VALID on upgrade so legacy tickets/claims predating FK-ordered atomic writes do not
+-- fail deployment while strictly enforcing composite session-owner FKs on all new writes.
+-- Chesterton's Fence: Composite (session_id, owner_token) FKs close the PostgreSQL MVCC snapshot
+-- split between INSERT ... SELECT ... WHERE NOT EXISTS and AFTER INSERT RI_FKey_check_ins across
+-- READ COMMITTED, REPEATABLE READ, and SERIALIZABLE isolation levels, while ON UPDATE CASCADE
+-- keeps legacy mixed-case HMAC lowercase normalization non-breaking (and
+-- trg_audit_governance_ledger_update does not watch tokenized_identity_hash, so zero synthetic
+-- CAG history rows are emitted). Also normalize legacy blank/padded ticket claim_id values.
+DO $$
+BEGIN
+    UPDATE session_telemetry_log
+    SET tokenized_phone_hash = LOWER(tokenized_phone_hash)
+    WHERE tokenized_phone_hash <> LOWER(tokenized_phone_hash);
+
+    UPDATE application_governance_ledger
+    SET tokenized_identity_hash = LOWER(tokenized_identity_hash)
+    WHERE tokenized_identity_hash <> LOWER(tokenized_identity_hash);
+
+    UPDATE caseworker_review_queue
+    SET tokenized_citizen_id = LOWER(tokenized_citizen_id)
+    WHERE tokenized_citizen_id <> LOWER(tokenized_citizen_id);
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'session_telemetry_log'::regclass
+          AND contype = 'u'
+          AND conname = 'uq_session_telemetry_owner'
+    ) THEN
+        ALTER TABLE session_telemetry_log
+            ADD CONSTRAINT uq_session_telemetry_owner
+            UNIQUE (session_id, tokenized_phone_hash);
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'caseworker_review_queue'::regclass
+          AND contype = 'f'
+          AND conname = 'caseworker_review_queue_session_id_fkey'
+    ) THEN
+        ALTER TABLE caseworker_review_queue
+            ADD CONSTRAINT caseworker_review_queue_session_id_fkey
+            FOREIGN KEY (session_id)
+            REFERENCES session_telemetry_log(session_id)
+            NOT VALID;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'caseworker_review_queue'::regclass
+          AND contype = 'f'
+          AND conname = 'caseworker_review_queue_session_owner_fkey'
+    ) THEN
+        ALTER TABLE caseworker_review_queue
+            ADD CONSTRAINT caseworker_review_queue_session_owner_fkey
+            FOREIGN KEY (session_id, tokenized_citizen_id)
+            REFERENCES session_telemetry_log(session_id, tokenized_phone_hash)
+            ON UPDATE CASCADE
+            NOT VALID;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'application_governance_ledger'::regclass
+          AND contype = 'f'
+          AND conname = 'application_governance_ledger_session_owner_fkey'
+    ) THEN
+        ALTER TABLE application_governance_ledger
+            ADD CONSTRAINT application_governance_ledger_session_owner_fkey
+            FOREIGN KEY (session_id, tokenized_identity_hash)
+            REFERENCES session_telemetry_log(session_id, tokenized_phone_hash)
+            ON UPDATE CASCADE
+            NOT VALID;
+    END IF;
+
+    -- Chesterton's Fence: Bare BTRIM(col) strips only ASCII space (0x20), and `<>` skips
+    -- blank rows because NULLIF(..., '') evaluates to NULL under three-valued logic. Use
+    -- \u000B (never \v, which PostgreSQL E'...' treats as literal 'v') and IS DISTINCT FROM.
+    UPDATE caseworker_review_queue
+    SET claim_id = NULLIF(BTRIM(claim_id, E' \t\n\u000B\f\r\u00A0'), '')
+    WHERE claim_id IS NOT NULL
+      AND claim_id IS DISTINCT FROM NULLIF(BTRIM(claim_id, E' \t\n\u000B\f\r\u00A0'), '');
+END
+$$;
 
 -- ==============================================================================
 -- 2. INDEXES (Idempotent Operational, Analytical & Anti-Double-Dipping Indexes)
@@ -418,6 +533,25 @@ CREATE OR REPLACE TRIGGER trg_prevent_governance_ledger_delete
     FOR EACH ROW
     EXECUTE FUNCTION prevent_governance_ledger_delete();
 
+CREATE OR REPLACE FUNCTION prevent_approved_claim_downgrade()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'Terminal APPROVED governance claims cannot be downgraded.';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER trg_prevent_approved_claim_downgrade
+    BEFORE UPDATE OF application_status, governance_action ON application_governance_ledger
+    FOR EACH ROW
+    WHEN (
+        OLD.application_status = 'APPROVED'
+        AND (
+            NEW.application_status IS DISTINCT FROM 'APPROVED'
+            OR NEW.governance_action NOT IN ('AUTO_APPROVE', 'AUTOMATED_PAYOUT', 'MANUAL_APPROVE')
+        )
+    )
+    EXECUTE FUNCTION prevent_approved_claim_downgrade();
+
 -- ==============================================================================
 -- 4. DEDUPLICATION & ANALYTICAL VIEWS
 -- ==============================================================================
@@ -489,7 +623,15 @@ ranked_ledger AS (
         crop_verification_source,
         ROW_NUMBER() OVER (
             PARTITION BY session_id
-            ORDER BY claim_id DESC
+            ORDER BY
+                CASE application_status
+                    WHEN 'APPROVED' THEN 0
+                    WHEN 'UNDER_REVIEW' THEN 1
+                    WHEN 'INFO_REQUESTED' THEN 1
+                    ELSE 2
+                END ASC,
+                evaluated_at DESC,
+                claim_id DESC
         ) AS ledger_rank
     FROM staging_flattened_governance_ledger
 ),

@@ -23,12 +23,16 @@ from src.data_models.caseworker import (
     CaseworkerReviewOutcomePayload,
     CitizenClarificationPayload,
 )
-from src.data_models.common import ApplicationStatus, GovernanceAction
+from src.data_models.common import ApplicationStatus, ClaimId, GovernanceAction
 from src.services.dpi import (
     BeneficiaryRegistryService,
     create_beneficiary_registry_service,
 )
-from src.services.persistence import CaseworkerTicketRow, LedgerPersistenceService
+from src.services.persistence import (
+    CaseworkerTicketRow,
+    LedgerPersistenceService,
+    SessionOwnershipMismatchError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,14 +70,50 @@ class CaseManagementService:
         self._case_statuses: dict[str, ApplicationStatus] = {}
         self._review_audit_log: dict[str, list[CaseworkerReviewOutcomePayload]] = {}
 
+    def prepare_new_ticket_row(
+        self,
+        case_review: CaseworkerCaseReviewPayload,
+    ) -> CaseworkerTicketRow:
+        """Serializes a newly minted escalation ticket for atomic persistence without DB lookup."""
+        return self._build_ticket_row(
+            case_review=case_review,
+            case_status=ApplicationStatus.UNDER_REVIEW,
+            audit_entries=[],
+        )
+
+    def mirror_committed_ticket_in_memory(
+        self,
+        *,
+        case_review: CaseworkerCaseReviewPayload,
+        canonical_case_id: str | None,
+        canonical_claim_id: str | None,
+    ) -> None:
+        """Mirrors an atomically committed ticket into RAM when running without persistence.
+
+        Never overwrites an already-tracked ticket or open session ticket, and enforces the same
+        cross-citizen session/ticket ownership invariants as `stage_or_reuse_incident_ticket`.
+        """
+        if self._persistence is not None:
+            return
+        updates: dict[str, object] = {}
+        if canonical_case_id is not None and canonical_case_id != case_review.escalation_case_id:
+            updates["escalation_case_id"] = canonical_case_id
+        if canonical_claim_id is not None and canonical_claim_id != case_review.claim_id:
+            updates["claim_id"] = canonical_claim_id
+        mirrored_payload = case_review.model_copy(update=updates) if updates else case_review
+        if self._resolve_in_memory_existing_ticket_id(mirrored_payload) is not None:
+            return
+        self._stage_in_memory_ticket(mirrored_payload)
+
     async def stage_or_reuse_incident_ticket(
         self, case_review: CaseworkerCaseReviewPayload
     ) -> tuple[bool, str]:
         """Stages a ticket or returns `(False, existing_case_id)` if already staged or open.
 
         Enforces the single-open-ticket-per-session invariant uniformly across relational and
-        in-memory modes, preserves existing tickets already beyond `UNDER_REVIEW`, and hydrates
-        durable officer audit entries from persistence before any write.
+        in-memory modes, preserves any existing ticket on same-ID replay without clobbering
+        officer review audit or clarification history, and hydrates durable officer audit entries
+        from persistence before any write.
         """
         logger.info(
             "Staging incident review ticket=%s session=%s reason=%s",
@@ -98,34 +138,20 @@ class CaseManagementService:
                 )
             return was_staged, canonical_case_id
 
-        existing_same_status = self._case_statuses.get(case_review.escalation_case_id)
-        if (
-            existing_same_status is not None
-            and existing_same_status != ApplicationStatus.UNDER_REVIEW
-        ):
-            logger.info(
-                "Ticket=%s already in status=%s; preserving existing ticket without overwriting.",
-                case_review.escalation_case_id,
-                existing_same_status,
-            )
-            return False, case_review.escalation_case_id
+        reused_case_id = self._resolve_in_memory_existing_ticket_id(case_review)
+        if reused_case_id is not None:
+            return False, reused_case_id
 
-        existing_open_case_id = self.get_open_ticket_id_for_session(str(case_review.session_id))
-        if (
-            existing_open_case_id is not None
-            and existing_open_case_id != case_review.escalation_case_id
-        ):
-            logger.info(
-                "Session=%s already has open officer ticket=%s; preserving existing ticket.",
-                case_review.session_id,
-                existing_open_case_id,
-            )
-            return False, existing_open_case_id
-
-        self._staged_cases[case_review.escalation_case_id] = case_review
-        self._case_records[case_review.escalation_case_id] = case_review
-        self._case_statuses[case_review.escalation_case_id] = ApplicationStatus.UNDER_REVIEW
+        self._stage_in_memory_ticket(case_review)
         return True, case_review.escalation_case_id
+
+    def get_case_claim_id(self, escalation_case_id: str) -> ClaimId | None:
+        """Returns the linked governance claim_id for any tracked ticket regardless of status."""
+        if self._persistence is not None:
+            loaded = self._hydrate_case_from_db(escalation_case_id)
+            return loaded[0].claim_id if loaded is not None else None
+        existing_record = self._case_records.get(escalation_case_id)
+        return existing_record.claim_id if existing_record is not None else None
 
     def get_open_ticket_id_for_session(self, session_id: str) -> str | None:
         """Returns the escalation_case_id of an open ticket for session_id, if one exists."""
@@ -172,6 +198,7 @@ class CaseManagementService:
                 self._deserialize_case_payload(
                     row["case_payload_json"],
                     tokenized_citizen_id=str(row["tokenized_citizen_id"]),
+                    claim_id=str(row["claim_id"]) if row.get("claim_id") is not None else None,
                 )
                 for row in rows
             ]
@@ -292,7 +319,8 @@ class CaseManagementService:
         and transitions the case back into the review queue for caseworker adjudication.
 
         Args:
-            escalation_case_id: Incident ticket ID (SPP-CASE-YYYY-XXXXXX).
+            escalation_case_id: Incident ticket ID (`SPP-CASE-YYYY-C<8hex>_<8hex>`, or legacy
+                numeric `SPP-CASE-YYYY-XXXXXX`).
             citizen_clarification_text: Citizen text reply provided over conversational
             channel.
 
@@ -369,6 +397,7 @@ class CaseManagementService:
         serialized_audit = json.dumps([entry.model_dump(mode="json") for entry in audit_entries])
         return CaseworkerTicketRow(
             escalation_case_id=case_review.escalation_case_id,
+            claim_id=case_review.claim_id,
             session_id=str(case_review.session_id),
             payload_id=case_review.payload_id,
             tokenized_citizen_id=case_review.tokenized_citizen_id,
@@ -415,6 +444,7 @@ class CaseManagementService:
         case_payload = self._deserialize_case_payload(
             row["case_payload_json"],
             tokenized_citizen_id=str(row["tokenized_citizen_id"]),
+            claim_id=str(row["claim_id"]) if row.get("claim_id") is not None else None,
         )
         case_status = ApplicationStatus(str(row["case_status"]).strip().upper())
         audit_entries = self._deserialize_audit_entries(row["review_audit_json"])
@@ -425,11 +455,17 @@ class CaseManagementService:
         raw_payload: object,
         *,
         tokenized_citizen_id: str | None = None,
+        claim_id: str | None = None,
     ) -> CaseworkerCaseReviewPayload:
         """Deserializes JSON string or dict into CaseworkerCaseReviewPayload."""
         parsed: object = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
-        if isinstance(parsed, dict) and tokenized_citizen_id is not None:
-            parsed = {**parsed, "tokenized_citizen_id": tokenized_citizen_id}
+        if isinstance(parsed, dict):
+            hydrated = dict(parsed)
+            if tokenized_citizen_id is not None:
+                hydrated["tokenized_citizen_id"] = tokenized_citizen_id
+            if claim_id is not None and not hydrated.get("claim_id"):
+                hydrated["claim_id"] = claim_id
+            parsed = hydrated
         return CaseworkerCaseReviewPayload.model_validate(parsed)
 
     @staticmethod
@@ -439,3 +475,77 @@ class CaseManagementService:
         if not isinstance(parsed, list):
             return []
         return [CaseworkerReviewOutcomePayload.model_validate(item) for item in parsed]
+
+    def _resolve_in_memory_existing_ticket_id(
+        self,
+        case_review: CaseworkerCaseReviewPayload,
+    ) -> str | None:
+        """Checks in-memory same-ID replay and open-slot reuse with strict citizen isolation."""
+        normalized_citizen = case_review.tokenized_citizen_id.strip().lower()
+        existing_same_status = self._case_statuses.get(case_review.escalation_case_id)
+        if existing_same_status is not None:
+            self._verify_in_memory_same_ticket_owner(
+                case_review=case_review,
+                normalized_citizen=normalized_citizen,
+            )
+            logger.info(
+                "Ticket=%s already in status=%s; preserving existing ticket without overwriting.",
+                case_review.escalation_case_id,
+                existing_same_status,
+            )
+            return case_review.escalation_case_id
+
+        existing_open_case_id = self.get_open_ticket_id_for_session(str(case_review.session_id))
+        self._verify_in_memory_session_owner(
+            session_id=str(case_review.session_id),
+            normalized_citizen=normalized_citizen,
+        )
+        if existing_open_case_id is None or existing_open_case_id == case_review.escalation_case_id:
+            return None
+        logger.info(
+            "Session=%s already has open officer ticket=%s; preserving existing ticket.",
+            case_review.session_id,
+            existing_open_case_id,
+        )
+        return existing_open_case_id
+
+    def _verify_in_memory_session_owner(
+        self,
+        *,
+        session_id: str,
+        normalized_citizen: str,
+    ) -> None:
+        """Rejects attaching a ticket to any session bound to a different citizen (open/closed)."""
+        for existing_record in self._case_records.values():
+            if (
+                str(existing_record.session_id) == session_id
+                and existing_record.tokenized_citizen_id.strip().lower() != normalized_citizen
+            ):
+                raise SessionOwnershipMismatchError(
+                    f"Session '{session_id}' is already bound to a different citizen."
+                )
+
+    def _verify_in_memory_same_ticket_owner(
+        self,
+        *,
+        case_review: CaseworkerCaseReviewPayload,
+        normalized_citizen: str,
+    ) -> None:
+        """Validates citizen and session ownership on an in-memory same-ID ticket replay."""
+        existing_same_record = self._case_records.get(case_review.escalation_case_id)
+        if existing_same_record is None:
+            return
+        if existing_same_record.tokenized_citizen_id.strip().lower() != normalized_citizen:
+            raise SessionOwnershipMismatchError(
+                f"Ticket '{case_review.escalation_case_id}' belongs to a different citizen."
+            )
+        if str(existing_same_record.session_id) != str(case_review.session_id):
+            raise ValueError(
+                f"Ticket '{case_review.escalation_case_id}' belongs to a different session."
+            )
+
+    def _stage_in_memory_ticket(self, case_review: CaseworkerCaseReviewPayload) -> None:
+        """Records a newly staged UNDER_REVIEW ticket into in-memory review maps."""
+        self._staged_cases[case_review.escalation_case_id] = case_review
+        self._case_records[case_review.escalation_case_id] = case_review
+        self._case_statuses[case_review.escalation_case_id] = ApplicationStatus.UNDER_REVIEW

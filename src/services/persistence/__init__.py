@@ -6,19 +6,31 @@ immutable governance audit triggers, and window-function analytical deduplicatio
 """
 
 from src.services.persistence.ledger_persistence_service import (
+    AtomicTurnCommitResult,
     CaseworkerTicketRow,
     DatabaseDialect,
+    DuplicateApprovedClaimError,
+    ExtractionAttemptWrite,
+    GovernanceDecisionWrite,
     LedgerPersistenceService,
     LedgerReadinessReport,
+    SessionOwnershipMismatchError,
+    SessionTelemetryWrite,
     detect_database_dialect,
     load_schema_ddl_statements,
 )
 
 __all__ = [
+    "AtomicTurnCommitResult",
     "CaseworkerTicketRow",
     "DatabaseDialect",
+    "DuplicateApprovedClaimError",
+    "ExtractionAttemptWrite",
+    "GovernanceDecisionWrite",
     "LedgerPersistenceService",
     "LedgerReadinessReport",
+    "SessionOwnershipMismatchError",
+    "SessionTelemetryWrite",
     "detect_database_dialect",
     "load_schema_ddl_statements",
 ]

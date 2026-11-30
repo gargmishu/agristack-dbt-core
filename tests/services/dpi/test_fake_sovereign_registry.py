@@ -178,3 +178,54 @@ async def test_fake_registry_bundle_seeding_winds_dry_block_and_payment_rail_led
         store.disbursements
     )
     assert len(store.disbursements) == 2  # noqa: PLR2004
+
+
+def test_lookup_entitled_parcel_for_citizen_enforces_entitlement_owner_and_district() -> None:
+    """Verifies lookup_entitled_parcel_for_citizen enforces owner, entitlement, and district."""
+    store = FakeSovereignRegistryStore()
+    owner_token = tokenize_citizen_identifier("+919812099111", DEV_DEFAULT_PEPPER_SECRET)
+    other_token = tokenize_citizen_identifier("+919812099222", DEV_DEFAULT_PEPPER_SECRET)
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=owner_token,
+        farmer_id="AGRI-AUTH-01",
+        survey_number="77/3B",
+        district="Karnal",
+        crop_name="Wheat",
+        season="KHARIF-2026",
+        is_entitled=True,
+    )
+    store.register_eligible_farmer_bundle(
+        tokenized_citizen_id=owner_token,
+        farmer_id="AGRI-AUTH-01",
+        survey_number="77/9Z",
+        district="Karnal",
+        crop_name="Wheat",
+        season="KHARIF-2026",
+        is_entitled=False,
+    )
+
+    authorized = store.lookup_entitled_parcel_for_citizen(
+        "77/3B",
+        tokenized_citizen_id=owner_token.upper(),
+        district="करनाल",
+    )
+    assert authorized is not None
+    assert authorized.survey_number == "77/3B"
+    assert (
+        store.lookup_entitled_parcel_for_citizen(
+            "77/3B", tokenized_citizen_id=other_token, district="Karnal"
+        )
+        is None
+    )
+    assert (
+        store.lookup_entitled_parcel_for_citizen(
+            "77/3B", tokenized_citizen_id=owner_token, district="Pune"
+        )
+        is None
+    )
+    assert (
+        store.lookup_entitled_parcel_for_citizen(
+            "77/9Z", tokenized_citizen_id=owner_token, district="Karnal"
+        )
+        is None
+    )

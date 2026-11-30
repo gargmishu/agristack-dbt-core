@@ -15,7 +15,10 @@ CREATE TABLE IF NOT EXISTS session_telemetry_log (
     session_status TEXT NOT NULL
         CHECK (session_status IN ('ACTIVE', 'PENDING', 'COMPLETED', 'ABANDONED', 'TIMEOUT')),
     created_at TEXT NOT NULL,
-    completed_at TEXT
+    completed_at TEXT,
+    -- Chesterton's Fence: Required as the composite FK target for cross-citizen session-owner
+    -- enforcement on application_governance_ledger and caseworker_review_queue.
+    UNIQUE (session_id, tokenized_phone_hash)
 );
 
 CREATE TABLE IF NOT EXISTS session_extraction_details (
@@ -107,7 +110,13 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger (
             'AGRISTACK_DCS',
             'AGRISTACK_DCS_WINDS'
         )
-    )
+    ),
+    -- Chesterton's Fence: Enforces cross-citizen session-owner binding at the schema layer;
+    -- ON UPDATE CASCADE keeps legacy mixed-case HMAC lowercase normalization non-breaking without
+    -- firing trg_audit_governance_ledger_update (which does not watch tokenized_identity_hash).
+    FOREIGN KEY (session_id, tokenized_identity_hash)
+        REFERENCES session_telemetry_log(session_id, tokenized_phone_hash)
+        ON UPDATE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS application_governance_ledger_history (
@@ -128,9 +137,9 @@ CREATE TABLE IF NOT EXISTS application_governance_ledger_history (
 CREATE TABLE IF NOT EXISTS caseworker_review_queue (
     escalation_case_id TEXT PRIMARY KEY,
     claim_id TEXT CHECK (claim_id IS NULL OR length(claim_id) <= 128),
-    -- Foreign key to session_telemetry_log(session_id) is deferred to W1-P2 once
-    -- ClaimOrchestrator persists turns atomically before staging tickets.
-    session_id TEXT NOT NULL,
+    -- SQLite ALTER TABLE cannot add foreign keys to existing databases in place; upgraded files
+    -- preserve referential integrity via FK-ordered atomic writes while fresh DBs enforce it here.
+    session_id TEXT NOT NULL REFERENCES session_telemetry_log(session_id),
     payload_id TEXT NOT NULL,
     tokenized_citizen_id TEXT NOT NULL CHECK (length(tokenized_citizen_id) = 64),
     case_status TEXT NOT NULL
@@ -138,7 +147,12 @@ CREATE TABLE IF NOT EXISTS caseworker_review_queue (
     case_payload_json TEXT NOT NULL CHECK (json_valid(case_payload_json)),
     review_audit_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(review_audit_json)),
     staged_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- Chesterton's Fence: Enforces cross-citizen session-owner binding at the schema layer;
+    -- ON UPDATE CASCADE keeps legacy mixed-case HMAC lowercase normalization non-breaking.
+    FOREIGN KEY (session_id, tokenized_citizen_id)
+        REFERENCES session_telemetry_log(session_id, tokenized_phone_hash)
+        ON UPDATE CASCADE
 );
 
 -- ==============================================================================
@@ -280,6 +294,17 @@ BEGIN
     SELECT RAISE(ABORT, 'Governance ledger rows are immutable and cannot be deleted.');
 END;
 
+CREATE TRIGGER IF NOT EXISTS trg_prevent_approved_claim_downgrade
+BEFORE UPDATE OF application_status, governance_action ON application_governance_ledger
+WHEN OLD.application_status = 'APPROVED'
+  AND (
+      NEW.application_status <> 'APPROVED'
+      OR NEW.governance_action NOT IN ('AUTO_APPROVE', 'AUTOMATED_PAYOUT', 'MANUAL_APPROVE')
+  )
+BEGIN
+    SELECT RAISE(ABORT, 'Terminal APPROVED governance claims cannot be downgraded.');
+END;
+
 -- ==============================================================================
 -- 4. DEDUPLICATION & ANALYTICAL VIEWS (24-Column PostgreSQL Parity)
 -- ==============================================================================
@@ -351,7 +376,15 @@ ranked_ledger AS (
         crop_verification_source,
         ROW_NUMBER() OVER (
             PARTITION BY session_id
-            ORDER BY claim_id DESC
+            ORDER BY
+                CASE application_status
+                    WHEN 'APPROVED' THEN 0
+                    WHEN 'UNDER_REVIEW' THEN 1
+                    WHEN 'INFO_REQUESTED' THEN 1
+                    ELSE 2
+                END ASC,
+                evaluated_at DESC,
+                claim_id DESC
         ) AS ledger_rank
     FROM staging_flattened_governance_ledger
 ),

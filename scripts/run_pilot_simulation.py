@@ -194,7 +194,10 @@ def _print_audit_reports(persistence_service: LedgerPersistenceService) -> None:
     print(f"  {'Claim ID':<32} | {'New Status':<18} | {'Action':<24} | {'Actor ID'}")
     print(f"  {'-' * 82}")
     for row in funnel_rows:
-        claim_identifier = f"claim-{row['session_id']}"
+        raw_claim_id = row.get("claim_id")
+        if raw_claim_id is None:
+            continue
+        claim_identifier = str(raw_claim_id)
         audit_rows = persistence_service.fetch_governance_audit_history(claim_id=claim_identifier)
         for audit in audit_rows:
             print(

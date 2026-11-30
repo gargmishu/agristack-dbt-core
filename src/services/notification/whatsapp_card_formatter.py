@@ -9,6 +9,9 @@ See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Final
+
 from src.config import get_helpline_number
 from src.data_models.common import DisbursementStatus, RejectionReasonCode
 from src.data_models.notification import NotificationRequestPayload
@@ -31,6 +34,17 @@ from src.services.notification.notification_localization import (
 )
 
 __all__ = ["format_whatsapp_card"]
+
+_ADDITIONAL_CLAIM_STATUS_HINDI: Final[dict[str, str]] = {
+    "APPROVED": "✅ स्वीकृत",
+    "UNDER_REVIEW": "📋 जांच में",
+    "REJECTED": "❌ अस्वीकृत",
+}
+_ADDITIONAL_CLAIM_STATUS_ENGLISH: Final[dict[str, str]] = {
+    "APPROVED": "✅ Approved",
+    "UNDER_REVIEW": "📋 Under Review",
+    "REJECTED": "❌ Not Approved",
+}
 
 
 def format_whatsapp_card(request: NotificationRequestPayload) -> str:
@@ -78,9 +92,10 @@ def _format_whatsapp_approval_card(
     is_hindi: bool,
 ) -> str:
     """Formats concise WhatsApp approval, status-check, or bank-failure card."""
-    amount_display = f"*{format_inr_amount(request.approved_amount)}*"
+    formatted_amount = format_inr_amount(request.approved_amount)
     parcel_summary_line = _format_dpi_verification_block(request, is_hindi=is_hindi)
     amount_label = "स्वीकृत राशि" if is_hindi else "Approved Amount"
+    amount_line = f"• *{amount_label}:* *{formatted_amount}*\n" if formatted_amount else ""
     txn_label = "संदर्भ संख्या" if is_hindi else "Reference"
 
     if request.disbursement_status == DisbursementStatus.FAILED:
@@ -89,7 +104,7 @@ def _format_whatsapp_approval_card(
             return (
                 "⚠️ *भुगतान रुका हुआ है — बैंक खाता जांचें*\n\n"
                 f"{parcel_summary_line}"
-                f"• *{amount_label}:* {amount_display}\n"
+                f"{amount_line}"
                 f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
                 "• *भुगतान स्थिति:* बैंक ट्रांसफ़र *विफल*\n\n"
                 "• *अगला कदम:* अपनी बैंक शाखा जाकर आधार-डीबीटी लिंकिंग व KYC चालू कराएं। "
@@ -98,7 +113,7 @@ def _format_whatsapp_approval_card(
         return (
             "⚠️ *Payment Action Needed — Bank Transfer Failed*\n\n"
             f"{parcel_summary_line}"
-            f"• *{amount_label}:* {amount_display}\n"
+            f"{amount_line}"
             f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
             "• *Payment Status:* Bank transfer *FAILED*\n\n"
             "• *Next Step:* Visit your bank branch to verify Aadhaar-DBT seeding & KYC. "
@@ -118,7 +133,7 @@ def _format_whatsapp_approval_card(
         return (
             f"{header}"
             f"{parcel_summary_line}"
-            f"• *{amount_label}:* {amount_display}\n"
+            f"{amount_line}"
             f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
             f"{payment_line}"
         )
@@ -131,7 +146,7 @@ def _format_whatsapp_approval_card(
     return (
         f"{header_english}"
         f"{parcel_summary_line}"
-        f"• *{amount_label}:* {amount_display}\n"
+        f"{amount_line}"
         f"• *{txn_label}:* `{request.disbursement_txn_id}`\n"
         f"{payment_line}"
     )
@@ -620,50 +635,58 @@ def _format_whatsapp_additional_claims_section(
     is_hindi: bool,
 ) -> str:
     """Formats a compact history of other claims registered on the same mobile number."""
-    status_labels_hindi: dict[str, str] = {
-        "APPROVED": "✅ स्वीकृत",
-        "UNDER_REVIEW": "📋 जांच में",
-        "REJECTED": "❌ अस्वीकृत",
-    }
-    status_labels_english: dict[str, str] = {
-        "APPROVED": "✅ Approved",
-        "UNDER_REVIEW": "📋 Under Review",
-        "REJECTED": "❌ Not Approved",
-    }
     header = "*इस नंबर के अन्य आवेदन:*" if is_hindi else "*Other Claims on this Mobile Number:*"
-    bullet_lines: list[str] = [header]
-    for record in additional_records:
-        raw_status = record.get("status", "")
-        badge = (status_labels_hindi if is_hindi else status_labels_english).get(
-            raw_status, raw_status or "Recorded"
-        )
-        raw_district = record.get("district")
-        raw_crop = record.get("crop")
-        raw_survey = record.get("survey")
-        citizen_survey = format_citizen_survey_number(raw_survey)
-        parcel_term = parcel_term_for_district(raw_district, is_hindi=is_hindi)
-        district_display = (
-            to_spoken_devanagari(raw_district) if is_hindi else to_ascii_gsm_district(raw_district)
-        )
-        crop_display = (
-            to_spoken_devanagari(raw_crop)
-            if is_hindi
-            else to_ascii_gsm_crop(raw_crop, is_hindi=False)
-        )
-        parts = [badge]
-        if record.get("amount"):
-            parts.append(f"₹{int(record['amount']):,}")
-        if district_display:
-            parts.append(district_display)
-        if crop_display:
-            parts.append(crop_display)
-        if citizen_survey:
-            parts.append(f"{parcel_term} `{citizen_survey}`")
-        season_display = format_season_label(record.get("season"), is_hindi=is_hindi)
-        season_suffix = f" ({season_display})" if season_display else ""
-        reference_suffix = f" · `{record['reference']}`" if record.get("reference") else ""
-        bullet_lines.append(f"• {' · '.join(parts)}{season_suffix}{reference_suffix}")
+    bullet_lines = [
+        header,
+        *(
+            _format_whatsapp_additional_claim_line(record, is_hindi=is_hindi)
+            for record in additional_records
+        ),
+    ]
     return "\n".join(bullet_lines)
+
+
+def _format_whatsapp_additional_claim_line(
+    record: Mapping[str, str],
+    *,
+    is_hindi: bool,
+) -> str:
+    """Formats one secondary claim history bullet with localized status, parcel, and INR amount."""
+    raw_status = record.get("status", "")
+    status_labels = _ADDITIONAL_CLAIM_STATUS_HINDI if is_hindi else _ADDITIONAL_CLAIM_STATUS_ENGLISH
+    badge = status_labels.get(raw_status, raw_status or "Recorded")
+    raw_district = record.get("district")
+    raw_crop = record.get("crop")
+    citizen_survey = format_citizen_survey_number(record.get("survey"))
+    parcel_term = parcel_term_for_district(raw_district, is_hindi=is_hindi)
+    district_display = (
+        to_spoken_devanagari(raw_district) if is_hindi else to_ascii_gsm_district(raw_district)
+    )
+    crop_display = (
+        to_spoken_devanagari(raw_crop) if is_hindi else to_ascii_gsm_crop(raw_crop, is_hindi=False)
+    )
+    formatted_amount = _format_additional_claim_amount(record.get("amount"))
+    survey_part = f"{parcel_term} `{citizen_survey}`" if citizen_survey else ""
+    parts = [
+        part
+        for part in (badge, formatted_amount, district_display, crop_display, survey_part)
+        if part
+    ]
+    season_display = format_season_label(record.get("season"), is_hindi=is_hindi)
+    season_suffix = f" ({season_display})" if season_display else ""
+    reference_suffix = f" · `{record['reference']}`" if record.get("reference") else ""
+    return f"• {' · '.join(parts)}{season_suffix}{reference_suffix}"
+
+
+def _format_additional_claim_amount(raw_amount: str | None) -> str:
+    """Parses a numeric string from secondary claim summaries into statutory formatted INR."""
+    if not raw_amount:
+        return ""
+    try:
+        numeric_amount = float(raw_amount)
+    except ValueError:
+        return ""
+    return format_inr_amount(numeric_amount)
 
 
 def _format_whatsapp_no_active_claim(

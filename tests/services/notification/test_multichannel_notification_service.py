@@ -452,6 +452,7 @@ async def test_blind_audit_ux_invariants_across_channels(
         channel_type=ChannelType.USSD,
         governance_action=GovernanceAction.AUTO_APPROVE,
         disbursement_txn_id="TXN-2026-956736",
+        approved_amount=25500.0,
         verified_district="Karnal",
         verified_crop_name="Wheat",
         verified_survey_number="LAND-REC-2004",
@@ -459,8 +460,24 @@ async def test_blind_audit_ux_invariants_across_channels(
     ussd_approved_payload = await delivery_service._prepare_notification(ussd_approved)
     assert "Khasra 45/1B" in ussd_approved_payload.formatted_message
     assert "LAND-REC-2004" not in ussd_approved_payload.formatted_message
-    assert "Rs.15000" in ussd_approved_payload.formatted_message
+    assert "Rs.25500" in ussd_approved_payload.formatted_message
     assert len(ussd_approved_payload.formatted_message) <= MAX_USSD_CHARACTERS
+
+    # 2b. Absent approved_amount never fabricates flat ₹15,000 across WhatsApp, IVR, USSD, or SMS
+    for channel in (ChannelType.WHATSAPP, ChannelType.IVR_VOICE, ChannelType.USSD, ChannelType.SMS):
+        no_amount_request = NotificationRequestPayload(
+            session_id=f"sess_no_amt_{str(channel).lower()}",
+            channel_type=channel,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            disbursement_txn_id="TXN-2026-956736",
+            approved_amount=None,
+            verified_district="Karnal",
+            verified_crop_name="Wheat",
+            verified_survey_number="45/1B",
+        )
+        no_amount_payload = await delivery_service._prepare_notification(no_amount_request)
+        assert "15000" not in no_amount_payload.formatted_message
+        assert "15,000" not in no_amount_payload.formatted_message
 
     # 3. Polite closing & no-claim-to-appeal cards render cleanly
     closing_request = NotificationRequestPayload(
@@ -881,3 +898,109 @@ async def test_bilingual_whatsapp_cards_and_khasra_examples(
     )
     assert "──────────" not in en_rejection.formatted_message
     assert "`124/2A`" in en_rejection.formatted_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language_locale", [LanguageLocale.HINDI, LanguageLocale.ENGLISH])
+@pytest.mark.parametrize(
+    "disbursement_status", [DisbursementStatus.PENDING, DisbursementStatus.SUCCESS]
+)
+async def test_ussd_approval_preserves_full_uuid4_txn_id_with_long_district_name(
+    delivery_service: MultichannelNotificationService,
+    language_locale: LanguageLocale,
+    disbursement_status: DisbursementStatus,
+) -> None:
+    """Verifies USSD approvals drop parcel_tag when needed so 27-char TXN IDs never truncate."""
+    uuid_txn_id = "TXN-2026-U12345678_90ABCDEF"
+    prepared = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_ussd_long_dist_01",
+            channel_type=ChannelType.USSD,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=language_locale,
+            approved_amount=25500.0,
+            disbursement_txn_id=uuid_txn_id,
+            disbursement_status=disbursement_status,
+            verified_district="Chhatrapati Sambhajinagar",
+            verified_crop_name="Sugarcane",
+            verified_survey_number="1248/12B",
+            verified_land_area_ha=1.5,
+        )
+    )
+
+    assert len(prepared.formatted_message) <= MAX_USSD_CHARACTERS
+    assert prepared.formatted_message.isascii()
+    assert f"Ref: {uuid_txn_id}" in prepared.formatted_message
+
+
+@pytest.mark.asyncio
+async def test_sub_rupee_positive_sdrf_amount_never_renders_zero_across_channels(
+    delivery_service: MultichannelNotificationService,
+) -> None:
+    """Verifies sub-rupee positive SDRF amounts render as 2 decimals rather than ₹0 / Rs.0 / 0."""
+    txn_id = "TXN-2026-USUB11111_2222AAAA"
+    whatsapp_card = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_sub_rupee_wa",
+            channel_type=ChannelType.WHATSAPP,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.ENGLISH,
+            approved_amount=0.25,
+            disbursement_txn_id=txn_id,
+            disbursement_status=DisbursementStatus.PENDING,
+            is_status_check=True,
+            additional_claim_records=(
+                {
+                    "status": "APPROVED",
+                    "amount": "0.25",
+                    "district": "Karnal",
+                    "crop": "Wheat",
+                    "survey": "104/2",
+                    "season": "KHARIF-2026",
+                    "reference": txn_id,
+                },
+            ),
+        )
+    )
+    ussd_notice = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_sub_rupee_ussd",
+            channel_type=ChannelType.USSD,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.ENGLISH,
+            approved_amount=0.25,
+            disbursement_txn_id=txn_id,
+            disbursement_status=DisbursementStatus.PENDING,
+        )
+    )
+    ivr_english = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_sub_rupee_ivr_en",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.ENGLISH,
+            approved_amount=0.25,
+            disbursement_txn_id=txn_id,
+            disbursement_status=DisbursementStatus.PENDING,
+        )
+    )
+    ivr_hindi = await delivery_service._prepare_notification(
+        NotificationRequestPayload(
+            session_id="sess_sub_rupee_ivr_hi",
+            channel_type=ChannelType.IVR_VOICE,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            language_locale=LanguageLocale.HINDI,
+            approved_amount=0.25,
+            disbursement_txn_id=txn_id,
+            disbursement_status=DisbursementStatus.PENDING,
+        )
+    )
+
+    assert "₹0.25" in whatsapp_card.formatted_message
+    assert "₹0*" not in whatsapp_card.formatted_message
+    assert "Rs.0.25" in ussd_notice.formatted_message
+    assert "Rs.0 " not in ussd_notice.formatted_message
+    assert "0.25 rupees" in ivr_english.formatted_message
+    assert " 0 rupees" not in ivr_english.formatted_message
+    assert "0.25 रुपये" in ivr_hindi.formatted_message
+    assert " 0 रुपये" not in ivr_hindi.formatted_message

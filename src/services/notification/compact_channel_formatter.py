@@ -17,10 +17,7 @@ from src.data_models.common import (
     RejectionReasonCode,
 )
 from src.data_models.notification import MAX_USSD_CHARACTERS, NotificationRequestPayload
-from src.domain.taxonomy import DEFAULT_APPROVAL_AMOUNT_INR
 from src.services.notification.notification_localization import (
-    ESCALATION_REASON_ENGLISH,
-    ESCALATION_REASON_HINDI,
     HINDI_FEMININE_ENTITIES,
     REJECTION_REASON_COMPACT,
     REJECTION_REASON_COMPACT_HINGLISH,
@@ -30,7 +27,9 @@ from src.services.notification.notification_localization import (
     format_spoken_mobile_tail,
     format_spoken_reference_id,
     format_spoken_village_hindi,
+    format_statutory_inr_value,
     parcel_term_for_district,
+    resolve_escalation_reason_text,
     to_ascii_gsm_crop,
     to_ascii_gsm_district,
     to_spoken_devanagari,
@@ -84,41 +83,72 @@ def _format_ivr_approval_text(
     is_hindi: bool,
 ) -> str:
     """Formats natural spoken IVR approval with village, area, timeline & spaced digits."""
-    amount_inr = int(round(request.approved_amount or DEFAULT_APPROVAL_AMOUNT_INR))
+    amount_text = format_statutory_inr_value(request.approved_amount, include_commas=False)
     citizen_survey = format_citizen_survey_number(request.verified_survey_number)
     spoken_reference = format_spoken_reference_id(request.disbursement_txn_id)
-    parcel_term_hindi = parcel_term_for_district(request.verified_district, is_hindi=True)
-    parcel_term_english = parcel_term_for_district(request.verified_district, is_hindi=False)
-
     if is_hindi:
-        spoken_district = to_spoken_devanagari(request.verified_district)
-        spoken_crop = to_spoken_devanagari(request.verified_crop_name)
-        spoken_survey = to_spoken_survey_hindi(citizen_survey)
-        village_phrase = format_spoken_village_hindi(request.verified_village)
-        area_phrase = (
-            f"{request.verified_land_area_ha:g} हेक्टेयर सिंचित भूमि के लिए "
-            if request.verified_land_area_ha
-            else ""
+        return _format_ivr_approval_hindi(
+            request,
+            amount_text=amount_text,
+            citizen_survey=citizen_survey,
+            spoken_reference=spoken_reference,
         )
-        parcel_prefix = (
-            f"आपके पंजीकृत मोबाइल नंबर से {village_phrase}{spoken_district} जिले में "
-            f"{spoken_crop} की फसल, {parcel_term_hindi} {spoken_survey} की पुष्टि हो गई है। "
-            if spoken_district and spoken_crop and spoken_survey
-            else ""
-        )
-        return (
-            f"{parcel_prefix}आपका फसल राहत आवेदन मंजूर हो गया है। "
-            f"एस डी आर एफ नियम के अनुसार {area_phrase}{amount_inr} रुपये 2 से 3 कार्यदिवसों में "
-            "आपके आधार से जुड़े बैंक खाते में भेजे जा रहे हैं। "
-            f"आपका संदर्भ नंबर है {spoken_reference}, जो एस एम एस द्वारा भी भेजा गया है।"
-        )
+    return _format_ivr_approval_english(
+        request,
+        amount_text=amount_text,
+        citizen_survey=citizen_survey,
+        spoken_reference=spoken_reference,
+    )
 
+
+def _format_ivr_approval_hindi(
+    request: NotificationRequestPayload,
+    *,
+    amount_text: str,
+    citizen_survey: str | None,
+    spoken_reference: str,
+) -> str:
+    """Formats spoken Devanagari Hindi IVR approval confirmation."""
+    parcel_term_hindi = parcel_term_for_district(request.verified_district, is_hindi=True)
+    spoken_district = to_spoken_devanagari(request.verified_district)
+    spoken_crop = to_spoken_devanagari(request.verified_crop_name)
+    spoken_survey = to_spoken_survey_hindi(citizen_survey)
+    village_phrase = format_spoken_village_hindi(request.verified_village)
+    area_phrase = (
+        f"{request.verified_land_area_ha:g} हेक्टेयर भूमि के लिए "
+        if request.verified_land_area_ha
+        else ""
+    )
+    parcel_prefix = (
+        f"आपके पंजीकृत मोबाइल नंबर से {village_phrase}{spoken_district} जिले में "
+        f"{spoken_crop} की फसल, {parcel_term_hindi} {spoken_survey} की पुष्टि हो गई है। "
+        if spoken_district and spoken_crop and spoken_survey
+        else ""
+    )
+    amount_phrase = f"{amount_text} रुपये " if amount_text else "राहत राशि "
+    return (
+        f"{parcel_prefix}आपका फसल राहत आवेदन मंजूर हो गया है। "
+        f"एस डी आर एफ नियम के अनुसार {area_phrase}{amount_phrase}2 से 3 कार्यदिवसों में "
+        "आपके आधार से जुड़े बैंक खाते में भेजे जा रहे हैं। "
+        f"आपका संदर्भ नंबर है {spoken_reference}, जो एस एम एस द्वारा भी भेजा गया है।"
+    )
+
+
+def _format_ivr_approval_english(
+    request: NotificationRequestPayload,
+    *,
+    amount_text: str,
+    citizen_survey: str | None,
+    spoken_reference: str,
+) -> str:
+    """Formats spoken English IVR approval confirmation."""
+    parcel_term_english = parcel_term_for_district(request.verified_district, is_hindi=False)
     spoken_survey_english = to_spoken_survey_english(citizen_survey)
     village_prefix_english = (
         f"village {request.verified_village}, " if request.verified_village else ""
     )
     area_phrase_english = (
-        f" for {request.verified_land_area_ha:g} hectares under MHA SDRF irrigated norms"
+        f" for {request.verified_land_area_ha:g} hectares under MHA SDRF norms"
         if request.verified_land_area_ha
         else ""
     )
@@ -129,8 +159,9 @@ def _format_ivr_approval_text(
         if request.verified_district and request.verified_crop_name and spoken_survey_english
         else ""
     )
+    amount_phrase_english = f" for {amount_text} rupees" if amount_text else ""
     return (
-        f"{parcel_prefix_english}Your crop loss relief claim is approved for {amount_inr} rupees"
+        f"{parcel_prefix_english}Your crop loss relief claim is approved{amount_phrase_english}"
         f"{area_phrase_english}, being credited to your Aadhaar-linked bank account within 2 to 3 "
         f"working days. Your reference number is {spoken_reference}, also sent by SMS."
     )
@@ -157,7 +188,7 @@ def _format_ivr_review_text(
             if spoken_district and spoken_crop
             else ""
         )
-        reason_hindi = ESCALATION_REASON_HINDI.get(request.escalation_reason_hint or "", "")
+        reason_hindi = resolve_escalation_reason_text(request.escalation_reason_hint, is_hindi=True)
         reason_sentence = f"क्योंकि {reason_hindi}, " if reason_hindi else ""
         return (
             f"{detail_prefix}{reason_sentence}"
@@ -176,7 +207,7 @@ def _format_ivr_review_text(
         if request.verified_district and request.verified_crop_name
         else ""
     )
-    reason_english = ESCALATION_REASON_ENGLISH.get(request.escalation_reason_hint or "", "")
+    reason_english = resolve_escalation_reason_text(request.escalation_reason_hint, is_hindi=False)
     reason_clause_english = f"{reason_english}. " if reason_english else ""
     return (
         f"{detail_prefix_english}{reason_clause_english}"
@@ -382,51 +413,151 @@ def _format_plain_text_approval(
     is_hindi: bool,
 ) -> str:
     """Formats compact GSM-7 approval or settlement receipt in Hinglish or English."""
-    helpline = get_helpline_number()
     txn_id = str(request.disbursement_txn_id or "")
     if request.disbursement_status == DisbursementStatus.FAILED:
-        if is_hindi:
-            return (
-                f"AgriStack: Bhugtan FAIL (Ref {txn_id}). "
-                f"Bank me Aadhaar-DBT link karayen aur {helpline} par call karen."
-            )
-        return (
-            f"AgriStack: Payment FAILED (Ref {txn_id}). "
-            f"Seed Aadhaar at bank branch & call {helpline} to retry."
-        )
+        return _format_plain_text_failed_approval(txn_id=txn_id, is_hindi=is_hindi)
 
-    amount_inr = int(round(request.approved_amount or DEFAULT_APPROVAL_AMOUNT_INR))
+    amount_text = format_statutory_inr_value(request.approved_amount, include_commas=False)
+    parcel_tag = _build_plain_text_parcel_tag(request, is_hindi=is_hindi)
+    if request.disbursement_status == DisbursementStatus.SUCCESS:
+        return _format_plain_text_credited_approval(
+            amount_text=amount_text,
+            parcel_tag=parcel_tag,
+            txn_id=txn_id,
+            is_hindi=is_hindi,
+        )
+    return _format_plain_text_pending_approval(
+        request,
+        amount_text=amount_text,
+        parcel_tag=parcel_tag,
+        is_ussd=is_ussd,
+        is_hindi=is_hindi,
+    )
+
+
+def _build_plain_text_parcel_tag(
+    request: NotificationRequestPayload,
+    *,
+    is_hindi: bool,
+) -> str:
+    """Builds compact parenthesized ASCII parcel summary for GSM-7 approval messages."""
     citizen_survey = format_citizen_survey_number(request.verified_survey_number)
     parcel_term = parcel_term_for_district(request.verified_district, is_hindi=False, compact=True)
     district_ascii = to_ascii_gsm_district(request.verified_district)
     crop_ascii = to_ascii_gsm_crop(request.verified_crop_name, is_hindi=is_hindi)
-    area_tag = f" {request.verified_land_area_ha:g}ha" if request.verified_land_area_ha else ""
-    parcel_tag = (
-        f" ({district_ascii}, {crop_ascii}, {parcel_term} {citizen_survey})"
-        if district_ascii and crop_ascii and citizen_survey
-        else ""
-    )
-    if request.disbursement_status == DisbursementStatus.SUCCESS:
-        if is_hindi:
-            return f"AgriStack: Jama! Rs.{amount_inr} DBT bank me aaya{parcel_tag}. Ref: {txn_id}."
-        return f"AgriStack: Paid! Rs.{amount_inr} DBT credited{parcel_tag}. Ref: {txn_id}."
+    if district_ascii and crop_ascii and citizen_survey:
+        return f" ({district_ascii}, {crop_ascii}, {parcel_term} {citizen_survey})"
+    return ""
 
-    note_suffix = (
-        ""
-        if request.is_status_check
-        else (" (SMS bheja)" if is_ussd and is_hindi else (" (SMS sent)" if is_ussd else ""))
+
+def _format_plain_text_failed_approval(*, txn_id: str, is_hindi: bool) -> str:
+    """Formats GSM-7 bank-failure guidance with progressive compaction preserving full TXN ID."""
+    helpline = get_helpline_number()
+    if is_hindi:
+        return _select_fitting_gsm_candidate(
+            (
+                f"AgriStack: Bhugtan FAIL (Ref {txn_id}). "
+                f"Bank me Aadhaar-DBT link karayen aur {helpline} par call karen.",
+                f"AgriStack: Bhugtan FAIL (Ref {txn_id}). Aadhaar-DBT link karen; help {helpline}.",
+                f"AgriStack: Bhugtan FAIL. Ref: {txn_id}.",
+            ),
+            txn_id=txn_id,
+        )
+    return _select_fitting_gsm_candidate(
+        (
+            f"AgriStack: Payment FAILED (Ref {txn_id}). "
+            f"Seed Aadhaar at bank branch & call {helpline} to retry.",
+            f"AgriStack: Pay FAILED (Ref {txn_id}). Seed Aadhaar at bank; call {helpline}.",
+            f"AgriStack: Pay FAIL. Ref: {txn_id}.",
+        ),
+        txn_id=txn_id,
+    )
+
+
+def _format_plain_text_credited_approval(
+    *,
+    amount_text: str,
+    parcel_tag: str,
+    txn_id: str,
+    is_hindi: bool,
+) -> str:
+    """Formats GSM-7 bank-credited receipt with progressive compaction preserving full TXN ID."""
+    amount_token = f"Rs.{amount_text} " if amount_text else ""
+    body_prefix = (
+        f"AgriStack: Jama! {amount_token}DBT bank me aaya"
+        if is_hindi
+        else f"AgriStack: Paid! {amount_token}DBT credited"
+    )
+    return _select_fitting_gsm_candidate(
+        (
+            f"{body_prefix}{parcel_tag}. Ref: {txn_id}.",
+            f"{body_prefix}. Ref: {txn_id}.",
+        ),
+        txn_id=txn_id,
+    )
+
+
+def _format_plain_text_pending_approval(
+    request: NotificationRequestPayload,
+    *,
+    amount_text: str,
+    parcel_tag: str,
+    is_ussd: bool,
+    is_hindi: bool,
+) -> str:
+    """Formats GSM-7 approved/pending notice, compacting progressively to protect full TXN ID."""
+    txn_id = str(request.disbursement_txn_id or "")
+    area_tag = f" {request.verified_land_area_ha:g}ha" if request.verified_land_area_ha else ""
+    amount_only_token = f"Rs.{amount_text} " if amount_text else ""
+    if amount_text:
+        amount_area_token = f"Rs.{amount_text}{area_tag} "
+    else:
+        amount_area_token = f"{area_tag.strip()} " if area_tag else ""
+
+    note_suffix = _resolve_ussd_sms_note_suffix(
+        is_status_check=request.is_status_check,
+        is_ussd=is_ussd,
+        is_hindi=is_hindi,
     )
     if is_hindi:
-        prefix_hindi = "Status: Manzur," if request.is_status_check else "Manzur!"
-        return (
-            f"AgriStack: {prefix_hindi} Rs.{amount_inr}{area_tag} SDRF DBT bank me 2-3 din me"
-            f"{parcel_tag}. Ref: {txn_id}{note_suffix}."
-        )
-    prefix_english = "Status: Approved," if request.is_status_check else "Approved!"
-    return (
-        f"AgriStack: {prefix_english} Rs.{amount_inr}{area_tag} SDRF DBT to bank in 2-3d"
-        f"{parcel_tag}. Ref: {txn_id}{note_suffix}."
+        prefix = "Status: Manzur," if request.is_status_check else "Manzur!"
+        settlement_body = "SDRF DBT bank me 2-3 din me"
+    else:
+        prefix = "Status: Approved," if request.is_status_check else "Approved!"
+        settlement_body = "SDRF DBT to bank in 2-3d"
+
+    return _select_fitting_gsm_candidate(
+        (
+            f"AgriStack: {prefix} {amount_area_token}{settlement_body}"
+            f"{parcel_tag}. Ref: {txn_id}{note_suffix}.",
+            f"AgriStack: {prefix} {amount_area_token}{settlement_body}. "
+            f"Ref: {txn_id}{note_suffix}.",
+            f"AgriStack: {prefix} {amount_only_token}{settlement_body}. "
+            f"Ref: {txn_id}{note_suffix}.",
+            f"AgriStack: {prefix} {amount_only_token}{settlement_body}. Ref: {txn_id}.",
+        ),
+        txn_id=txn_id,
     )
+
+
+def _select_fitting_gsm_candidate(candidates: tuple[str, ...], *, txn_id: str) -> str:
+    """Returns the first GSM-7 candidate <= 160 chars, falling back to minimal Ref envelope."""
+    for candidate in candidates:
+        if len(candidate) <= MAX_USSD_CHARACTERS:
+            return candidate
+    return f"AgriStack: Ref: {txn_id}."
+
+
+def _resolve_ussd_sms_note_suffix(
+    *,
+    is_status_check: bool,
+    is_ussd: bool,
+    is_hindi: bool,
+) -> str:
+    """Returns compact USSD '(SMS sent)' suffix for non-status approval receipts."""
+    if is_status_check or not is_ussd:
+        return ""
+    return " (SMS bheja)" if is_hindi else " (SMS sent)"
 
 
 def _format_plain_text_review(

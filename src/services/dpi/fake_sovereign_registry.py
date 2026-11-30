@@ -341,6 +341,31 @@ class FakeSovereignRegistryStore:
                 return by_district_survey
         return self._parcels_by_survey.get(normalized_key)
 
+    def lookup_entitled_parcel_for_citizen(
+        self,
+        land_record_id: str,
+        *,
+        tokenized_citizen_id: str,
+        district: str | None = None,
+    ) -> FakeLandParcelRecord | None:
+        """Returns an entitled parcel strictly when owned by tokenized_citizen_id and district."""
+        parcel = self.lookup_parcel(land_record_id, district=district)
+        if parcel is None or not parcel.is_entitled:
+            return None
+        if (
+            parcel.owner_tokenized_citizen_id.strip().lower()
+            != tokenized_citizen_id.strip().lower()
+        ):
+            return None
+        if (
+            district is not None
+            and district.strip()
+            and self._canonicalize_district(parcel.district)
+            != self._canonicalize_district(district)
+        ):
+            return None
+        return parcel
+
     def lookup_dcs_record(
         self,
         land_record_id: str,

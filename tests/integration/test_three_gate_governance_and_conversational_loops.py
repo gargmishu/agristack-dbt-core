@@ -42,6 +42,7 @@ from src.data_models.raw_ingress import (
 from src.orchestrator import ClaimOrchestrator
 from src.public_agent import PublicAgentApi
 from src.services.dpi import FakeSovereignRegistryStore, tokenize_citizen_identifier
+from src.services.persistence import LedgerPersistenceService
 
 TEST_PEPPER_SECRET: Final[str] = "test_pepper_three_gate_governance_simulation_777"  # noqa: S105
 TEST_CITIZEN_PHONE: Final[str] = "+919876543210"
@@ -428,3 +429,78 @@ async def test_gate3_auto_reject_cadastral_land_mismatch() -> None:
     assert outcome.eligibility_status == EligibilityStatus.INELIGIBLE
     assert outcome.rejection_reason == RejectionReasonCode.LAND_RECORD_NOT_FOUND
     assert execution_result.disbursement_callback is None
+
+
+@pytest.mark.asyncio
+async def test_gate3_reserve_before_pay_preserves_immutable_claim_across_repeat_turns() -> None:
+    """Verifies end-to-end immutable claim_id and reserve-before-pay anti-double-dipping."""
+    persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
+    try:
+        store = FakeSovereignRegistryStore()
+        store.register_eligible_farmer_bundle(
+            tokenized_citizen_id=VALID_HMAC_TOKEN,
+            farmer_id="AGRI-3G-IMMUT",
+            survey_number="124/2A",
+            land_record_key="LAND-REC-1002",
+            district="Karnal",
+            crop_name="Wheat",
+            season="KHARIF-2026",
+        )
+        orchestrator = ClaimOrchestrator(
+            ledger_persistence_service=persistence_service,
+            fake_registry_store=store,
+        )
+        intake_s1 = PublicAgentStandardizedIntakePayload(
+            session_id="session_gate3_immut_s1",
+            tokenized_citizen_id=VALID_HMAC_TOKEN,
+            channel_type=ChannelType.WHATSAPP,
+            payload_type=PayloadType.TEXT,
+            structure_level=StructureLevel.FREE_TEXT,
+            language_locale=LanguageLocale.ENGLISH,
+            unprocessed_input_content="Karnal wheat LAND-REC-1002",
+            received_at=datetime.now(UTC),
+        )
+        valid_entities = ExtractedEntityPayload(
+            application_intent=ApplicationIntent.APPLY_SUBSIDY,
+            ai_confidence_score=0.95,
+            domain_entities={
+                DomainEntityKey.DISTRICT: "Karnal",
+                DomainEntityKey.CROP_NAME: "Wheat",
+                DomainEntityKey.SURVEY_NUMBER: "LAND-REC-1002",
+            },
+        )
+
+        approved_turn = await orchestrator.execute_orchestration_cycle(
+            intake=intake_s1,
+            extracted_entities=valid_entities,
+            active_season="KHARIF-2026",
+        )
+        repeat_same_session = await orchestrator.execute_orchestration_cycle(
+            intake=intake_s1,
+            extracted_entities=valid_entities,
+            active_season="KHARIF-2026",
+        )
+        repeat_new_session = await orchestrator.execute_orchestration_cycle(
+            intake=intake_s1.model_copy(update={"session_id": "session_gate3_immut_s2"}),
+            extracted_entities=valid_entities,
+            active_season="KHARIF-2026",
+        )
+
+        assert approved_turn.governance_outcome.governance_action == GovernanceAction.AUTO_APPROVE
+        assert repeat_same_session.governance_outcome.governance_action == (
+            GovernanceAction.AUTO_REJECT
+        )
+        assert repeat_new_session.governance_outcome.governance_action == (
+            GovernanceAction.AUTO_REJECT
+        )
+        assert repeat_new_session.governance_outcome.rejection_reason == (
+            RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON
+        )
+        assert approved_turn.claim_id != repeat_same_session.claim_id
+        assert approved_turn.claim_id != repeat_new_session.claim_id
+        latest = persistence_service.fetch_latest_citizen_claim(VALID_HMAC_TOKEN)
+        assert latest is not None
+        assert latest["claim_id"] == approved_turn.claim_id
+        assert latest["application_status"] == "APPROVED"
+    finally:
+        persistence_service.dispose()

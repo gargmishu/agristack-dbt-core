@@ -452,3 +452,35 @@ async def test_claim_adjudicator_dcs_crop_mismatch_and_unmet_winds_weather_trigg
     assert (
         weather_outcome.crop_verification_status == CropVerificationStatus.WEATHER_TRIGGER_NOT_MET
     )
+
+
+@pytest.mark.asyncio
+async def test_claim_adjudicator_blocks_devanagari_digit_and_alias_duplicate_parcel() -> None:
+    """Verifies Gate 3 blocks Devanagari district + Devanagari-digit survey against ASCII ledger."""
+    adjudicator, _store = _build_seeded_adjudicator(
+        district="Pune",
+        crop_name="Wheat",
+        survey_number="124/2A",
+    )
+
+    outcome = await adjudicator.evaluate_claim(
+        ClaimEvaluationPayload(
+            session_id="sess_devanagari_parcel_dup",
+            payload_id="ext_devanagari_parcel_dup",
+            tokenized_citizen_id=TEST_CITIZEN_TOKEN,
+            extracted_payload=ExtractedEntityPayload(
+                application_intent=ApplicationIntent.APPLY_SUBSIDY,
+                ai_confidence_score=0.96,
+                domain_entities={
+                    DomainEntityKey.DISTRICT: "पुणे",
+                    DomainEntityKey.CROP_NAME: "Wheat",
+                    DomainEntityKey.SURVEY_NUMBER: "१२४/२A",
+                },
+            ),
+            approved_parcels_ledger={("Pune", "124/2A", "KHARIF-2026")},
+            active_season="KHARIF-2026",
+        )
+    )
+
+    assert outcome.governance_action == GovernanceAction.AUTO_REJECT
+    assert outcome.rejection_reason == RejectionReasonCode.DUPLICATE_CLAIM_ACTIVE_SEASON

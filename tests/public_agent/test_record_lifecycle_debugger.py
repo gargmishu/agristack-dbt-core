@@ -21,6 +21,7 @@ async def test_record_lifecycle_debugger_tracks_multiturn_checks_settlement_and_
 ) -> None:
     """Verifies /v1/debug/records exposes turns, Gate-3 checks, settlement, and CAG history."""
     monkeypatch.setenv("SANDBOX_STRICT_REGISTRY_MODE", "true")
+    monkeypatch.setenv("SANDBOX_ASYNC_SETTLEMENT", "true")
     persistence_service = LedgerPersistenceService(database_url="sqlite:///:memory:")
     try:
         server = PublicAgentHttpServer(

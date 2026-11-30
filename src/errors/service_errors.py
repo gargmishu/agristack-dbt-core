@@ -11,12 +11,14 @@ from typing import Any, Final
 
 __all__ = [
     "AudioPayloadTooLargeError",
+    "DuplicateApprovedClaimError",
     "ServiceAuthenticationError",
     "ServiceConfigurationError",
     "ServiceIntegrationError",
     "ServiceRequestPayloadError",
     "ServiceResponsePayloadError",
     "ServiceUnavailableError",
+    "SessionOwnershipMismatchError",
 ]
 
 _DEFAULT_ERROR_TYPE_URI_PREFIX: Final[str] = "https://api.agristack.gov.in/errors"
@@ -198,3 +200,24 @@ class ServiceResponsePayloadError(ServiceIntegrationError):
             status_code=status_code,
             is_retryable=True,
         )
+
+
+class SessionOwnershipMismatchError(PermissionError):
+    """Raised when a different citizen token attempts to reuse an existing session_id."""
+
+
+class DuplicateApprovedClaimError(RuntimeError):
+    """Raised when DB partial UNIQUE indexes reject a concurrent duplicate APPROVED claim."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        claim_id: str,
+        active_season: str,
+        conflict_scope: str,
+    ) -> None:
+        super().__init__(message)
+        self.claim_id = claim_id
+        self.active_season = active_season
+        self.conflict_scope = conflict_scope

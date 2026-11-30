@@ -4,7 +4,7 @@ See: decisions/step2.0_canonical_domain_schemas.md
 """
 
 from enum import StrEnum
-from typing import Final
+from typing import Final, Self
 
 __all__ = [
     "APPROVE_GOVERNANCE_ACTIONS",
@@ -526,6 +526,19 @@ class CropVerificationStatus(StrEnum):
     DISPUTED = "DISPUTED"
     CROP_MISMATCH = "CROP_MISMATCH"
     WEATHER_TRIGGER_NOT_MET = "WEATHER_TRIGGER_NOT_MET"
+
+    @classmethod
+    def coerce(cls, raw_value: object) -> Self | None:
+        """Parses a raw persisted metadata string into CropVerificationStatus, else None."""
+        if raw_value is None:
+            return None
+        cleaned = str(raw_value).strip()
+        if not cleaned:
+            return None
+        try:
+            return cls(cleaned.upper())
+        except ValueError:
+            return None
 
     @property
     def requires_human_escalation(self) -> bool:
