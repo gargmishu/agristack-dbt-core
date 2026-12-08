@@ -21,6 +21,10 @@ import uvicorn
 
 from src.config.service_settings import get_sandbox_strict_registry_mode
 from src.public_agent import create_public_agent_http_app
+from src.services.ai.bhashini_service import (
+    BhashiniRuntimePreflight,
+    inspect_bhashini_runtime_preflight,
+)
 from src.services.ai.slm_extractor import SlmRuntimePreflight, inspect_slm_runtime_preflight
 
 SANDBOX_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
@@ -79,6 +83,25 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="Skip the startup TCP reachability probe when live SLM mode is configured.",
     )
     parser.add_argument(
+        "--live-bhashini",
+        action="store_true",
+        help=(
+            "Opt into live BHASHINI ULCA ASR/NMT/TTS inference (requires non-placeholder "
+            "BHASHINI_API_ENDPOINT and BHASHINI_API_KEY)."
+        ),
+    )
+    parser.add_argument(
+        "--bhashini-timeout",
+        type=float,
+        default=None,
+        help="Optional live BHASHINI HTTP timeout in seconds (overrides BHASHINI_TIMEOUT_SECONDS).",
+    )
+    parser.add_argument(
+        "--skip-bhashini-probe",
+        action="store_true",
+        help="Skip the startup TCP reachability probe when live BHASHINI mode is enabled.",
+    )
+    parser.add_argument(
         "--permissive-mock-registry",
         action="store_true",
         help="Disable strict seeded AgriStack mock registry mode and allow arbitrary survey IDs.",
@@ -90,6 +113,8 @@ def _configure_sandbox_environment(
     *,
     slm_timeout: float | None = None,
     permissive_mock_registry: bool = False,
+    live_bhashini: bool = False,
+    bhashini_timeout: float | None = None,
 ) -> None:
     """Configures local sandbox environment defaults when variables are not already set."""
     os.environ.setdefault("AGRISTACK_PEPPER_SECRET", SANDBOX_PEPPER_SECRET)
@@ -104,6 +129,10 @@ def _configure_sandbox_environment(
         os.environ.setdefault("SANDBOX_STRICT_REGISTRY_MODE", "true")
     if slm_timeout is not None:
         os.environ["SLM_TIMEOUT_SECONDS"] = str(slm_timeout)
+    if live_bhashini:
+        os.environ["ENABLE_LIVE_BHASHINI"] = "true"
+    if bhashini_timeout is not None:
+        os.environ["BHASHINI_TIMEOUT_SECONDS"] = str(bhashini_timeout)
 
 
 def _probe_slm_endpoint_reachability(
@@ -129,15 +158,17 @@ def _probe_slm_endpoint_reachability(
         )
 
 
-def _print_startup_banner(
+def _print_startup_banner(  # noqa: PLR0913
     *,
     host: str,
     port: int,
     database_url: str,
     slm_preflight: SlmRuntimePreflight,
     slm_connectivity_status: str | None = None,
+    bhashini_preflight: BhashiniRuntimePreflight | None = None,
+    bhashini_connectivity_status: str | None = None,
 ) -> None:
-    """Prints clickable local URLs and SLM runtime/residency preflight status."""
+    """Prints clickable local URLs and SLM + BHASHINI runtime preflight status."""
     base_url = f"http://{host}:{port}"
     print(f"\n{'=' * BANNER_WIDTH}")
     print("  AGRISTACK DBT CORE — CITIZEN MULTICHANNEL EXPERIENCE WEBAPP")
@@ -171,17 +202,35 @@ def _print_startup_banner(
             "SLM_API_KEY + SLM_MODEL_NAME for live)"
         )
         print(f"  SLM Residency Policy       : {slm_preflight.residency_policy}")
+    if bhashini_preflight is not None:
+        if bhashini_preflight.mode == "LIVE":
+            print(
+                "  BHASHINI Speech Runtime    : LIVE "
+                f"(timeout={bhashini_preflight.timeout_seconds:g}s, "
+                f"asr={bhashini_preflight.asr_service_ids[0]})"
+            )
+            print(f"  BHASHINI ULCA Endpoint     : {bhashini_preflight.endpoint_url}")
+            print(f"  BHASHINI Activation Policy : {bhashini_preflight.activation_policy}")
+            if bhashini_connectivity_status is not None:
+                print(f"  BHASHINI Connectivity      : {bhashini_connectivity_status}")
+        else:
+            print(
+                "  BHASHINI Speech Runtime    : MOCK (offline simulator; pass --live-bhashini "
+                "or ENABLE_LIVE_BHASHINI=true for live ULCA)"
+            )
     print(f"{'=' * BANNER_WIDTH}\n")
 
 
 def launch_e2e_webapp() -> None:
-    """Parses CLI flags, validates SLM preflight policy, and starts Uvicorn."""
+    """Parses CLI flags, validates SLM + BHASHINI preflight policy, and starts Uvicorn."""
     argument_parser = _build_argument_parser()
     parsed_arguments = argument_parser.parse_args()
 
     _configure_sandbox_environment(
         slm_timeout=parsed_arguments.slm_timeout,
         permissive_mock_registry=parsed_arguments.permissive_mock_registry,
+        live_bhashini=parsed_arguments.live_bhashini,
+        bhashini_timeout=parsed_arguments.bhashini_timeout,
     )
     slm_preflight = inspect_slm_runtime_preflight()
     slm_connectivity_status: str | None = None
@@ -191,6 +240,16 @@ def launch_e2e_webapp() -> None:
         else:
             _, slm_connectivity_status = _probe_slm_endpoint_reachability(
                 slm_preflight.endpoint_url
+            )
+
+    bhashini_preflight = inspect_bhashini_runtime_preflight()
+    bhashini_connectivity_status: str | None = None
+    if bhashini_preflight.mode == "LIVE" and bhashini_preflight.endpoint_url:
+        if parsed_arguments.skip_bhashini_probe:
+            bhashini_connectivity_status = "SKIPPED (--skip-bhashini-probe)"
+        else:
+            _, bhashini_connectivity_status = _probe_slm_endpoint_reachability(
+                bhashini_preflight.endpoint_url
             )
 
     fastapi_app = create_public_agent_http_app(
@@ -205,6 +264,8 @@ def launch_e2e_webapp() -> None:
         database_url=parsed_arguments.database_url,
         slm_preflight=slm_preflight,
         slm_connectivity_status=slm_connectivity_status,
+        bhashini_preflight=bhashini_preflight,
+        bhashini_connectivity_status=bhashini_connectivity_status,
     )
     uvicorn.run(
         fastapi_app,

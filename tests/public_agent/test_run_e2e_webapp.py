@@ -11,6 +11,7 @@ from scripts.run_e2e_webapp import (
     _probe_slm_endpoint_reachability,
 )
 
+from src.services.ai.bhashini_service import BhashiniRuntimePreflight
 from src.services.ai.slm_extractor import SlmRuntimePreflight
 
 DEFAULT_TEST_PORT: Final[int] = 8000
@@ -107,3 +108,25 @@ def test_print_startup_banner_displays_live_and_mock_slm_preflight(
 
     assert "MOCK (offline parser" in mock_output
     assert "OFFLINE_HERMETIC" in mock_output
+
+    bhashini_live_preflight = BhashiniRuntimePreflight(
+        mode="LIVE",
+        endpoint_url="https://dhruva-api.bhashini.gov.in/services/inference/pipeline",
+        timeout_seconds=10.0,
+        asr_service_ids=("bhashini/bharatgen/asr",),
+        nmt_service_ids=("bhashini/cdac-noida/nmt",),
+        tts_service_ids=("bhashini/bodhan/indic-tts",),
+        activation_policy="SANDBOX_OPT_IN (ENABLE_LIVE_BHASHINI=true)",
+    )
+    _print_startup_banner(
+        host="127.0.0.1",
+        port=DEFAULT_TEST_PORT,
+        database_url="sqlite:///:memory:",
+        slm_preflight=mock_preflight,
+        bhashini_preflight=bhashini_live_preflight,
+        bhashini_connectivity_status="REACHABLE (dhruva-api.bhashini.gov.in:443)",
+    )
+    bhashini_output = capsys.readouterr().out
+    assert "BHASHINI Speech Runtime    : LIVE" in bhashini_output
+    assert "SANDBOX_OPT_IN" in bhashini_output
+    assert "REACHABLE (dhruva-api.bhashini.gov.in:443)" in bhashini_output

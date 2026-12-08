@@ -1618,15 +1618,87 @@
       });
     }
 
+    async function encodeBlobToPcmWavBase64(audioBlob, targetSampleRate = 8000) {
+      if (!audioBlob) return null;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      let audioContext = null;
+      try {
+        const rawArrayBuffer = await audioBlob.arrayBuffer();
+        audioContext = new AudioCtx();
+        const decodedBuffer = await audioContext.decodeAudioData(rawArrayBuffer.slice(0));
+        const durationSeconds = decodedBuffer.duration || (decodedBuffer.length / decodedBuffer.sampleRate);
+        const frameCount = Math.max(1, Math.ceil(durationSeconds * targetSampleRate));
+        const offlineContext = new OfflineAudioContext(1, frameCount, targetSampleRate);
+        const bufferSource = offlineContext.createBufferSource();
+        bufferSource.buffer = decodedBuffer;
+        bufferSource.connect(offlineContext.destination);
+        bufferSource.start(0);
+        const resampledBuffer = await offlineContext.startRendering();
+        const channelData = resampledBuffer.getChannelData(0);
+        const pcmDataSize = channelData.length * 2;
+        const wavBuffer = new ArrayBuffer(44 + pcmDataSize);
+        const view = new DataView(wavBuffer);
+        const writeAscii = (offset, text) => {
+          for (let index = 0; index < text.length; index += 1) {
+            view.setUint8(offset + index, text.charCodeAt(index));
+          }
+        };
+        writeAscii(0, "RIFF");
+        view.setUint32(4, 36 + pcmDataSize, true);
+        writeAscii(8, "WAVE");
+        writeAscii(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, targetSampleRate, true);
+        view.setUint32(28, targetSampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeAscii(36, "data");
+        view.setUint32(40, pcmDataSize, true);
+        let writeOffset = 44;
+        for (let sampleIdx = 0; sampleIdx < channelData.length; sampleIdx += 1) {
+          const clamped = Math.max(-1, Math.min(1, channelData[sampleIdx]));
+          view.setInt16(writeOffset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+          writeOffset += 2;
+        }
+        const wavBytes = new Uint8Array(wavBuffer);
+        let binaryString = "";
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < wavBytes.length; offset += chunkSize) {
+          binaryString += String.fromCharCode(...wavBytes.subarray(offset, offset + chunkSize));
+        }
+        return `data:audio/wav;base64,${btoa(binaryString)}`;
+      } catch (_) {
+        return null;
+      } finally {
+        if (audioContext && typeof audioContext.close === "function") {
+          try { await audioContext.close(); } catch (_) {}
+        }
+      }
+    }
+
     async function uploadVoiceClip(transcriptText, audioBlob, durationSeconds) {
-      const audioBase64 = await blobToBase64(audioBlob);
+      let audioBase64 = null;
+      let mediaType = audioBlob && audioBlob.type ? audioBlob.type : "audio/wav";
+      if (SANDBOX_CONFIG.liveBhashiniEnabled && audioBlob) {
+        const wavDataUri = await encodeBlobToPcmWavBase64(audioBlob, 8000);
+        if (wavDataUri) {
+          audioBase64 = wavDataUri;
+          mediaType = "audio/wav";
+        }
+      }
+      if (!audioBase64) {
+        audioBase64 = await blobToBase64(audioBlob);
+      }
       const response = await fetch(ENDPOINTS.media, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           transcript_text: transcriptText,
           audio_base64: audioBase64,
-          media_type: audioBlob && audioBlob.type ? audioBlob.type : "audio/wav",
+          media_type: mediaType,
           duration_seconds: Math.max(1, Math.round(durationSeconds || 3))
         })
       });
@@ -1848,19 +1920,23 @@
       container.scrollTop = container.scrollHeight;
     }
 
-    function appendWhatsAppVoiceBubble(audioUrl, durationSec, transcriptCaption) {
+    function appendWhatsAppVoiceBubble(audioUrl, durationSec, transcriptCaption, direction = "outgoing") {
       const container = document.getElementById("waMessages");
       const bubble = document.createElement("div");
-      bubble.className = "wa-bubble outgoing";
+      bubble.className = `wa-bubble ${direction}`;
+      const ticks = direction === "outgoing" ? '<span class="wa-ticks">✓✓</span>' : "";
+      const icon = direction === "outgoing" ? "🎤" : "🔊";
+      const durationLabel = durationSec ? ` (${durationSec}s)` : "";
       bubble.innerHTML = `
         <div class="wa-audio-player">
           <audio controls preload="metadata" src="${escapeHtml(audioUrl)}"></audio>
-          <div class="wa-voice-caption">🎤 "${escapeHtml(transcriptCaption)}" (${durationSec}s)</div>
+          <div class="wa-voice-caption">${icon} "${escapeHtml(transcriptCaption)}"${durationLabel}</div>
         </div>
-        <div class="wa-meta"><span>${formatClockNow()}</span><span class="wa-ticks">✓✓</span></div>
+        <div class="wa-meta"><span>${formatClockNow()}</span>${ticks}</div>
       `;
       container.appendChild(bubble);
       container.scrollTop = container.scrollHeight;
+      return bubble;
     }
 
     function addWhatsAppSystemNote(noteText) {
@@ -2001,7 +2077,8 @@
       const audioBlob = await stopWhatsAppRecorders();
       const spokenText = liveInput.value.trim();
 
-      if (!spokenText) {
+      const canUseLiveAsrWithoutBrowserTranscript = Boolean(SANDBOX_CONFIG.liveBhashiniEnabled && audioBlob);
+      if (!spokenText && !canUseLiveAsrWithoutBrowserTranscript) {
         liveInput.placeholder = "Mic speech not detected — type what you spoke & tap ➤";
         liveInput.focus();
         return;
@@ -2017,7 +2094,13 @@
       try {
         const uploaded = await uploadVoiceClip(spokenText, audioBlob, durationSeconds);
         const playbackSrc = audioBlob ? URL.createObjectURL(audioBlob) : uploaded.audio_recording_url;
-        appendWhatsAppVoiceBubble(playbackSrc, uploaded.audio_duration_seconds, spokenText);
+        const initialCaption = spokenText || "Live BHASHINI ASR transcription in progress...";
+        const sentVoiceBubble = appendWhatsAppVoiceBubble(
+          playbackSrc,
+          uploaded.audio_duration_seconds,
+          initialCaption,
+          "outgoing"
+        );
 
         const result = await postWebhookJson(
           ENDPOINTS.whatsapp,
@@ -2033,10 +2116,21 @@
           true
         );
         typingEl.classList.remove("visible");
+        const serverTranscript = result.extracted_entities && result.extracted_entities.resolved_transcript;
+        if (!spokenText && serverTranscript && sentVoiceBubble) {
+          const captionEl = sentVoiceBubble.querySelector(".wa-voice-caption");
+          if (captionEl) {
+            captionEl.textContent = `🎤 "${serverTranscript}" (${uploaded.audio_duration_seconds}s)`;
+          }
+        }
         const replyText = (result.outbound_notification && result.outbound_notification.formatted_message)
           || result.reprompt_message
           || "Processed.";
         appendWhatsAppTextBubble(replyText, "incoming");
+        const liveTtsUrl = result.outbound_notification && result.outbound_notification.audio_playback_url;
+        if (liveTtsUrl && liveTtsUrl.startsWith("data:audio/")) {
+          appendWhatsAppVoiceBubble(liveTtsUrl, null, "Live BHASHINI Bodhan Indic-TTS Reply", "incoming");
+        }
         if (!result.requires_reprompt) {
           state.whatsappSessionId = generateSessionId("sess-wa");
         }
@@ -2070,7 +2164,7 @@
       requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     }
 
-    function speakIvrPromptOutLoud(textToSpeak) {
+    function speakIvrPromptOutLoud(textToSpeak, liveAudioUrl = null) {
       return new Promise((resolve) => {
         const orb = document.getElementById("ivrOrb");
         const label = document.getElementById("ivrStateLabel");
@@ -2079,7 +2173,39 @@
         orb.textContent = "🔊";
         label.textContent = "IVR Speaking...";
 
-        if (state.ivrSpeakerMuted || !("speechSynthesis" in window)) {
+        const finishSpeech = () => {
+          state.ivrActiveAudioElement = null;
+          orb.classList.remove("speaking");
+          if (state.ivrInCall) {
+            orb.textContent = "🎤";
+            label.textContent = "Your turn — Tap 🎤 Speak Now";
+          }
+          resolve();
+        };
+
+        if (state.ivrSpeakerMuted) {
+          setTimeout(() => {
+            orb.classList.remove("speaking");
+            orb.textContent = "📞";
+            label.textContent = "Tap 🎤 Speak to reply";
+            resolve();
+          }, 700);
+          return;
+        }
+
+        if (liveAudioUrl && liveAudioUrl.startsWith("data:audio/")) {
+          if (state.ivrActiveAudioElement) {
+            try { state.ivrActiveAudioElement.pause(); } catch (_) {}
+          }
+          const audioElement = new Audio(liveAudioUrl);
+          state.ivrActiveAudioElement = audioElement;
+          audioElement.onended = finishSpeech;
+          audioElement.onerror = finishSpeech;
+          audioElement.play().catch(finishSpeech);
+          return;
+        }
+
+        if (!("speechSynthesis" in window)) {
           setTimeout(() => {
             orb.classList.remove("speaking");
             orb.textContent = "📞";
@@ -2098,15 +2224,6 @@
           || voices.find((v) => v.lang.startsWith(targetLang.split("-")[0]));
         if (matchingVoice) utterance.voice = matchingVoice;
         utterance.rate = 0.98;
-
-        const finishSpeech = () => {
-          orb.classList.remove("speaking");
-          if (state.ivrInCall) {
-            orb.textContent = "🎤";
-            label.textContent = "Your turn — Tap 🎤 Speak Now";
-          }
-          resolve();
-        };
         utterance.onend = finishSpeech;
         utterance.onerror = finishSpeech;
         window.speechSynthesis.speak(utterance);
@@ -2220,16 +2337,21 @@
       const audioBlob = await stopIvrRecorders();
       const spokenText = (manualSpeechOverride ?? state.ivrLiveTranscript).trim();
 
-      if (!spokenText) {
+      const canUseLiveIvrAsr = Boolean(SANDBOX_CONFIG.liveBhashiniEnabled && audioBlob);
+      if (!spokenText && !canUseLiveIvrAsr) {
         document.getElementById("ivrStateLabel").textContent = "Could not hear speech — tap 🎤 again or type below";
         document.getElementById("ivrFallbackBox").classList.add("visible");
         document.getElementById("ivrFallbackInput").focus();
         return;
       }
 
-      addIvrCaption(spokenText, "farmer");
+      if (spokenText) {
+        addIvrCaption(spokenText, "farmer");
+      }
       orb.textContent = "⏳";
-      document.getElementById("ivrStateLabel").textContent = "Verifying with AgriStack registries...";
+      document.getElementById("ivrStateLabel").textContent = SANDBOX_CONFIG.liveBhashiniEnabled
+        ? "Transcribing via Live BHASHINI & verifying registries..."
+        : "Verifying with AgriStack registries...";
 
       try {
         const uploaded = await uploadVoiceClip(spokenText, audioBlob, durationSeconds);
@@ -2242,16 +2364,22 @@
           received_at: new Date().toISOString()
         });
 
+        const serverTranscript = result.extracted_entities && result.extracted_entities.resolved_transcript;
+        if (!spokenText && serverTranscript) {
+          addIvrCaption(serverTranscript, "farmer");
+        }
+
         const spokenReply = (result.outbound_notification && result.outbound_notification.formatted_message)
           || result.reprompt_message
           || "Your request has been processed.";
+        const liveTtsUrl = result.outbound_notification && result.outbound_notification.audio_playback_url;
         addIvrCaption(spokenReply, "system");
         if (!result.requires_reprompt) {
           state.ivrSessionId = generateSessionId("sess-ivr");
         }
         await handlePostTurnSync(result);
         if (state.ivrInCall) {
-          await speakIvrPromptOutLoud(spokenReply);
+          await speakIvrPromptOutLoud(spokenReply, liveTtsUrl);
         }
       } catch (err) {
         addIvrCaption(`Error: ${err.message}`, "system");
@@ -2263,6 +2391,10 @@
       state.ivrInCall = false;
       state.ivrListening = false;
       clearInterval(state.ivrCallInterval);
+      if (state.ivrActiveAudioElement) {
+        try { state.ivrActiveAudioElement.pause(); } catch (_) {}
+        state.ivrActiveAudioElement = null;
+      }
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
       await stopIvrRecorders();
       document.getElementById("ivrActiveControls").classList.remove("visible");

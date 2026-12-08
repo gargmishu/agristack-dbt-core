@@ -16,6 +16,7 @@ from src.services.http_transport import (
 def setup_test_environment() -> None:
     """Configures default environment variables for test execution."""
     os.environ.setdefault("AGRISTACK_PEPPER_SECRET", "test_default_conftest_pepper_key")
+    os.environ.setdefault("ACTIVE_CROP_SEASON", "KHARIF-2026")
     os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "60")
     os.environ.setdefault("RATE_LIMIT_CAPACITY", "10")
 

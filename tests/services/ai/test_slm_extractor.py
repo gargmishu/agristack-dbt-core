@@ -16,13 +16,18 @@ from src.errors.service_errors import (
 from src.services.ai import (
     LiveSlmExtractor,
     MockSlmExtractor,
+    SlmExtractionContext,
     create_slm_extractor,
+    get_shared_ai_telemetry_hub,
     inspect_slm_runtime_preflight,
 )
 from src.services.ai.ai_mock_fixtures import MOCK_SLM_RULES
 
 EXPECTED_MIN_CONFIDENCE: Final[float] = 0.90
 _LIVE_CONFIDENCE_SCORE: Final[float] = 0.98
+_EXPECTED_RETRY_CALLS: Final[int] = 2
+_EXPECTED_PROMPT_TOKEN_COUNT: Final[int] = 90
+_EXPECTED_COMPLETION_TOKEN_COUNT: Final[int] = 25
 
 
 @pytest.mark.asyncio
@@ -759,3 +764,88 @@ def test_create_slm_extractor_and_preflight_respect_slm_timeout_and_residency(
     monkeypatch.setenv("SLM_ALLOWED_HOSTS", "api.external-llm.example")
     external_preflight = inspect_slm_runtime_preflight()
     assert "EXTERNAL_ALLOWLISTED" in external_preflight.residency_policy
+
+
+@pytest.mark.asyncio
+async def test_live_slm_extractor_injects_pending_slot_zdr_headers_telemetry_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies LLM-01/02/03/04: pending-slot prompt, ZDR headers, retry, telemetry & staging."""
+    telemetry_hub = get_shared_ai_telemetry_hub()
+    telemetry_hub.reset_all()
+    attempts = 0
+    captured_headers: list[httpx.Headers] = []
+    captured_user_prompts: list[str] = []
+
+    def resilient_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        captured_headers.append(request.headers)
+        body = json.loads(request.content.decode("utf-8"))
+        captured_user_prompts.append(body["messages"][1]["content"])
+        if attempts == 1:
+            return httpx.Response(HTTPStatus.TOO_MANY_REQUESTS, text="Rate limited")
+        structured_json = json.dumps(
+            {
+                "application_intent": "apply_subsidy",
+                "ai_confidence_score": 0.93,
+                "domain_entities": {"survey_number": "104/2"},
+                "is_adversarial_attempt": False,
+                "is_structured_menu_bypass": False,
+            }
+        )
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={
+                "choices": [{"message": {"content": structured_json}}],
+                "usage": {"prompt_tokens": 90, "completion_tokens": 25, "total_tokens": 115},
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(resilient_handler))
+    extractor = LiveSlmExtractor(
+        endpoint_url="https://api.external-llm.example/v1/chat/completions",
+        api_key="external_live_token",
+        http_client=client,
+        model_name="sovereign-indic-slm-7b",
+        allow_external_egress=True,
+        allowed_hosts=("api.external-llm.example",),
+        max_retries=2,
+        enforce_zero_data_retention=True,
+    )
+
+    extraction_context = SlmExtractionContext(
+        pending_slot=DomainEntityKey.SURVEY_NUMBER,
+        collected_entities={
+            DomainEntityKey.DISTRICT: "Sangrur",
+            DomainEntityKey.CROP_NAME: "Rice",
+        },
+        attempt_count=2,
+    )
+    result = await extractor.extract_entities(
+        "sess_llm02_turn2",
+        "104/2",
+        "hi-IN",
+        extraction_context=extraction_context,
+    )
+
+    assert result is not None
+    assert attempts == _EXPECTED_RETRY_CALLS
+    assert result.domain_entities == {DomainEntityKey.SURVEY_NUMBER: "104/2"}
+    assert "active_pending_slot=survey_number" in captured_user_prompts[-1]
+    assert '"district": "Sangrur"' in captured_user_prompts[-1]
+    assert captured_headers[-1].get("X-Zero-Data-Retention") == "true"
+    assert captured_headers[-1].get("X-No-Training") == "true"
+
+    slm_snapshot = telemetry_hub.get_recorder("sovereign_slm").snapshot()
+    assert slm_snapshot.total_requests == _EXPECTED_RETRY_CALLS
+    assert slm_snapshot.rate_limit_count == 1
+    assert slm_snapshot.prompt_tokens == _EXPECTED_PROMPT_TOKEN_COUNT
+    assert slm_snapshot.completion_tokens == _EXPECTED_COMPLETION_TOKEN_COUNT
+
+    # Staging prohibits MockSlmExtractor fallback and fails closed without live credentials
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.delenv("SLM_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("SLM_API_KEY", raising=False)
+    with pytest.raises(ServiceConfigurationError, match="endpoint URL is required"):
+        create_slm_extractor()

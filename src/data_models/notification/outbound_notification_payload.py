@@ -6,7 +6,7 @@ See: decisions/step3.5_adaptive_multichannel_confirmation_delivery.md
 
 from typing import Final
 
-from pydantic import Field, HttpUrl, model_validator
+from pydantic import Field, HttpUrl, field_validator, model_validator
 
 from src.data_models.common import (
     ChannelType,
@@ -20,6 +20,8 @@ from src.data_models.common import (
 
 # GSM 7-bit SS7/SIGTRAN maximum plain text character ceiling for USSD menus
 MAX_USSD_CHARACTERS: Final[int] = 160
+_DATA_AUDIO_URI_PREFIX: Final[str] = "data:audio/"
+_BASE64_MARKER: Final[str] = ";base64,"
 
 __all__ = [
     "MAX_USSD_CHARACTERS",
@@ -56,10 +58,27 @@ class OutboundNotificationPayload(StrictBaseModel):
     )
     language_locale: LanguageLocale = LanguageLocale.ENGLISH
     delivery_status: NotificationDeliveryStatus = NotificationDeliveryStatus.DELIVERED
-    audio_playback_url: HttpUrl | None = Field(
+    audio_playback_url: HttpUrl | str | None = Field(
         default=None,
-        description="Pre-signed synthesized TTS audio stream URL for IVR voice playback",
+        description=(
+            "Synthesized TTS audio stream URL (HTTP/HTTPS) or inline base64 data:audio URI "
+            "for IVR voice playback"
+        ),
     )
+
+    @field_validator("audio_playback_url", mode="after")
+    @classmethod
+    def validate_audio_playback_url(cls, raw_value: HttpUrl | str | None) -> HttpUrl | str | None:
+        """Accepts HTTP/HTTPS audio URLs or inline BHASHINI base64 `data:audio/...` URIs."""
+        if raw_value is None or isinstance(raw_value, HttpUrl):
+            return raw_value
+        stripped = raw_value.strip()
+        if stripped.startswith(_DATA_AUDIO_URI_PREFIX) and _BASE64_MARKER in stripped:
+            encoded_part = stripped.split(_BASE64_MARKER, maxsplit=1)[1].strip()
+            if not encoded_part:
+                raise ValueError("Inline data:audio URI must contain non-empty base64 audio data.")
+            return stripped
+        return HttpUrl(stripped)
 
     @model_validator(mode="after")
     def validate_ussd_character_ceiling(self) -> "OutboundNotificationPayload":

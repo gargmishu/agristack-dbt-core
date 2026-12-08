@@ -111,7 +111,7 @@ class MultichannelNotificationService:
             request.language_locale,
         )
 
-        audio_playback_url: HttpUrl | None = None
+        audio_playback_url: HttpUrl | str | None = None
 
         if request.channel_type == ChannelType.WHATSAPP:
             message = format_whatsapp_card(request)
@@ -120,7 +120,10 @@ class MultichannelNotificationService:
             raw_url = await self._bhashini_service.synthesize_speech(
                 spoken_text, str(request.language_locale)
             )
-            audio_playback_url = HttpUrl(raw_url)
+            cleaned_url = raw_url.strip()
+            audio_playback_url = (
+                cleaned_url if cleaned_url.startswith("data:audio/") else HttpUrl(cleaned_url)
+            )
             message = spoken_text
         else:
             message = format_plain_text_message(request)

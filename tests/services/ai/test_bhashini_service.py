@@ -1,4 +1,5 @@
 import base64
+import json
 from http import HTTPStatus
 from typing import Final
 
@@ -17,6 +18,8 @@ from src.services.ai import (
     LiveBhashiniService,
     MockBhashiniService,
     create_bhashini_service,
+    fetch_ulca_pipeline_credentials,
+    inspect_bhashini_runtime_preflight,
 )
 
 _TEST_SMALL_AUDIO_LIMIT_BYTES: Final[int] = 1024
@@ -462,3 +465,119 @@ async def test_live_bhashini_service_probes_remote_head_content_length_without_a
     assert bhashini_calls == 0
     assert len(probe_headers) == 1
     assert "authorization" not in probe_headers[0]
+
+
+@pytest.mark.asyncio
+async def test_create_bhashini_service_sandbox_opt_in_and_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies ENABLE_LIVE_BHASHINI opt-in, mock key rejection, and preflight summary."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("ENABLE_LIVE_BHASHINI", raising=False)
+    monkeypatch.delenv("BHASHINI_API_ENDPOINT", raising=False)
+    monkeypatch.delenv("BHASHINI_API_KEY", raising=False)
+
+    mock_preflight = inspect_bhashini_runtime_preflight()
+    assert mock_preflight.mode == "MOCK"
+    assert isinstance(create_bhashini_service(), MockBhashiniService)
+
+    # Enabling live BHASHINI with placeholder mock_ key fails closed
+    monkeypatch.setenv("ENABLE_LIVE_BHASHINI", "true")
+    monkeypatch.setenv(
+        "BHASHINI_API_ENDPOINT",
+        "https://dhruva-api.bhashini.gov.in/services/inference/pipeline",
+    )
+    monkeypatch.setenv("BHASHINI_API_KEY", "mock_bhashini_key_dev")
+    with pytest.raises(ServiceConfigurationError, match="Placeholder 'BHASHINI_API_KEY'"):
+        inspect_bhashini_runtime_preflight()
+    with pytest.raises(ServiceConfigurationError, match="Placeholder 'BHASHINI_API_KEY'"):
+        create_bhashini_service()
+
+    # Non-placeholder key activates LiveBhashiniService cleanly in sandbox mode
+    monkeypatch.setenv("BHASHINI_API_KEY", "live_dhruva_inference_token")
+    live_preflight = inspect_bhashini_runtime_preflight()
+    assert live_preflight.mode == "LIVE"
+    assert "SANDBOX_OPT_IN" in live_preflight.activation_policy
+    assert isinstance(create_bhashini_service(), LiveBhashiniService)
+
+
+@pytest.mark.asyncio
+async def test_live_bhashini_service_failover_local_resolver_and_ulca_refresh() -> None:
+    """Verifies ASR/NMT serviceId failover, local clip base64 resolution, and ULCA refresh."""
+    attempted_service_ids: list[str] = []
+    received_audio_inputs: list[dict[str, object]] = []
+
+    def failover_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getModelsPipeline"):
+            assert request.headers.get("userID") == "ulca-user-01"
+            assert request.headers.get("ulcaApiKey") == "ulca-api-key-01"
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={
+                    "pipelineInferenceAPIEndPoint": {
+                        "callbackUrl": "https://dhruva-api.bhashini.gov.in/services/inference/pipeline",
+                        "inferenceApiKey": {"value": "refreshed_dhruva_key"},
+                    }
+                },
+            )
+        body = json.loads(request.content.decode("utf-8"))
+        task = body["pipelineTasks"][0]
+        service_id = task["config"]["serviceId"]
+        attempted_service_ids.append(service_id)
+        if task["taskType"] == "asr":
+            received_audio_inputs.append(body["inputData"]["audio"][0])
+            if service_id == "bhashini/bharatgen/asr":
+                return httpx.Response(HTTPStatus.INTERNAL_SERVER_ERROR, text="DHRUVA-105")
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={
+                    "pipelineResponse": [
+                        {"taskType": "asr", "output": [{"source": "Failover transcript ok"}]}
+                    ]
+                },
+            )
+        if service_id == "bhashini/cdac-noida/nmt":
+            return httpx.Response(HTTPStatus.SERVICE_UNAVAILABLE, text="NMT timeout")
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={
+                "pipelineResponse": [
+                    {"taskType": "translation", "output": [{"target": "Failover translation ok"}]}
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(failover_handler))
+    refreshed = await fetch_ulca_pipeline_credentials(
+        user_id="ulca-user-01",
+        ulca_api_key="ulca-api-key-01",
+        http_client=client,
+    )
+    assert refreshed.inference_api_key == "refreshed_dhruva_key"
+
+    wav_stub = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    service = LiveBhashiniService(
+        endpoint_url=refreshed.callback_url,
+        api_key=refreshed.inference_api_key,
+        http_client=client,
+        local_audio_resolver=lambda url: (
+            (wav_stub, "audio/wav") if "/sandbox/media/" in url else None
+        ),
+    )
+    transcript = await service.transcribe_audio(
+        "http://127.0.0.1:8000/sandbox/media/clip-local123.wav",
+        "hi-IN",
+    )
+    assert transcript == "Failover transcript ok"
+    assert "audioContent" in received_audio_inputs[0]
+    assert attempted_service_ids[:2] == [
+        "bhashini/bharatgen/asr",
+        "ai4bharat/conformer-hi-gpu--t4",
+    ]
+
+    translated = await service.translate_text("मेरी फसल खराब हो गई", "hi-IN", "en-IN")
+    assert translated == "Failover translation ok"
+    assert attempted_service_ids[2:] == [
+        "bhashini/cdac-noida/nmt",
+        "bhashini/iiith/nmt-all",
+    ]

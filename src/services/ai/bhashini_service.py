@@ -14,9 +14,11 @@ Architectural Boundary (Layer 3 Bhashini Models vs. Layer 1 Telephony Edge):
   8kHz/16kHz audio streams into `agristack-dbt-core`, which tokenizes PII in RAM (Layer 2),
   invokes `BhashiniService` (Layer 3), and enforces 3-Gate eligibility governance (Layer 4).
 
-In production environments, LiveBhashiniService enforces live HTTPS communication with
-strict fail-fast configuration and fail-closed error handling (no mock fallback).
-In non-production, MockBhashiniService provides deterministic simulation for offline testing.
+In production and staging environments, LiveBhashiniService enforces live HTTPS communication
+with strict fail-fast configuration and fail-closed error handling (no mock fallback).
+In non-production sandbox mode, setting `ENABLE_LIVE_BHASHINI=true` with non-placeholder
+credentials opts cleanly into LiveBhashiniService; otherwise MockBhashiniService provides
+deterministic simulation for offline testing.
 
 See: decisions/step2.0_canonical_domain_schemas.md (Section 3.2)
 See: decisions/step3.1_foundational_mock_boundaries.md (Section 3.1)
@@ -24,22 +26,37 @@ See: decisions/step3.7_live_service_integration.md
 See: decisions/step3.6_speech_and_translation_evaluation.md
 """
 
+from __future__ import annotations
+
+import base64
 import hashlib
 import logging
-from typing import Any, Final, Protocol, Self
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import Any, Final, Literal, Protocol, Self
 
 from httpx import AsyncClient
 
 from src.config.service_settings import (
     get_bhashini_api_key,
     get_bhashini_endpoint,
+    get_bhashini_pipeline_id,
+    get_bhashini_timeout_seconds,
+    get_bhashini_ulca_api_key,
+    get_bhashini_user_id,
+    get_enable_live_bhashini,
     get_max_audio_payload_bytes,
+    is_live_only_environment,
     is_production,
 )
 from src.errors.service_errors import (
     AudioPayloadTooLargeError,
+    ServiceConfigurationError,
     ServiceRequestPayloadError,
     ServiceResponsePayloadError,
+    ServiceUnavailableError,
 )
 from src.services.ai.ai_mock_fixtures import (
     DEFAULT_NMT_FALLBACK_KEY,
@@ -48,6 +65,13 @@ from src.services.ai.ai_mock_fixtures import (
     MOCK_STREAM_EMPTY_KEYWORD,
     MOCK_STREAM_ERROR_KEYWORDS,
     MOCK_TTS_URL_TEMPLATE,
+)
+from src.services.ai.ai_runtime_resilience import (
+    AiCircuitBreaker,
+    AiCircuitBreakerConfig,
+    AiInferenceTelemetryRecorder,
+    get_shared_ai_telemetry_hub,
+    is_retryable_service_error,
 )
 from src.services.http_transport import (
     ServiceHttpTransport,
@@ -58,28 +82,76 @@ from src.services.http_transport import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BhashiniRuntimePreflight",
     "BhashiniService",
     "LiveBhashiniService",
     "MockBhashiniService",
+    "UlcaPipelineCredentials",
     "create_bhashini_service",
+    "fetch_ulca_pipeline_credentials",
+    "inspect_bhashini_runtime_preflight",
     "probe_remote_audio_size",
     "validate_audio_payload_size",
 ]
 
-_DEFAULT_AI_TIMEOUT_SECONDS: Final[float] = 10.0
 _DEFAULT_AUDIO_PROBE_TIMEOUT_SECONDS: Final[float] = 2.0
 _BASE64_BYTES_PER_QUANTUM: Final[int] = 3
 _BASE64_CHARS_PER_QUANTUM: Final[int] = 4
 _BASE64_DOUBLE_PADDING_BYTES: Final[int] = 2
 _ULCA_PIPELINE_PATH: Final[str] = "/services/inference/pipeline"
-_DEFAULT_ASR_SERVICE_ID: Final[str] = "bhashini/bharatgen/asr"
-_DEFAULT_NMT_SERVICE_ID: Final[str] = "bhashini/cdac-noida/nmt"
-_DEFAULT_TTS_SERVICE_ID: Final[str] = "bhashini/bodhan/indic-tts"
+_ULCA_CONFIG_BASE_URL: Final[str] = "https://meity-auth.ulcacontrib.org"
+_ULCA_GET_MODELS_PIPELINE_PATH: Final[str] = "/ulca/apis/v0/model/getModelsPipeline"
+_DEFAULT_ASR_SERVICE_IDS: Final[tuple[str, ...]] = (
+    "bhashini/bharatgen/asr",
+    "ai4bharat/conformer-hi-gpu--t4",
+    "bhashini/iitm/asr-misc--gpu--t4",
+)
+_DEFAULT_NMT_SERVICE_IDS: Final[tuple[str, ...]] = (
+    "bhashini/cdac-noida/nmt",
+    "bhashini/iiith/nmt-all",
+)
+_DEFAULT_TTS_SERVICE_IDS: Final[tuple[str, ...]] = ("bhashini/bodhan/indic-tts",)
 _DEFAULT_AUDIO_FORMAT: Final[str] = "wav"
 _DEFAULT_SAMPLING_RATE_HZ: Final[int] = 8000
 _DEFAULT_TTS_GENDER: Final[str] = "female"
 _DATA_URI_PREFIX: Final[str] = "data:"
 _DATA_URI_WAV_PREFIX: Final[str] = "data:audio/wav;base64,"
+_MOCK_KEY_PREFIX: Final[str] = "mock_"
+_MEDIA_TYPE_TO_AUDIO_FORMAT: Final[dict[str, str]] = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mp4": "mp4",
+    "audio/flac": "flac",
+}
+_MAX_REGISTERED_AUDIO_TRANSCRIPTS: Final[int] = 128
+
+LocalAudioResolver = Callable[[str], tuple[bytes, str] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class BhashiniRuntimePreflight:
+    """Preflight summary describing resolved Bhashini speech/translation runtime mode."""
+
+    mode: Literal["LIVE", "MOCK"]
+    endpoint_url: str | None
+    timeout_seconds: float
+    asr_service_ids: tuple[str, ...]
+    nmt_service_ids: tuple[str, ...]
+    tts_service_ids: tuple[str, ...]
+    activation_policy: str
+
+
+@dataclass(frozen=True, slots=True)
+class UlcaPipelineCredentials:
+    """Refreshed ULCA Dhruva inference callback URL and Authorization credential."""
+
+    callback_url: str
+    inference_api_key: str
+    pipeline_id: str
 
 
 def validate_audio_payload_size(
@@ -175,6 +247,151 @@ async def probe_remote_audio_size(
     return content_length
 
 
+async def fetch_ulca_pipeline_credentials(  # noqa: PLR0913
+    *,
+    user_id: str | None = None,
+    ulca_api_key: str | None = None,
+    pipeline_id: str | None = None,
+    config_base_url: str = _ULCA_CONFIG_BASE_URL,
+    http_client: AsyncClient | None = None,
+    timeout_seconds: float | None = None,
+) -> UlcaPipelineCredentials:
+    """Refreshes live Dhruva callback URL and inference key via ULCA getModelsPipeline.
+
+    Exchanges developer `BHASHINI_USER_ID` and `BHASHINI_ULCA_API_KEY` credentials against
+    the MeitY ULCA configuration handshake so expired inference keys can be renewed cleanly
+    at startup without manual token copying.
+    """
+    resolved_user_id = (user_id or get_bhashini_user_id() or "").strip()
+    resolved_ulca_key = (ulca_api_key or get_bhashini_ulca_api_key() or "").strip()
+    resolved_pipeline_id = (pipeline_id or get_bhashini_pipeline_id()).strip()
+    if not resolved_user_id or not resolved_ulca_key:
+        raise ServiceConfigurationError(
+            "Both 'BHASHINI_USER_ID' and 'BHASHINI_ULCA_API_KEY' are required to refresh "
+            "ULCA pipeline credentials.",
+            service_name="bhashini",
+        )
+
+    resolved_timeout = (
+        timeout_seconds if timeout_seconds is not None else get_bhashini_timeout_seconds()
+    )
+    resolved_client = http_client or get_shared_http_client()
+    target_url = f"{config_base_url.rstrip('/')}{_ULCA_GET_MODELS_PIPELINE_PATH}"
+    handshake_payload: dict[str, Any] = {
+        "pipelineTasks": [
+            {"taskType": "asr", "config": {"language": {"sourceLanguage": "hi"}}},
+            {
+                "taskType": "translation",
+                "config": {"language": {"sourceLanguage": "hi", "targetLanguage": "en"}},
+            },
+            {"taskType": "tts", "config": {"language": {"sourceLanguage": "hi"}}},
+        ],
+        "pipelineRequestConfig": {"pipelineId": resolved_pipeline_id},
+    }
+    try:
+        response = await resolved_client.post(
+            target_url,
+            json=handshake_payload,
+            headers={
+                "Content-Type": "application/json",
+                "userID": resolved_user_id,
+                "ulcaApiKey": resolved_ulca_key,
+            },
+            timeout=resolved_timeout,
+        )
+    except Exception as error:
+        raise ServiceUnavailableError(
+            f"ULCA getModelsPipeline handshake failed: {error}",
+            service_name="bhashini",
+        ) from error
+
+    if response.status_code != HTTPStatus.OK:
+        raise ServiceUnavailableError(
+            f"ULCA getModelsPipeline handshake returned status={response.status_code}.",
+            service_name="bhashini",
+            status_code=response.status_code,
+        )
+
+    try:
+        response_data = response.json()
+        endpoint_block = response_data["pipelineInferenceAPIEndPoint"]
+        callback_url = str(endpoint_block["callbackUrl"]).strip()
+        inference_key = str(endpoint_block["inferenceApiKey"]["value"]).strip()
+    except Exception as error:
+        raise ServiceResponsePayloadError(
+            f"ULCA getModelsPipeline response from {target_url} violated schema: {error}",
+            service_name="bhashini",
+        ) from error
+
+    if not callback_url or not inference_key:
+        raise ServiceResponsePayloadError(
+            f"ULCA getModelsPipeline response from {target_url} returned empty credentials.",
+            service_name="bhashini",
+        )
+
+    return UlcaPipelineCredentials(
+        callback_url=callback_url,
+        inference_api_key=inference_key,
+        pipeline_id=resolved_pipeline_id,
+    )
+
+
+def inspect_bhashini_runtime_preflight(
+    *,
+    require_live: bool | None = None,
+) -> BhashiniRuntimePreflight:
+    """Inspects Bhashini environment settings and returns the resolved runtime mode.
+
+    Raises:
+        ServiceConfigurationError: If live mode is mandatory or explicitly opted in via
+            `ENABLE_LIVE_BHASHINI=true` while endpoint/key credentials are missing or mock.
+    """
+    resolved_timeout = get_bhashini_timeout_seconds()
+    must_be_live = is_live_only_environment() if require_live is None else require_live
+    if must_be_live:
+        configured_endpoint = get_bhashini_endpoint()
+        configured_key = get_bhashini_api_key()
+        _validate_live_bhashini_credentials(configured_endpoint, configured_key)
+        activation_label = (
+            "PRODUCTION_MANDATORY (Fail-Closed Live Speech)"
+            if is_production()
+            else "LIVE_ONLY_ENVIRONMENT (Fail-Closed Live Speech)"
+        )
+        return BhashiniRuntimePreflight(
+            mode="LIVE",
+            endpoint_url=configured_endpoint,
+            timeout_seconds=resolved_timeout,
+            asr_service_ids=_DEFAULT_ASR_SERVICE_IDS,
+            nmt_service_ids=_DEFAULT_NMT_SERVICE_IDS,
+            tts_service_ids=_DEFAULT_TTS_SERVICE_IDS,
+            activation_policy=activation_label,
+        )
+
+    if require_live is None and get_enable_live_bhashini():
+        configured_endpoint = get_bhashini_endpoint()
+        configured_key = get_bhashini_api_key()
+        _validate_live_bhashini_credentials(configured_endpoint, configured_key)
+        return BhashiniRuntimePreflight(
+            mode="LIVE",
+            endpoint_url=configured_endpoint,
+            timeout_seconds=resolved_timeout,
+            asr_service_ids=_DEFAULT_ASR_SERVICE_IDS,
+            nmt_service_ids=_DEFAULT_NMT_SERVICE_IDS,
+            tts_service_ids=_DEFAULT_TTS_SERVICE_IDS,
+            activation_policy="SANDBOX_OPT_IN (ENABLE_LIVE_BHASHINI=true)",
+        )
+
+    return BhashiniRuntimePreflight(
+        mode="MOCK",
+        endpoint_url=None,
+        timeout_seconds=resolved_timeout,
+        asr_service_ids=_DEFAULT_ASR_SERVICE_IDS,
+        nmt_service_ids=_DEFAULT_NMT_SERVICE_IDS,
+        tts_service_ids=_DEFAULT_TTS_SERVICE_IDS,
+        activation_policy="OFFLINE_HERMETIC (Deterministic Mock Speech/Translation)",
+    )
+
+
 class BhashiniService(Protocol):
     """Protocol interface for multi-lingual Indic speech and translation perception.
 
@@ -200,7 +417,8 @@ class LiveBhashiniService:
     """Production live client executing HTTPS calls to sovereign Bhashini ULCA gateways.
 
     Dispatches standard ULCA inference pipeline tasks (`asr`, `translation`, `tts`) to
-    `/services/inference/pipeline`. Strictly requires endpoint URL, inference API key,
+    `/services/inference/pipeline` with verified `serviceId` failover, per-task circuit-breaker
+    protection, and latency telemetry. Strictly requires endpoint URL, inference API key,
     and pooled HTTP client. Fails closed with ServiceUnavailableError on network errors,
     timeouts, or remote 5xx outages, raises ServiceRequestPayloadError on malformed audio
     streams or unprocessable payloads (400/415/422), and raises ServiceResponsePayloadError
@@ -213,21 +431,46 @@ class LiveBhashiniService:
         api_key: str,
         http_client: AsyncClient,
         *,
-        timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         max_audio_payload_bytes: int | None = None,
         audio_probe_client: AsyncClient | None = None,
+        asr_service_ids: tuple[str, ...] = _DEFAULT_ASR_SERVICE_IDS,
+        nmt_service_ids: tuple[str, ...] = _DEFAULT_NMT_SERVICE_IDS,
+        tts_service_ids: tuple[str, ...] = _DEFAULT_TTS_SERVICE_IDS,
+        local_audio_resolver: LocalAudioResolver | None = None,
+        circuit_breaker_config: AiCircuitBreakerConfig | None = None,
     ) -> None:
-        """Initializes live Bhashini client with mandatory credentials and transport."""
+        """Initializes live Bhashini client with mandatory credentials, failover, and telemetry."""
         normalized_base_url = self._normalize_base_endpoint(endpoint_url)
+        resolved_timeout = (
+            timeout_seconds if timeout_seconds is not None else get_bhashini_timeout_seconds()
+        )
         self._max_audio_payload_bytes = max_audio_payload_bytes
         self._audio_probe_client = audio_probe_client
+        self._asr_service_ids = asr_service_ids or _DEFAULT_ASR_SERVICE_IDS
+        self._nmt_service_ids = nmt_service_ids or _DEFAULT_NMT_SERVICE_IDS
+        self._tts_service_ids = tts_service_ids or _DEFAULT_TTS_SERVICE_IDS
+        self._local_audio_resolver = local_audio_resolver
+        self._task_circuit_breakers: dict[str, AiCircuitBreaker] = {
+            "asr": AiCircuitBreaker(service_name="bhashini_asr", config=circuit_breaker_config),
+            "translation": AiCircuitBreaker(
+                service_name="bhashini_nmt", config=circuit_breaker_config
+            ),
+            "tts": AiCircuitBreaker(service_name="bhashini_tts", config=circuit_breaker_config),
+        }
+        telemetry_hub = get_shared_ai_telemetry_hub()
+        self._task_telemetry: dict[str, AiInferenceTelemetryRecorder] = {
+            "asr": telemetry_hub.get_recorder("bhashini_asr"),
+            "translation": telemetry_hub.get_recorder("bhashini_nmt"),
+            "tts": telemetry_hub.get_recorder("bhashini_tts"),
+        }
         self._transport = ServiceHttpTransport(
             http_client=http_client,
             api_key=api_key,
             config=ServiceTransportConfig(
                 service_name="bhashini",
                 service_title="Bhashini",
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=resolved_timeout,
                 auth_scheme="",
             ),
             base_url=normalized_base_url,
@@ -240,9 +483,10 @@ class LiveBhashiniService:
         endpoint_url: str | None = None,
         api_key: str | None = None,
         http_client: AsyncClient | None = None,
-        timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         max_audio_payload_bytes: int | None = None,
         audio_probe_client: AsyncClient | None = None,
+        local_audio_resolver: LocalAudioResolver | None = None,
     ) -> Self:
         """Factory constructor building live instance from environment settings or overrides."""
         return cls(
@@ -252,7 +496,12 @@ class LiveBhashiniService:
             timeout_seconds=timeout_seconds,
             max_audio_payload_bytes=max_audio_payload_bytes,
             audio_probe_client=audio_probe_client,
+            local_audio_resolver=local_audio_resolver,
         )
+
+    def bind_local_audio_resolver(self, resolver: LocalAudioResolver | None) -> None:
+        """Binds an optional in-RAM resolver translating sandbox media URLs to inline audio."""
+        self._local_audio_resolver = resolver
 
     # -------------------------------------------------------------------------
     # Primary Public Workflow Entrypoints
@@ -287,18 +536,21 @@ class LiveBhashiniService:
             if self._max_audio_payload_bytes is not None
             else get_max_audio_payload_bytes()
         )
+        effective_audio_url, effective_audio_format = self._resolve_effective_audio_source(
+            audio_url
+        )
         validate_audio_payload_size(
-            audio_url,
+            effective_audio_url,
             max_bytes=effective_max_bytes,
             audio_size_bytes=audio_size_bytes,
         )
         if (
             self._audio_probe_client is not None
             and audio_size_bytes is None
-            and not audio_url.strip().startswith(_DATA_URI_PREFIX)
+            and not effective_audio_url.strip().startswith(_DATA_URI_PREFIX)
         ):
             await probe_remote_audio_size(
-                audio_url,
+                effective_audio_url,
                 http_client=self._audio_probe_client,
                 max_bytes=effective_max_bytes,
             )
@@ -307,25 +559,24 @@ class LiveBhashiniService:
         source_language = self._extract_language_code(language_locale)
         logger.info("Live transcribing audio for url_hash=%s locale=%s", url_hash, language_locale)
 
-        payload: dict[str, Any] = {
-            "pipelineTasks": [
-                {
-                    "taskType": "asr",
-                    "config": {
-                        "language": {"sourceLanguage": source_language},
-                        "serviceId": _DEFAULT_ASR_SERVICE_ID,
-                        "audioFormat": _DEFAULT_AUDIO_FORMAT,
-                        "samplingRate": _DEFAULT_SAMPLING_RATE_HZ,
-                    },
-                }
-            ],
-            "inputData": {"audio": [self._build_audio_input(audio_url)]},
-        }
-        # TODO(docs/live_llm_production_hardening.md#LLM-06): Benchmark live ASR latency
-        # against telephony SIP timeout budgets.
-        response_data = await self._transport.post_json(
-            _ULCA_PIPELINE_PATH,
-            payload=payload,
+        audio_input = self._build_audio_input(effective_audio_url)
+        response_data = await self._dispatch_with_service_failover(
+            task_type="asr",
+            service_ids=self._asr_service_ids,
+            payload_builder=lambda service_id: {
+                "pipelineTasks": [
+                    {
+                        "taskType": "asr",
+                        "config": {
+                            "language": {"sourceLanguage": source_language},
+                            "serviceId": service_id,
+                            "audioFormat": effective_audio_format,
+                            "samplingRate": _DEFAULT_SAMPLING_RATE_HZ,
+                        },
+                    }
+                ],
+                "inputData": {"audio": [audio_input]},
+            },
             context_label=f"audio_hash={url_hash}",
         )
         transcript = self._extract_pipeline_text_field(response_data, field_name="source")
@@ -365,26 +616,24 @@ class LiveBhashiniService:
         if source_language == target_language:
             return text
 
-        payload: dict[str, Any] = {
-            "pipelineTasks": [
-                {
-                    "taskType": "translation",
-                    "config": {
-                        "language": {
-                            "sourceLanguage": source_language,
-                            "targetLanguage": target_language,
+        response_data = await self._dispatch_with_service_failover(
+            task_type="translation",
+            service_ids=self._nmt_service_ids,
+            payload_builder=lambda service_id: {
+                "pipelineTasks": [
+                    {
+                        "taskType": "translation",
+                        "config": {
+                            "language": {
+                                "sourceLanguage": source_language,
+                                "targetLanguage": target_language,
+                            },
+                            "serviceId": service_id,
                         },
-                        "serviceId": _DEFAULT_NMT_SERVICE_ID,
-                    },
-                }
-            ],
-            "inputData": {"input": [{"source": text}]},
-        }
-        # TODO(docs/live_llm_production_hardening.md#LLM-06): Verify Zero-PII redaction and
-        # timeout budgets on live NMT calls.
-        response_data = await self._transport.post_json(
-            _ULCA_PIPELINE_PATH,
-            payload=payload,
+                    }
+                ],
+                "inputData": {"input": [{"source": text}]},
+            },
             context_label=f"{source_locale}->{target_locale}",
         )
         translated_text = self._extract_pipeline_text_field(response_data, field_name="target")
@@ -420,25 +669,23 @@ class LiveBhashiniService:
             raise ValueError("Cannot synthesize empty response text into speech.")
 
         source_language = self._extract_language_code(language_locale)
-        payload: dict[str, Any] = {
-            "pipelineTasks": [
-                {
-                    "taskType": "tts",
-                    "config": {
-                        "language": {"sourceLanguage": source_language},
-                        "serviceId": _DEFAULT_TTS_SERVICE_ID,
-                        "gender": _DEFAULT_TTS_GENDER,
-                        "samplingRate": _DEFAULT_SAMPLING_RATE_HZ,
-                    },
-                }
-            ],
-            "inputData": {"input": [{"source": text}]},
-        }
-        # TODO(docs/live_llm_production_hardening.md#LLM-06): Benchmark end-to-end IVR voice
-        # turn latency against SIP timeouts.
-        response_data = await self._transport.post_json(
-            _ULCA_PIPELINE_PATH,
-            payload=payload,
+        response_data = await self._dispatch_with_service_failover(
+            task_type="tts",
+            service_ids=self._tts_service_ids,
+            payload_builder=lambda service_id: {
+                "pipelineTasks": [
+                    {
+                        "taskType": "tts",
+                        "config": {
+                            "language": {"sourceLanguage": source_language},
+                            "serviceId": service_id,
+                            "gender": _DEFAULT_TTS_GENDER,
+                            "samplingRate": _DEFAULT_SAMPLING_RATE_HZ,
+                        },
+                    }
+                ],
+                "inputData": {"input": [{"source": text}]},
+            },
             context_label=f"locale={language_locale}",
         )
         audio_uri = self._extract_pipeline_audio_uri(response_data)
@@ -453,6 +700,101 @@ class LiveBhashiniService:
     # -------------------------------------------------------------------------
     # Private Helpers (Strictly at Bottom)
     # -------------------------------------------------------------------------
+
+    async def _dispatch_with_service_failover(
+        self,
+        *,
+        task_type: str,
+        service_ids: tuple[str, ...],
+        payload_builder: Callable[[str], dict[str, Any]],
+        context_label: str,
+    ) -> dict[str, Any]:
+        """Dispatches a ULCA pipeline task with circuit-breaker gating and serviceId failover."""
+        circuit_breaker = self._task_circuit_breakers[task_type]
+        telemetry_recorder = self._task_telemetry[task_type]
+        try:
+            circuit_breaker.ensure_closed()
+        except ServiceUnavailableError:
+            telemetry_recorder.record_circuit_open_rejection()
+            raise
+
+        last_unavailable_error: ServiceUnavailableError | None = None
+        for service_index, service_id in enumerate(service_ids):
+            started_monotonic = time.monotonic()
+            try:
+                response_data = await self._transport.post_json(
+                    _ULCA_PIPELINE_PATH,
+                    payload=payload_builder(service_id),
+                    context_label=f"{context_label} serviceId={service_id}",
+                )
+            except Exception as error:
+                elapsed_seconds = time.monotonic() - started_monotonic
+                status_code = (
+                    error.status_code if isinstance(error, ServiceUnavailableError) else None
+                )
+                telemetry_recorder.record_call(
+                    latency_seconds=elapsed_seconds,
+                    succeeded=False,
+                    status_code=status_code,
+                )
+                if not is_retryable_service_error(error):
+                    raise
+                if isinstance(error, ServiceUnavailableError):
+                    last_unavailable_error = error
+                has_fallback = service_index + 1 < len(service_ids)
+                if has_fallback:
+                    logger.warning(
+                        "Bhashini %s serviceId=%s failed (%s); failing over to next serviceId",
+                        task_type,
+                        service_id,
+                        error,
+                    )
+                    continue
+                circuit_breaker.record_failure()
+                raise
+
+            elapsed_seconds = time.monotonic() - started_monotonic
+            telemetry_recorder.record_call(latency_seconds=elapsed_seconds, succeeded=True)
+            circuit_breaker.record_success()
+            return response_data
+
+        circuit_breaker.record_failure()
+        if last_unavailable_error is not None:
+            raise last_unavailable_error
+        raise ServiceUnavailableError(
+            f"All Bhashini {task_type} serviceIds failed for {context_label}.",
+            service_name="bhashini",
+        )
+
+    def _resolve_effective_audio_source(self, audio_url: str) -> tuple[str, str]:
+        """Resolves local sandbox URLs into inline base64 data URIs and derives audioFormat."""
+        stripped_url = audio_url.strip()
+        if self._local_audio_resolver is not None and not stripped_url.startswith(_DATA_URI_PREFIX):
+            resolved_clip = self._local_audio_resolver(stripped_url)
+            if resolved_clip is not None:
+                raw_bytes, media_type = resolved_clip
+                normalized_mime = media_type.split(";", maxsplit=1)[0].strip().lower()
+                audio_format = _MEDIA_TYPE_TO_AUDIO_FORMAT.get(
+                    normalized_mime, _DEFAULT_AUDIO_FORMAT
+                )
+                encoded_bytes = base64.b64encode(raw_bytes).decode("ascii")
+                return f"data:{normalized_mime};base64,{encoded_bytes}", audio_format
+
+        return stripped_url, self._detect_audio_format(stripped_url)
+
+    @staticmethod
+    def _detect_audio_format(audio_url: str) -> str:
+        """Detects ULCA audioFormat ('wav', 'webm', 'ogg', 'mp3', etc.) from URI or extension."""
+        lowered_url = audio_url.strip().lower()
+        if lowered_url.startswith(_DATA_URI_PREFIX) and "," in lowered_url:
+            header_part = lowered_url.split(",", maxsplit=1)[0]
+            mime_candidate = header_part[5:].split(";", maxsplit=1)[0].strip()
+            return _MEDIA_TYPE_TO_AUDIO_FORMAT.get(mime_candidate, _DEFAULT_AUDIO_FORMAT)
+        clean_path = lowered_url.split("?", maxsplit=1)[0]
+        for extension in ("webm", "ogg", "mp3", "mp4", "flac", "wav"):
+            if clean_path.endswith(f".{extension}"):
+                return extension
+        return _DEFAULT_AUDIO_FORMAT
 
     @staticmethod
     def _normalize_base_endpoint(endpoint_url: str) -> str:
@@ -523,9 +865,6 @@ class LiveBhashiniService:
         return None
 
 
-_MAX_REGISTERED_AUDIO_TRANSCRIPTS: Final[int] = 128
-
-
 class MockBhashiniService:
     """Deterministic local simulation of Bhashini perception for offline testing."""
 
@@ -582,33 +921,38 @@ class MockBhashiniService:
         return MOCK_TTS_URL_TEMPLATE.format(locale=clean_locale)
 
 
-def create_bhashini_service(
+def create_bhashini_service(  # noqa: PLR0913
+    *,
     endpoint_url: str | None = None,
     api_key: str | None = None,
     http_client: AsyncClient | None = None,
-    timeout_seconds: float = _DEFAULT_AI_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
     require_live: bool | None = None,
+    local_audio_resolver: LocalAudioResolver | None = None,
 ) -> BhashiniService:
     """Factory creating appropriate Bhashini service implementation based on environment.
 
-    Resolution follows a 3-tier precedence model:
-    1.  Mandatory Production: If require_live=True (or ENVIRONMENT='production' is set),
-       constructs LiveBhashiniService via environment settings, failing fast if credentials
-       are missing.
+    Resolution follows a 4-tier precedence model:
+    1. Mandatory Production / Staging: If require_live=True (or ENVIRONMENT is 'production' or
+       'staging'), constructs LiveBhashiniService via environment settings, failing fast if
+       credentials are missing or placeholder.
     2. Explicit Parameters: If endpoint_url and api_key are provided directly as arguments,
        constructs LiveBhashiniService targeting those coordinates (useful for local WireMock,
        stub proxies, or partial sandbox integration without enforcing production invariants).
-    3. Offline Simulation: If require_live is False and explicit credentials are not passed
-       (even if present in environment variables), returns MockBhashiniService to guarantee
-       offline test isolation for local development and CI pipelines.
+    3. Explicit Sandbox Opt-In: When require_live is None and ENABLE_LIVE_BHASHINI=true,
+       constructs LiveBhashiniService after validating non-placeholder BHASHINI_API_ENDPOINT
+       and BHASHINI_API_KEY credentials.
+    4. Offline Simulation: Otherwise returns MockBhashiniService to guarantee offline test
+       isolation for local development and CI pipelines.
     """
-    must_be_live = is_production() if require_live is None else require_live
+    must_be_live = is_live_only_environment() if require_live is None else require_live
     if must_be_live:
         return LiveBhashiniService.from_env(
             endpoint_url=endpoint_url,
             api_key=api_key,
             http_client=http_client,
             timeout_seconds=timeout_seconds,
+            local_audio_resolver=local_audio_resolver,
         )
 
     if endpoint_url and api_key:
@@ -617,6 +961,19 @@ def create_bhashini_service(
             api_key=api_key,
             http_client=http_client or get_shared_http_client(),
             timeout_seconds=timeout_seconds,
+            local_audio_resolver=local_audio_resolver,
+        )
+
+    if require_live is None and get_enable_live_bhashini():
+        configured_endpoint = get_bhashini_endpoint()
+        configured_key = get_bhashini_api_key()
+        _validate_live_bhashini_credentials(configured_endpoint, configured_key)
+        return LiveBhashiniService.from_env(
+            endpoint_url=configured_endpoint,
+            api_key=configured_key,
+            http_client=http_client,
+            timeout_seconds=timeout_seconds,
+            local_audio_resolver=local_audio_resolver,
         )
 
     return MockBhashiniService()
@@ -625,6 +982,31 @@ def create_bhashini_service(
 # -----------------------------------------------------------------------------
 # Private Module Helpers (Strictly at Bottom)
 # -----------------------------------------------------------------------------
+
+
+def _validate_live_bhashini_credentials(
+    endpoint_url: str | None,
+    api_key: str | None,
+) -> None:
+    """Validates non-empty, non-placeholder Bhashini credentials for live activation."""
+    if not endpoint_url or not endpoint_url.strip():
+        raise ServiceConfigurationError(
+            "Required environment variable 'BHASHINI_API_ENDPOINT' is missing or empty "
+            "for live Bhashini speech activation.",
+            service_name="bhashini",
+        )
+    if not api_key or not api_key.strip():
+        raise ServiceConfigurationError(
+            "Required environment variable 'BHASHINI_API_KEY' is missing or empty "
+            "for live Bhashini speech activation.",
+            service_name="bhashini",
+        )
+    if api_key.strip().lower().startswith(_MOCK_KEY_PREFIX):
+        raise ServiceConfigurationError(
+            "Placeholder 'BHASHINI_API_KEY' (mock_*) cannot be used when live Bhashini "
+            "mode is enabled.",
+            service_name="bhashini",
+        )
 
 
 def _estimate_data_uri_decoded_bytes(data_uri: str) -> int:

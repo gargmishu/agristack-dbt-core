@@ -62,6 +62,7 @@ from src.orchestrator.session_entity_merger import (
     MANDATORY_SUBSIDY_ENTITIES,
     SessionEntityMerger,
 )
+from src.services.ai.slm_extractor import SlmExtractionContext
 from src.services.ai.vernacular_entity_parser import VernacularEntityParser
 from src.services.dpi import (
     FakeSovereignRegistryStore,
@@ -388,6 +389,41 @@ class ClaimOrchestrator:
             governance_outcome=governance_outcome,
             resolved_season=turn_context.resolved_season,
             is_appeal_submission=is_appeal_submission,
+        )
+
+    def get_pending_extraction_context(
+        self,
+        session_id: str,
+        *,
+        attempt_count: int = 1,
+    ) -> SlmExtractionContext | None:
+        """Returns non-PII active pending-slot metadata for multi-turn live SLM prompts (LLM-02).
+
+        Queries previously extracted non-PII domain slots for `session_id` and identifies the
+        next missing mandatory subsidy slot (`district`, `crop_name`, or `survey_number`) so
+        live structured extraction prompts can accurately resolve bare 1-2 word replies.
+        """
+        if self._persistence is None:
+            return None
+        prior_entities_raw = self._persistence.fetch_prior_session_entities(session_id)
+        if not prior_entities_raw:
+            return None
+
+        collected_entities: dict[DomainEntityKey, str] = {}
+        pending_slot: DomainEntityKey | None = None
+        for mandatory_key in _MANDATORY_SUBSIDY_ENTITIES:
+            raw_value = prior_entities_raw.get(str(mandatory_key), "").strip()
+            if raw_value:
+                collected_entities[mandatory_key] = raw_value
+            elif pending_slot is None:
+                pending_slot = mandatory_key
+
+        if pending_slot is None and not collected_entities:
+            return None
+        return SlmExtractionContext(
+            pending_slot=pending_slot,
+            collected_entities=collected_entities,
+            attempt_count=attempt_count,
         )
 
     # -------------------------------------------------------------------------

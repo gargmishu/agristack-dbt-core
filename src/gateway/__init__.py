@@ -10,14 +10,26 @@ from src.gateway.ingestion_firewall import IngestionFirewall
 from src.gateway.payload_canonicalizer import PayloadCanonicalizer
 from src.gateway.pii_purge_guard import PiiPurgeGuard
 from src.gateway.rate_limiter import RateLimiter
+from src.gateway.semantic_prompt_injection_classifier import (
+    ModelArmorInjectionClassifier,
+    PromptInjectionAssessment,
+    PromptInjectionClassifier,
+    ShieldGemmaInjectionClassifier,
+    create_prompt_injection_classifier,
+)
 from src.gateway.zero_trust_identity_tokenizer import ZeroTrustIdentityTokenizer
 
 __all__ = [
     "AdversarialPromptFirewall",
     "CarrierAuthValidator",
     "IngestionFirewall",
+    "ModelArmorInjectionClassifier",
     "PayloadCanonicalizer",
     "PiiPurgeGuard",
+    "PromptInjectionAssessment",
+    "PromptInjectionClassifier",
     "RateLimiter",
+    "ShieldGemmaInjectionClassifier",
     "ZeroTrustIdentityTokenizer",
+    "create_prompt_injection_classifier",
 ]

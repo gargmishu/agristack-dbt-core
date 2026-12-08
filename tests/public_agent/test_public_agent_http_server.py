@@ -487,8 +487,9 @@ async def test_sandbox_ui_route_renders_without_leaking_secrets() -> None:
             assert sandbox_response.status_code == HTTPStatus.OK
             assert "text/html" in sandbox_response.headers["content-type"]
             assert "AgriStack DBT Core" in sandbox_response.text
-            assert '{"whatsappAuthEnabled": true, "bearerAuthEnabled": true}' in (
-                sandbox_response.text
+            assert (
+                '{"whatsappAuthEnabled": true, "bearerAuthEnabled": true, '
+                '"liveBhashiniEnabled": false}' in sandbox_response.text
             )
             assert TEST_WHATSAPP_SECRET not in sandbox_response.text
             assert TEST_BEARER_TOKEN not in sandbox_response.text

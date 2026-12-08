@@ -468,29 +468,33 @@ _UNKNOWN_ENTITY_REPLY_KEYWORDS: Final[tuple[str, ...]] = (
 )
 
 _NOMINAL_WORD_TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^[A-Za-z\u0900-\u097F]{2,32}$",
+    r"^[A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,32}$",
     re.UNICODE,
 )
 
 _DISTRICT_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:zila|zilla|jila|district|dist|ज़िला|जिला)\s*[:\-]?\s*([A-Za-z\u0900-\u097F]{2,32})",
+    r"(?:zila|zilla|jila|district|dist|ज़िला|जिला|जिल्हा)\s*[:\-]?\s*"
+    r"([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,32})",
     re.IGNORECASE | re.UNICODE,
 )
 _DISTRICT_SUFFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{3,32})\s+"
-    r"(?:zila|zilla|jila|district|ज़िला|जिला|जिले|ज़िले)(?=$|[\s,.;:!?।])",
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{3,32})\s+"
+    r"(?:zila|zilla|jila|district|ज़िला|जिला|जिल्हा|जिले|ज़िले)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _TALUKA_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:taluka|tehsil|tahsil|block|तालुका|तहसील)\s*[:\-]?\s*([A-Za-z\u0900-\u097F]{2,32})",
+    r"(?:taluka|tehsil|tahsil|block|तालुका|तहसील)\s*[:\-]?\s*"
+    r"([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,32})",
     re.IGNORECASE | re.UNICODE,
 )
 _VILLAGE_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:village|gaon|gram|pind|गाँव|गांव|ग्राम|पिंड)\s*(?:is|hai|:|\-)?\s*([A-Za-z\u0900-\u097F]{2,32})",
+    r"(?:village|gaon|gram|pind|गाँव|गांव|ग्राम|पिंड)\s*(?:is|hai|:|\-)?\s*"
+    r"([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,32})",
     re.IGNORECASE | re.UNICODE,
 )
 _LOCATIVE_POSTPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{3,32})\s+(?:mein|me|vich|में)(?=$|[\s,.;:!?।])",
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{3,32})\s+"
+    r"(?:mein|me|vich|में|मध्ये)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _LOCATIVE_PREPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -499,31 +503,31 @@ _LOCATIVE_PREPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 _CROP_POSSESSIVE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,28})\s+"
     r"(?:ki|ka|ke|की|का|के)\s+"
     r"(?:fasal|kheti|paidawar|bima|beema|nuksan|nuksaan|muawza|muavza|"
-    r"फसल|खेती|पैदावार|बीमा|नुकसान|मुआवजा)(?=$|[\s,.;:!?।])",
+    r"फसल|पीक|खेती|पैदावार|बीमा|नुकसान|मुआवजा)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _CROP_COMPOUND_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
-    r"(?:crop|harvest|fasal|kheti|फसल|खेती)(?=$|[\s,.;:!?।])",
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,28})\s+"
+    r"(?:crop|harvest|fasal|kheti|फसल|पीक|खेती)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _CROP_COLON_LABEL_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:crop|fasal|फसल)(?:\s+(?:name|naam|नाम|variety))?(?:\s+(?:is|hai|है))?"
-    r"\s*[:\-]\s*([A-Za-z\u0900-\u097F]{2,28})",
+    r"(?:crop|fasal|फसल|पीक)(?:\s+(?:name|naam|नाम|variety))?(?:\s+(?:is|hai|है))?"
+    r"\s*[:\-]\s*([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,28})",
     re.IGNORECASE | re.UNICODE,
 )
 _CROP_CLAUSE_LABEL_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[,;।])\s*(?:crop|fasal|फसल)(?:\s+(?:name|naam|नाम|is|hai|है))?\s+"
-    r"([A-Za-z\u0900-\u097F]{2,28})(?=$|[\s,.;:!?।])",
+    r"(?:^|[,;।])\s*(?:crop|fasal|फसल|पीक)(?:\s+(?:name|naam|नाम|is|hai|है))?\s+"
+    r"([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,28})(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _CROP_DAMAGE_SUBJECT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F]{2,28})\s+"
+    r"(?:^|[\s,.;:!?।])([A-Za-z\u0900-\u097F\u0A00-\u0A7F]{2,28})\s+"
     r"(?:barish\s+se\s+|baadh\s+se\s+|sookha\s+se\s+|बाढ़\s+से\s+|बारिश\s+से\s+)?"
-    r"(?:kharab|barbad|damaged|destroyed|खराब|बर्बाद)(?=$|[\s,.;:!?।])",
+    r"(?:kharab|barbad|damaged|destroyed|nuksan|nuksaan|खराब|बर्बाद|नुकसान)(?=$|[\s,.;:!?।])",
     re.IGNORECASE | re.UNICODE,
 )
 _CROP_FOR_PREPOSITION_PATTERN: Final[re.Pattern[str]] = re.compile(

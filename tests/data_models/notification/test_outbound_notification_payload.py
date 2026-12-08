@@ -84,3 +84,32 @@ def test_outbound_payload_ussd_length_exceeded_rejected() -> None:
             delivered_at=datetime.now(UTC),
         )
     assert f"exceeds maximum {MAX_USSD_CHARACTERS} character limit" in str(exception_info.value)
+
+
+def test_outbound_payload_accepts_inline_base64_audio_data_uri() -> None:
+    inline_uri = (
+        "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="
+    )
+    payload = OutboundNotificationPayload(
+        session_id="sess_12345678",
+        channel_type=ChannelType.IVR_VOICE,
+        language_locale=LanguageLocale.HINDI,
+        governance_action=GovernanceAction.AUTO_APPROVE,
+        formatted_message="Aapka aavedan manzoor ho gaya hai.",
+        audio_playback_url=inline_uri,
+        delivered_at=datetime.now(UTC),
+    )
+    assert payload.audio_playback_url == inline_uri
+
+
+def test_outbound_payload_rejects_empty_inline_audio_data_uri() -> None:
+    with pytest.raises(ValidationError):
+        OutboundNotificationPayload(
+            session_id="sess_12345678",
+            channel_type=ChannelType.IVR_VOICE,
+            language_locale=LanguageLocale.HINDI,
+            governance_action=GovernanceAction.AUTO_APPROVE,
+            formatted_message="Aapka aavedan manzoor ho gaya hai.",
+            audio_playback_url="data:audio/wav;base64,",
+            delivered_at=datetime.now(UTC),
+        )

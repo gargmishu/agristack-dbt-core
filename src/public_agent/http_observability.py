@@ -16,6 +16,7 @@ from typing import Any, Final
 
 from src.data_models.common import GovernanceAction
 from src.public_agent.public_agent_api import PublicAgentIntakeResult
+from src.services.ai.ai_runtime_resilience import get_shared_ai_telemetry_hub
 
 __all__ = [
     "CASEWORKER_REVIEW_OPENAPI_EXAMPLE",
@@ -300,6 +301,77 @@ class PrometheusMetricsRegistry:
                 f'agristack_webhook_latency_seconds_count{{endpoint="{escaped_endpoint}"}} '
                 f"{webhook_totals[endpoint]}"
             )
+
+        ai_snapshots = get_shared_ai_telemetry_hub().snapshot_all()
+        if ai_snapshots:
+            lines.extend(
+                [
+                    "# HELP agristack_ai_inference_requests_total Total live AI inference calls.",
+                    "# TYPE agristack_ai_inference_requests_total counter",
+                ]
+            )
+            for snapshot in ai_snapshots:
+                escaped_service = self._escape_label_value(snapshot.service_name)
+                lines.append(
+                    f'agristack_ai_inference_requests_total{{service="{escaped_service}"}} '
+                    f"{snapshot.total_requests}"
+                )
+            lines.extend(
+                [
+                    "# HELP agristack_ai_inference_errors_total Live AI 429/5xx/error totals.",
+                    "# TYPE agristack_ai_inference_errors_total counter",
+                ]
+            )
+            for snapshot in ai_snapshots:
+                escaped_service = self._escape_label_value(snapshot.service_name)
+                lines.append(
+                    f'agristack_ai_inference_errors_total{{service="{escaped_service}",'
+                    f'kind="rate_limit"}} {snapshot.rate_limit_count}'
+                )
+                lines.append(
+                    f'agristack_ai_inference_errors_total{{service="{escaped_service}",'
+                    f'kind="server_error"}} {snapshot.server_error_count}'
+                )
+                lines.append(
+                    f'agristack_ai_inference_errors_total{{service="{escaped_service}",'
+                    f'kind="circuit_open"}} {snapshot.circuit_open_rejections}'
+                )
+            lines.extend(
+                [
+                    "# HELP agristack_ai_tokens_total Cumulative AI inference token usage.",
+                    "# TYPE agristack_ai_tokens_total counter",
+                ]
+            )
+            for snapshot in ai_snapshots:
+                escaped_service = self._escape_label_value(snapshot.service_name)
+                lines.append(
+                    f'agristack_ai_tokens_total{{service="{escaped_service}",kind="prompt"}} '
+                    f"{snapshot.prompt_tokens}"
+                )
+                lines.append(
+                    f'agristack_ai_tokens_total{{service="{escaped_service}",kind="completion"}} '
+                    f"{snapshot.completion_tokens}"
+                )
+            lines.extend(
+                [
+                    "# HELP agristack_ai_inference_latency_ms AI inference latency percentiles.",
+                    "# TYPE agristack_ai_inference_latency_ms gauge",
+                ]
+            )
+            for snapshot in ai_snapshots:
+                escaped_service = self._escape_label_value(snapshot.service_name)
+                lines.append(
+                    f'agristack_ai_inference_latency_ms{{service="{escaped_service}",'
+                    f'quantile="0.50"}} {snapshot.latency_p50_ms:.3f}'
+                )
+                lines.append(
+                    f'agristack_ai_inference_latency_ms{{service="{escaped_service}",'
+                    f'quantile="0.95"}} {snapshot.latency_p95_ms:.3f}'
+                )
+                lines.append(
+                    f'agristack_ai_inference_latency_ms{{service="{escaped_service}",'
+                    f'quantile="0.99"}} {snapshot.latency_p99_ms:.3f}'
+                )
 
         return "\n".join(lines) + "\n"
 

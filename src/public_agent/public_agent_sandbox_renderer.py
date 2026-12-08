@@ -59,6 +59,7 @@ class PublicAgentSandboxRenderer:
         *,
         whatsapp_auth_enabled: bool = False,
         bearer_auth_enabled: bool = False,
+        live_bhashini_enabled: bool = False,
     ) -> str:
         """Renders the interactive sandbox HTML page with non-sensitive runtime auth flags.
 
@@ -70,6 +71,7 @@ class PublicAgentSandboxRenderer:
         Args:
             whatsapp_auth_enabled: True when server enforces X-Hub-Signature-256 verification.
             bearer_auth_enabled: True when server enforces Carrier Bearer token verification.
+            live_bhashini_enabled: True when live BHASHINI ASR/NMT/TTS speech runtime is active.
 
         Returns:
             Complete HTML5 document string ready for an ASGI HTMLResponse.
@@ -77,6 +79,7 @@ class PublicAgentSandboxRenderer:
         sandbox_runtime_config = {
             "whatsappAuthEnabled": whatsapp_auth_enabled,
             "bearerAuthEnabled": bearer_auth_enabled,
+            "liveBhashiniEnabled": live_bhashini_enabled,
         }
         serialized_config = json.dumps(sandbox_runtime_config)
         return self._template_content.replace(_SANDBOX_CONFIG_PLACEHOLDER, serialized_config, 1)

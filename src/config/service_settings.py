@@ -22,11 +22,16 @@ from src.errors.service_errors import ServiceConfigurationError
 # Denylisted development-only pepper secret used by local sandbox scripts and Docker dev
 # defaults; strictly rejected when ENVIRONMENT=production (never used as a runtime fallback).
 DEV_DEFAULT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026_secret_key"  # noqa: S105
+DEFAULT_BHASHINI_PIPELINE_ID: Final[str] = "64392f96daac500b55c543cd"
+DEFAULT_BHASHINI_TIMEOUT_SECONDS: Final[float] = 10.0
 DEFAULT_MAX_AUDIO_PAYLOAD_BYTES: Final[int] = 5 * 1024 * 1024
+DEFAULT_SEMANTIC_INJECTION_THRESHOLD: Final[float] = 0.70
+DEFAULT_SLM_MAX_RETRIES: Final[int] = 2
 DEFAULT_SLM_TIMEOUT_SECONDS: Final[float] = 2.0
 
 _DEFAULT_ENVIRONMENT: Final[str] = "development"
 _PRODUCTION_ENVIRONMENT: Final[str] = "production"
+_STAGING_ENVIRONMENT: Final[str] = "staging"
 _DEFAULT_DATABASE_URL: Final[str] = "sqlite:///./agristack_pilot.db"
 _IST_TIMEZONE: Final[ZoneInfo] = ZoneInfo("Asia/Kolkata")
 _CROP_SEASON_PATTERN: Final[re.Pattern[str]] = re.compile(CROP_SEASON_REGEX)
@@ -37,10 +42,17 @@ _ZAID_END_MONTH: Final[int] = 5
 _RABI_DECEMBER_MONTH: Final[int] = 12
 _TRUTHY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
 _FALSY_BOOLEAN_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"})
+_VALID_SEMANTIC_CLASSIFIER_BACKENDS: Final[frozenset[str]] = frozenset(
+    {"none", "disabled", "shieldgemma", "model_armor"}
+)
 
 __all__ = [
     "CROP_SEASON_REGEX",
+    "DEFAULT_BHASHINI_PIPELINE_ID",
+    "DEFAULT_BHASHINI_TIMEOUT_SECONDS",
     "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
+    "DEFAULT_SEMANTIC_INJECTION_THRESHOLD",
+    "DEFAULT_SLM_MAX_RETRIES",
     "DEFAULT_SLM_TIMEOUT_SECONDS",
     "DEV_DEFAULT_PEPPER_SECRET",
     "get_active_crop_season",
@@ -52,15 +64,23 @@ __all__ = [
     "get_audit_api_token",
     "get_bhashini_api_key",
     "get_bhashini_endpoint",
+    "get_bhashini_pipeline_id",
+    "get_bhashini_timeout_seconds",
+    "get_bhashini_ulca_api_key",
+    "get_bhashini_user_id",
     "get_carrier_bearer_token",
     "get_caseworker_api_token",
     "get_database_url",
+    "get_enable_live_bhashini",
     "get_enable_sandbox_ui",
     "get_enable_vc_proof_verification",
     "get_environment",
     "get_identity_api_key",
     "get_identity_endpoint",
     "get_max_audio_payload_bytes",
+    "get_model_armor_api_key",
+    "get_model_armor_endpoint",
+    "get_model_armor_template_id",
     "get_openspp_api_key",
     "get_openspp_endpoint",
     "get_payment_api_key",
@@ -69,15 +89,25 @@ __all__ = [
     "get_sandbox_strict_registry_mode",
     "get_scheme_policy_api_key",
     "get_scheme_policy_endpoint",
+    "get_semantic_injection_classifier_backend",
+    "get_semantic_injection_fail_closed",
+    "get_shieldgemma_api_key",
+    "get_shieldgemma_endpoint",
+    "get_shieldgemma_model_name",
+    "get_shieldgemma_threshold",
     "get_slm_allowed_hosts",
     "get_slm_api_key",
     "get_slm_endpoint",
+    "get_slm_max_retries",
     "get_slm_model_name",
     "get_slm_timeout_seconds",
+    "get_slm_zero_data_retention_enabled",
     "get_vc_verifier_api_key",
     "get_vc_verifier_endpoint",
     "get_whatsapp_app_secret",
+    "is_live_only_environment",
     "is_production",
+    "is_staging",
     "validate_production_security_settings",
 ]
 
@@ -100,6 +130,16 @@ def is_production() -> bool:
     return get_environment() == _PRODUCTION_ENVIRONMENT
 
 
+def is_staging() -> bool:
+    """Determines whether the system is running in sovereign staging mode."""
+    return get_environment() == _STAGING_ENVIRONMENT
+
+
+def is_live_only_environment() -> bool:
+    """Returns True in production or staging where mock AI fallbacks are prohibited."""
+    return is_production() or is_staging()
+
+
 def get_bhashini_endpoint() -> str | None:
     """Returns Bhashini Speech & Translation API endpoint URL.
 
@@ -116,6 +156,46 @@ def get_bhashini_api_key() -> str | None:
         ServiceConfigurationError: In production if 'BHASHINI_API_KEY' is missing or empty.
     """
     return _get_service_setting("BHASHINI_API_KEY", "Bhashini API Key")
+
+
+def get_enable_live_bhashini() -> bool:
+    """Returns whether non-production sandbox runtimes explicitly opt into live BHASHINI APIs."""
+    return _parse_optional_boolean_env(
+        "ENABLE_LIVE_BHASHINI",
+        default=False,
+        service_name="bhashini",
+    )
+
+
+def get_bhashini_timeout_seconds() -> float:
+    """Returns per-request HTTP timeout in seconds for live BHASHINI ULCA inference calls."""
+    return _parse_positive_float_env(
+        "BHASHINI_TIMEOUT_SECONDS",
+        default=DEFAULT_BHASHINI_TIMEOUT_SECONDS,
+        service_name="bhashini",
+    )
+
+
+def get_bhashini_user_id() -> str | None:
+    """Returns optional ULCA userID used for getModelsPipeline inference-key refresh."""
+    raw_user_id = os.getenv("BHASHINI_USER_ID")
+    return raw_user_id.strip() if raw_user_id and raw_user_id.strip() else None
+
+
+def get_bhashini_ulca_api_key() -> str | None:
+    """Returns optional ULCA API key used for getModelsPipeline inference-key refresh."""
+    raw_key = os.getenv("BHASHINI_ULCA_API_KEY")
+    return raw_key.strip() if raw_key and raw_key.strip() else None
+
+
+def get_bhashini_pipeline_id() -> str:
+    """Returns configured BHASHINI pipelineId (defaults to public MeitY Master Pipeline ID)."""
+    raw_pipeline_id = os.getenv("BHASHINI_PIPELINE_ID")
+    return (
+        raw_pipeline_id.strip()
+        if raw_pipeline_id and raw_pipeline_id.strip()
+        else DEFAULT_BHASHINI_PIPELINE_ID
+    )
 
 
 def get_slm_endpoint() -> str | None:
@@ -286,26 +366,135 @@ def get_slm_timeout_seconds() -> float:
     Raises:
         ServiceConfigurationError: If 'SLM_TIMEOUT_SECONDS' is not a finite positive float.
     """
-    raw_timeout = os.getenv("SLM_TIMEOUT_SECONDS")
-    if raw_timeout is None or not raw_timeout.strip():
-        return DEFAULT_SLM_TIMEOUT_SECONDS
+    return _parse_positive_float_env(
+        "SLM_TIMEOUT_SECONDS",
+        default=DEFAULT_SLM_TIMEOUT_SECONDS,
+        service_name="sovereign_slm",
+    )
+
+
+def get_slm_zero_data_retention_enabled() -> bool:
+    """Returns whether live external SLM calls must send zero-data-retention headers."""
+    return _parse_optional_boolean_env(
+        "SLM_ENFORCE_ZERO_DATA_RETENTION",
+        default=True,
+        service_name="sovereign_slm",
+    )
+
+
+def get_slm_max_retries() -> int:
+    """Returns bounded retry attempt budget for transient HTTP 429/5xx live SLM failures."""
+    raw_retries = os.getenv("SLM_MAX_RETRIES")
+    if raw_retries is None or not raw_retries.strip():
+        return DEFAULT_SLM_MAX_RETRIES
 
     try:
-        parsed_timeout = float(raw_timeout.strip())
+        parsed_retries = int(raw_retries.strip())
     except ValueError as error:
         raise ServiceConfigurationError(
-            "Environment variable 'SLM_TIMEOUT_SECONDS' must be a positive number, "
-            f"got '{raw_timeout.strip()}'.",
+            "Environment variable 'SLM_MAX_RETRIES' must be a positive integer, "
+            f"got '{raw_retries.strip()}'.",
             service_name="sovereign_slm",
         ) from error
 
-    if not math.isfinite(parsed_timeout) or parsed_timeout <= 0.0:
+    if parsed_retries < 1:
         raise ServiceConfigurationError(
-            "Environment variable 'SLM_TIMEOUT_SECONDS' must be a finite positive number, "
-            f"got '{raw_timeout.strip()}'.",
+            f"Environment variable 'SLM_MAX_RETRIES' must be at least 1, got {parsed_retries}.",
             service_name="sovereign_slm",
         )
-    return parsed_timeout
+    return parsed_retries
+
+
+def get_semantic_injection_classifier_backend() -> str:
+    """Returns Layer 2B semantic prompt-injection backend ('none', 'shieldgemma', 'model_armor')."""
+    raw_backend = os.getenv("SEMANTIC_INJECTION_CLASSIFIER_BACKEND")
+    if raw_backend is None or not raw_backend.strip():
+        return "none"
+    normalized_backend = raw_backend.strip().lower()
+    if normalized_backend not in _VALID_SEMANTIC_CLASSIFIER_BACKENDS:
+        raise ServiceConfigurationError(
+            "Environment variable 'SEMANTIC_INJECTION_CLASSIFIER_BACKEND' has invalid value "
+            f"'{raw_backend.strip()}'.",
+            service_name="semantic_guard",
+        )
+    return "none" if normalized_backend == "disabled" else normalized_backend
+
+
+def get_semantic_injection_fail_closed() -> bool:
+    """Returns whether Layer 2B classifier timeouts/errors fail closed into manual review."""
+    return _parse_optional_boolean_env(
+        "SEMANTIC_GUARD_FAIL_CLOSED",
+        default=is_production(),
+        service_name="semantic_guard",
+    )
+
+
+def get_shieldgemma_endpoint() -> str | None:
+    """Returns sovereign ShieldGemma safety classifier HTTP endpoint URL."""
+    is_active_backend = get_semantic_injection_classifier_backend() == "shieldgemma"
+    return _get_service_setting(
+        "SHIELDGEMMA_API_ENDPOINT",
+        "ShieldGemma Semantic Guard Endpoint",
+        is_required_in_production=is_active_backend,
+    )
+
+
+def get_shieldgemma_api_key() -> str | None:
+    """Returns sovereign ShieldGemma safety classifier API key."""
+    is_active_backend = get_semantic_injection_classifier_backend() == "shieldgemma"
+    return _get_service_setting(
+        "SHIELDGEMMA_API_KEY",
+        "ShieldGemma Semantic Guard API Key",
+        is_required_in_production=is_active_backend,
+    )
+
+
+def get_shieldgemma_model_name() -> str | None:
+    """Returns optional ShieldGemma model identifier for chat-completions safety classification."""
+    raw_model = os.getenv("SHIELDGEMMA_MODEL_NAME")
+    return raw_model.strip() if raw_model and raw_model.strip() else None
+
+
+def get_shieldgemma_threshold() -> float:
+    """Returns probability threshold in (0.0, 1.0] above which ShieldGemma blocks input."""
+    parsed_threshold = _parse_positive_float_env(
+        "SHIELDGEMMA_THRESHOLD",
+        default=DEFAULT_SEMANTIC_INJECTION_THRESHOLD,
+        service_name="semantic_guard",
+    )
+    if parsed_threshold > 1.0:
+        raise ServiceConfigurationError(
+            "Environment variable 'SHIELDGEMMA_THRESHOLD' must be in (0.0, 1.0], "
+            f"got {parsed_threshold}.",
+            service_name="semantic_guard",
+        )
+    return parsed_threshold
+
+
+def get_model_armor_endpoint() -> str | None:
+    """Returns optional Google Cloud Model Armor REST base endpoint URL."""
+    raw_endpoint = os.getenv("MODEL_ARMOR_API_ENDPOINT")
+    return raw_endpoint.strip() if raw_endpoint and raw_endpoint.strip() else None
+
+
+def get_model_armor_api_key() -> str | None:
+    """Returns optional Google Cloud Model Armor Bearer credential/token."""
+    is_active_backend = get_semantic_injection_classifier_backend() == "model_armor"
+    return _get_service_setting(
+        "MODEL_ARMOR_API_KEY",
+        "Google Cloud Model Armor API Token",
+        is_required_in_production=is_active_backend,
+    )
+
+
+def get_model_armor_template_id() -> str | None:
+    """Returns optional Google Cloud Model Armor template resource name."""
+    is_active_backend = get_semantic_injection_classifier_backend() == "model_armor"
+    return _get_service_setting(
+        "MODEL_ARMOR_TEMPLATE_ID",
+        "Google Cloud Model Armor Template ID",
+        is_required_in_production=is_active_backend,
+    )
 
 
 def get_allow_external_llm_egress() -> bool:
@@ -688,7 +877,21 @@ def validate_production_security_settings(
     # Validate syntax of sovereign AI egress residency, host allowlist, and audio cap settings.
     get_allow_external_llm_egress()
     get_slm_allowed_hosts()
+    get_slm_timeout_seconds()
+    get_slm_zero_data_retention_enabled()
+    get_slm_max_retries()
+    get_enable_live_bhashini()
+    get_bhashini_timeout_seconds()
     get_max_audio_payload_bytes()
+    semantic_backend = get_semantic_injection_classifier_backend()
+    get_semantic_injection_fail_closed()
+    if semantic_backend == "shieldgemma":
+        get_shieldgemma_endpoint()
+        get_shieldgemma_api_key()
+        get_shieldgemma_threshold()
+    elif semantic_backend == "model_armor":
+        get_model_armor_template_id()
+        get_model_armor_api_key()
     if get_enable_vc_proof_verification():
         get_vc_verifier_endpoint()
         get_vc_verifier_api_key()
@@ -697,6 +900,54 @@ def validate_production_security_settings(
 # -----------------------------------------------------------------------------
 # Private Helpers
 # -----------------------------------------------------------------------------
+
+
+def _parse_optional_boolean_env(
+    variable_name: str,
+    *,
+    default: bool,
+    service_name: str,
+) -> bool:
+    """Parses an optional boolean environment variable fail-closed on invalid tokens."""
+    raw_flag = os.getenv(variable_name)
+    if raw_flag is None or not raw_flag.strip():
+        return default
+    normalized_flag = raw_flag.strip().lower()
+    if normalized_flag in _TRUTHY_BOOLEAN_VALUES:
+        return True
+    if normalized_flag in _FALSY_BOOLEAN_VALUES:
+        return False
+    raise ServiceConfigurationError(
+        f"Environment variable '{variable_name}' has invalid boolean value '{raw_flag.strip()}'.",
+        service_name=service_name,
+    )
+
+
+def _parse_positive_float_env(
+    variable_name: str,
+    *,
+    default: float,
+    service_name: str,
+) -> float:
+    """Parses an optional finite positive float environment variable fail-closed."""
+    raw_number = os.getenv(variable_name)
+    if raw_number is None or not raw_number.strip():
+        return default
+    try:
+        parsed_number = float(raw_number.strip())
+    except ValueError as error:
+        raise ServiceConfigurationError(
+            f"Environment variable '{variable_name}' must be a positive number, "
+            f"got '{raw_number.strip()}'.",
+            service_name=service_name,
+        ) from error
+    if not math.isfinite(parsed_number) or parsed_number <= 0.0:
+        raise ServiceConfigurationError(
+            f"Environment variable '{variable_name}' must be a finite positive number, "
+            f"got '{raw_number.strip()}'.",
+            service_name=service_name,
+        )
+    return parsed_number
 
 
 def _validate_allowed_host_entry(host_entry: str) -> None:

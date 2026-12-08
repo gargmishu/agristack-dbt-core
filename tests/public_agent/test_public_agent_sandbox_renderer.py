@@ -19,7 +19,20 @@ def test_default_sandbox_renderer_embeds_all_omnichannel_and_audit_routes() -> N
 
     assert "<!DOCTYPE html>" in rendered_html
     assert "__AGRISTACK_SANDBOX_CONFIG_JSON__" not in rendered_html
-    assert '{"whatsappAuthEnabled": true, "bearerAuthEnabled": false}' in rendered_html
+    assert (
+        '{"whatsappAuthEnabled": true, "bearerAuthEnabled": false, "liveBhashiniEnabled": false}'
+        in rendered_html
+    )
+
+    live_bhashini_html = renderer.render_sandbox_html(
+        whatsapp_auth_enabled=False,
+        bearer_auth_enabled=False,
+        live_bhashini_enabled=True,
+    )
+    assert (
+        '{"whatsappAuthEnabled": false, "bearerAuthEnabled": false, "liveBhashiniEnabled": true}'
+        in live_bhashini_html
+    )
 
     expected_endpoints = (
         "/healthz",

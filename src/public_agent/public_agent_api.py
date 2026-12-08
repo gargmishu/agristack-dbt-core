@@ -146,8 +146,18 @@ class PublicAgentApi:
             language_locale=language_locale,
         )
 
-        # 2. Layer 3: Modality Handling & SLM Domain Entity Extraction
-        extracted_entities = await self._extractor.extract_entities(intake_payload)
+        # 2. Layer 3: Modality Handling & SLM Domain Entity Extraction (with LLM-02 slot context)
+        extraction_context = self._orchestrator.get_pending_extraction_context(
+            str(intake_payload.session_id),
+            attempt_count=attempt_count,
+        )
+        if extraction_context is not None:
+            extracted_entities = await self._extractor.extract_entities(
+                intake_payload,
+                extraction_context=extraction_context,
+            )
+        else:
+            extracted_entities = await self._extractor.extract_entities(intake_payload)
 
         # 3. Layer 4: Governance Brain & Policy Adjudication Pipeline
         orchestration_result = await self._orchestrator.execute_orchestration_cycle(

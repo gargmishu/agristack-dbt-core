@@ -73,7 +73,7 @@ from src.errors import (
     SessionOwnershipMismatchError,
     validation_exception_handler,
 )
-from src.gateway import CarrierAuthValidator, PiiPurgeGuard
+from src.gateway import CarrierAuthValidator, PiiPurgeGuard, PromptInjectionClassifier
 from src.orchestrator import CaseManagementService, ClaimAdjudicator, ClaimOrchestrator
 from src.public_agent.http_observability import (
     CASEWORKER_REVIEW_OPENAPI_EXAMPLE,
@@ -98,6 +98,7 @@ from src.public_agent.public_agent_sandbox_renderer import PublicAgentSandboxRen
 from src.public_agent.sandbox_audio_store import SandboxAudioStore
 from src.services.ai.bhashini_service import (
     BhashiniService,
+    LiveBhashiniService,
     MockBhashiniService,
     create_bhashini_service,
 )
@@ -162,6 +163,7 @@ class PublicAgentHttpServer:
         ledger_persistence_service: LedgerPersistenceService | None = None,
         fake_registry_store: FakeSovereignRegistryStore | None = None,
         bhashini_service: BhashiniService | None = None,
+        semantic_classifier: PromptInjectionClassifier | None = None,
         sandbox_audio_store: SandboxAudioStore | None = None,
         whatsapp_connector: WhatsAppConnector | None = None,
         ivr_connector: IvrConnector | None = None,
@@ -209,7 +211,13 @@ class PublicAgentHttpServer:
         if public_agent_api is not None:
             self._public_agent_api = public_agent_api
         else:
-            resolved_bhashini_service = self._bhashini_service or create_bhashini_service()
+            resolved_bhashini_service = self._bhashini_service or create_bhashini_service(
+                local_audio_resolver=self._resolve_sandbox_audio_clip,
+            )
+            if isinstance(resolved_bhashini_service, LiveBhashiniService):
+                resolved_bhashini_service.bind_local_audio_resolver(
+                    self._resolve_sandbox_audio_clip
+                )
             self._bhashini_service = resolved_bhashini_service
             claim_adjudicator = (
                 ClaimAdjudicator(
@@ -235,7 +243,10 @@ class PublicAgentHttpServer:
                 ledger_persistence_service=self._ledger_persistence_service,
                 fake_registry_store=self._fake_registry_store,
             )
-            extractor = IntakeEntityExtractor(bhashini_service=resolved_bhashini_service)
+            extractor = IntakeEntityExtractor(
+                bhashini_service=resolved_bhashini_service,
+                semantic_classifier=semantic_classifier,
+            )
             delivery_service = MultichannelNotificationService(
                 bhashini_service=resolved_bhashini_service
             )
@@ -337,6 +348,7 @@ class PublicAgentHttpServer:
         rendered_html = self._sandbox_renderer.render_sandbox_html(
             whatsapp_auth_enabled=self._whatsapp_app_secret is not None,
             bearer_auth_enabled=self._carrier_bearer_token is not None,
+            live_bhashini_enabled=isinstance(self._bhashini_service, LiveBhashiniService),
         )
         return HTMLResponse(status_code=HTTPStatus.OK, content=rendered_html)
 
@@ -1365,6 +1377,20 @@ class PublicAgentHttpServer:
             status_code=http_status,
             content=content,
         )
+
+    def _resolve_sandbox_audio_clip(self, audio_url: str) -> tuple[bytes, str] | None:
+        """Resolves a local /sandbox/media/<media_id>.wav URL into in-RAM audio bytes."""
+        marker = "/sandbox/media/"
+        if marker not in audio_url:
+            return None
+        tail = audio_url.split(marker, maxsplit=1)[1].split("?", maxsplit=1)[0].strip()
+        if not tail:
+            return None
+        media_id = tail.removesuffix(".wav")
+        audio_clip = self._sandbox_audio_store.get_audio_clip(media_id)
+        if audio_clip is None:
+            return None
+        return audio_clip.audio_bytes, audio_clip.media_type
 
 
 def create_public_agent_http_app(  # noqa: PLR0913

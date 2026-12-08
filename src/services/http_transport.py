@@ -17,7 +17,7 @@ See: decisions/step3.7_live_service_integration.md (Section 2: Production Invari
 import asyncio
 import atexit
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -210,6 +210,8 @@ class ServiceHttpTransport:
         path: str,
         payload: dict[str, Any],
         context_label: str = "",
+        *,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Executes resilient async POST request with timeout, authentication, and error typing.
 
@@ -217,6 +219,7 @@ class ServiceHttpTransport:
             path: Relative endpoint path (appended to base_url) or fully qualified URL.
             payload: JSON-serializable request dictionary.
             context_label: Contextual identifier for diagnostics logging (e.g. record ID or token).
+            extra_headers: Optional additional HTTP headers (e.g., zero-data-retention assertions).
 
         Returns:
             Decoded JSON dictionary from the upstream service.
@@ -231,10 +234,13 @@ class ServiceHttpTransport:
         url = self.resolve_url(path)
         scheme = self._config.auth_scheme.strip()
         authorization_value = f"{scheme} {self._api_key}" if scheme else self._api_key
-        headers = {
+        headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Authorization": authorization_value,
         }
+        if extra_headers:
+            for header_name, header_value in extra_headers.items():
+                headers[header_name] = header_value
 
         try:
             response = await self._http_client.post(
