@@ -230,3 +230,26 @@ PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py
 ```
 
 See [live_llm_production_hardening.md](./live_llm_production_hardening.md) for pre-cutover confidence calibration (`LLM-03`) and multi-turn pending-slot prompt enrichment (`LLM-02`) checklists.
+
+---
+
+## 8. Connecting Live Data DHARA MCP Scheme Policy Catalogues
+
+Gate 3 queries **Data DHARA** (`POST /mcp`, Streamable HTTP JSON-RPC 2.0 with `Accept: application/json, text/event-stream`) strictly for **public, non-PII seasonal calamity notification tables** (`search_datasets`, `get_metadata`, `get_table`).
+
+```bash
+# Production NIC / MoSPI Data DHARA MCP configuration
+ENVIRONMENT=production
+SCHEME_POLICY_API_ENDPOINT=https://dhara-mcp.mospi.gov.in
+SCHEME_POLICY_API_KEY=<vault-managed-bearer-token-or-jwt>
+SCHEME_POLICY_DATASET_ID=<published-seasonal-gr-dataset-id>
+SCHEME_POLICY_TIMEOUT_SECONDS=3.0
+
+# Pre-cutover live MCP smoke verification
+PYTHONPATH=. .venv/bin/python scripts/verify_dhara_mcp_integration.py \
+  --endpoint "$SCHEME_POLICY_API_ENDPOINT" \
+  --token "$SCHEME_POLICY_API_KEY" \
+  --dataset-id "$SCHEME_POLICY_DATASET_ID"
+```
+
+See [data_dhara_integration_guide.md](./data_dhara_integration_guide.md) for local `Project-Dhara/Dhara` setup, sample Maharashtra/Haryana/Punjab GR datasets (`data/dhara_samples/`), and fail-closed inactive-GR rules.

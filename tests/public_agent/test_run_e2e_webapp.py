@@ -13,6 +13,7 @@ from scripts.run_e2e_webapp import (
 
 from src.services.ai.bhashini_service import BhashiniRuntimePreflight
 from src.services.ai.slm_extractor import SlmRuntimePreflight
+from src.services.dpi.scheme_policy_service import SchemePolicyRuntimePreflight
 
 DEFAULT_TEST_PORT: Final[int] = 8000
 CUSTOM_SANDBOX_TIMEOUT: Final[float] = 15.0
@@ -130,3 +131,24 @@ def test_print_startup_banner_displays_live_and_mock_slm_preflight(
     assert "BHASHINI Speech Runtime    : LIVE" in bhashini_output
     assert "SANDBOX_OPT_IN" in bhashini_output
     assert "REACHABLE (dhruva-api.bhashini.gov.in:443)" in bhashini_output
+
+    dhara_live_preflight = SchemePolicyRuntimePreflight(
+        mode="LIVE",
+        endpoint_url="http://127.0.0.1:8010",
+        dataset_id="mh_hr_pb_calamity_gr_kharif_2026",
+        timeout_seconds=3.0,
+        auth_mode="OPEN_LOOPBACK (MCP_HTTP_AUTH=off)",
+        activation_policy="SANDBOX_OPT_IN (ENABLE_LIVE_DHARA)",
+    )
+    _print_startup_banner(
+        host="127.0.0.1",
+        port=DEFAULT_TEST_PORT,
+        database_url="sqlite:///:memory:",
+        slm_preflight=mock_preflight,
+        dhara_preflight=dhara_live_preflight,
+        dhara_connectivity_status="REACHABLE (127.0.0.1:8010)",
+    )
+    dhara_output = capsys.readouterr().out
+    assert "Data DHARA Policy MCP      : LIVE" in dhara_output
+    assert "http://127.0.0.1:8010/mcp" in dhara_output
+    assert "REACHABLE (127.0.0.1:8010)" in dhara_output

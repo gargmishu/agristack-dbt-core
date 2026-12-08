@@ -25,6 +25,7 @@ DEV_DEFAULT_PEPPER_SECRET: Final[str] = "sovereign_karnal_pilot_hmac_pepper_2026
 DEFAULT_BHASHINI_PIPELINE_ID: Final[str] = "64392f96daac500b55c543cd"
 DEFAULT_BHASHINI_TIMEOUT_SECONDS: Final[float] = 10.0
 DEFAULT_MAX_AUDIO_PAYLOAD_BYTES: Final[int] = 5 * 1024 * 1024
+DEFAULT_SCHEME_POLICY_TIMEOUT_SECONDS: Final[float] = 3.0
 DEFAULT_SEMANTIC_INJECTION_THRESHOLD: Final[float] = 0.70
 DEFAULT_SLM_MAX_RETRIES: Final[int] = 2
 DEFAULT_SLM_TIMEOUT_SECONDS: Final[float] = 2.0
@@ -51,6 +52,7 @@ __all__ = [
     "DEFAULT_BHASHINI_PIPELINE_ID",
     "DEFAULT_BHASHINI_TIMEOUT_SECONDS",
     "DEFAULT_MAX_AUDIO_PAYLOAD_BYTES",
+    "DEFAULT_SCHEME_POLICY_TIMEOUT_SECONDS",
     "DEFAULT_SEMANTIC_INJECTION_THRESHOLD",
     "DEFAULT_SLM_MAX_RETRIES",
     "DEFAULT_SLM_TIMEOUT_SECONDS",
@@ -72,6 +74,7 @@ __all__ = [
     "get_caseworker_api_token",
     "get_database_url",
     "get_enable_live_bhashini",
+    "get_enable_live_dhara",
     "get_enable_sandbox_ui",
     "get_enable_vc_proof_verification",
     "get_environment",
@@ -88,7 +91,9 @@ __all__ = [
     "get_sandbox_async_settlement",
     "get_sandbox_strict_registry_mode",
     "get_scheme_policy_api_key",
+    "get_scheme_policy_dataset_id",
     "get_scheme_policy_endpoint",
+    "get_scheme_policy_timeout_seconds",
     "get_semantic_injection_classifier_backend",
     "get_semantic_injection_fail_closed",
     "get_shieldgemma_api_key",
@@ -308,6 +313,33 @@ def get_scheme_policy_api_key() -> str | None:
         ServiceConfigurationError: In production if 'SCHEME_POLICY_API_KEY' is missing.
     """
     return _get_service_setting("SCHEME_POLICY_API_KEY", "Scheme Policy Metadata API Key")
+
+
+def get_enable_live_dhara() -> bool:
+    """Returns whether live Data DHARA MCP scheme policy lookup is opted in for non-production."""
+    return _parse_optional_boolean_env(
+        "ENABLE_LIVE_DHARA",
+        default=False,
+        service_name="scheme_policy",
+    )
+
+
+def get_scheme_policy_dataset_id() -> str | None:
+    """Returns optional explicit Data DHARA catalogue dataset ID overriding season lookup."""
+    return _get_service_setting(
+        "SCHEME_POLICY_DATASET_ID",
+        "Data DHARA Scheme Policy Dataset ID",
+        is_required_in_production=False,
+    )
+
+
+def get_scheme_policy_timeout_seconds() -> float:
+    """Returns Data DHARA MCP HTTP timeout in seconds (defaults to 3.0)."""
+    return _parse_positive_float_env(
+        "SCHEME_POLICY_TIMEOUT_SECONDS",
+        default=DEFAULT_SCHEME_POLICY_TIMEOUT_SECONDS,
+        service_name="scheme_policy",
+    )
 
 
 def get_payment_endpoint() -> str | None:
@@ -882,6 +914,8 @@ def validate_production_security_settings(
     get_slm_max_retries()
     get_enable_live_bhashini()
     get_bhashini_timeout_seconds()
+    get_enable_live_dhara()
+    get_scheme_policy_timeout_seconds()
     get_max_audio_payload_bytes()
     semantic_backend = get_semantic_injection_classifier_backend()
     get_semantic_injection_fail_closed()

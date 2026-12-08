@@ -313,6 +313,20 @@ PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py --slm-timeout 15
 
 For NIC/MeghRaj `vLLM` GPU cluster configurations and opt-in allowlisted external API recipes, see [docs/pilot_deployment_runbook.md](./docs/pilot_deployment_runbook.md#7-connecting-a-live-inference-backend-slm--bhashini).
 
+#### Optional: Live Data DHARA MCP Scheme Policy Verification (NMDS 2.0)
+Gate 3 verifies seasonal district/crop calamity coverage deterministically via Data DHARA's Streamable HTTP MCP server (`POST /mcp` — `search_datasets`, `get_metadata`, `get_table`) without sending any citizen PII:
+
+```bash
+# 1. Zero-dependency self-test over localhost TCP using bundled Maharashtra/Haryana/Punjab sample GR CSV
+PYTHONPATH=. .venv/bin/python scripts/verify_dhara_mcp_integration.py --self-test
+
+# 2. Launch the E2E sandbox wired live to a local Project-Dhara/Dhara server on port 8010
+PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py \
+  --live-dhara --dhara-endpoint http://127.0.0.1:8010
+```
+
+See [docs/data_dhara_integration_guide.md](./docs/data_dhara_integration_guide.md) for the full MCP wire-protocol specification, NMDS 2.0 sample calamity GR schema, and production Bearer/JWT deployment steps.
+
 ### Static Analysis & Testing
 ```bash
 # Run pytest test suite

@@ -1,0 +1,25 @@
+{
+  "dataset_id": "mh_hr_pb_calamity_gr_kharif_2026",
+  "title": "Maharashtra, Haryana & Punjab SDRF Calamity Relief GR Notifications (KHARIF-2026)",
+  "metadata_standard": "NMDS 2.0",
+  "sector": "Agriculture & Disaster Relief",
+  "theme": "Calamity Relief & Crop Loss Subsidy Policy",
+  "geography": "India (Maharashtra, Haryana, Punjab — LGD Harmonized)",
+  "frequency": "Seasonal (Kharif / Rabi)",
+  "time_period": "KHARIF-2026",
+  "data_source": "State Revenue & Relief Department Government Resolutions (Sample Seed)",
+  "classifications": {
+    "LGD": "Local Government Directory State & District Codes",
+    "MHA_SDRF": "Statutory >=33% Crop-Loss Relief Norms (2022-26)"
+  },
+  "tags": [
+    "KHARIF-2026",
+    "SDRF",
+    "calamity_relief",
+    "agristack",
+    "Maharashtra",
+    "Haryana",
+    "Punjab"
+  ],
+  "notes": "Synthetic pilot seed table strictly containing public non-PII policy rules. Upload the companion CSV into a local Project-Dhara/Dhara catalogue instance to validate live Gate 3 /mcp queries."
+}

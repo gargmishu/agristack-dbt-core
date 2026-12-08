@@ -108,9 +108,10 @@ from src.services.dpi import (
     FakeFarmerRegistryService,
     FakeLandRegistryService,
     FakePaymentRailService,
-    FakeSchemePolicyService,
     FakeSovereignRegistryStore,
+    SchemePolicyService,
     build_default_fake_sovereign_registry_store,
+    create_scheme_policy_service,
 )
 from src.services.notification.multichannel_notification_service import (
     MultichannelNotificationService,
@@ -163,6 +164,7 @@ class PublicAgentHttpServer:
         ledger_persistence_service: LedgerPersistenceService | None = None,
         fake_registry_store: FakeSovereignRegistryStore | None = None,
         bhashini_service: BhashiniService | None = None,
+        scheme_policy_service: SchemePolicyService | None = None,
         semantic_classifier: PromptInjectionClassifier | None = None,
         sandbox_audio_store: SandboxAudioStore | None = None,
         whatsapp_connector: WhatsAppConnector | None = None,
@@ -219,17 +221,20 @@ class PublicAgentHttpServer:
                     self._resolve_sandbox_audio_clip
                 )
             self._bhashini_service = resolved_bhashini_service
+            resolved_scheme_policy_service = scheme_policy_service or create_scheme_policy_service(
+                store=self._fake_registry_store
+            )
             claim_adjudicator = (
                 ClaimAdjudicator(
                     identity_service=FakeFarmerRegistryService(self._fake_registry_store),
                     land_service=FakeLandRegistryService(self._fake_registry_store),
                     crop_service=FakeCropAndCalamityService(self._fake_registry_store),
-                    scheme_policy_service=FakeSchemePolicyService(self._fake_registry_store),
+                    scheme_policy_service=resolved_scheme_policy_service,
                     beneficiary_service=FakeBeneficiaryRegistryService(self._fake_registry_store),
                     fake_registry_store=self._fake_registry_store,
                 )
                 if self._fake_registry_store is not None
-                else None
+                else ClaimAdjudicator(scheme_policy_service=resolved_scheme_policy_service)
             )
             payment_rail_service = (
                 FakePaymentRailService(self._fake_registry_store)
@@ -1402,6 +1407,7 @@ def create_public_agent_http_app(  # noqa: PLR0913
     caseworker_api_token: str | None = None,
     audit_api_token: str | None = None,
     fake_registry_store: FakeSovereignRegistryStore | None = None,
+    scheme_policy_service: SchemePolicyService | None = None,
 ) -> FastAPI:
     """Factory function constructing the FastAPI application for Uvicorn ASGI workers.
 
@@ -1421,6 +1427,7 @@ def create_public_agent_http_app(  # noqa: PLR0913
     server = PublicAgentHttpServer(
         ledger_persistence_service=persistence_service,
         fake_registry_store=fake_registry_store,
+        scheme_policy_service=scheme_policy_service,
         whatsapp_app_secret=security_settings.whatsapp_app_secret,
         carrier_bearer_token=security_settings.carrier_bearer_token,
         caseworker_api_token=security_settings.caseworker_api_token,

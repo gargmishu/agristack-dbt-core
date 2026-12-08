@@ -16,6 +16,7 @@ See: decisions/step3.7_live_service_integration.md (Section 2: Production Invari
 
 import asyncio
 import atexit
+import json
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Final
 
-from httpx import AsyncClient, Limits
+from httpx import AsyncClient, Limits, Response
 
 from src.errors.service_errors import (
     AudioPayloadTooLargeError,
@@ -125,12 +126,15 @@ class ServiceTransportConfig:
         timeout_seconds: Network read/connect timeout in seconds.
         auth_scheme: Authorization header prefix scheme (default 'Bearer'; empty string sends
             raw API key in Authorization header for gateways such as ULCA/Dhruva).
+        allow_empty_api_key: Permits unauthenticated open-catalogue calls (omitting the
+            Authorization header when api_key is blank, e.g., local open Data DHARA MCP).
     """
 
     service_name: str
     service_title: str
     timeout_seconds: float
     auth_scheme: str = "Bearer"
+    allow_empty_api_key: bool = False
 
     def __post_init__(self) -> None:
         if not self.service_name or not self.service_name.strip():
@@ -172,13 +176,14 @@ class ServiceHttpTransport:
                 "must start with 'http://' or 'https://'.",
                 service_name=config.service_name,
             )
-        if not api_key or not api_key.strip():
+        stripped_api_key = api_key.strip() if api_key else ""
+        if not stripped_api_key and not config.allow_empty_api_key:
             raise ServiceConfigurationError(
                 f"Live {config.service_title} API key is required.",
                 service_name=config.service_name,
             )
         self._http_client = http_client
-        self._api_key = api_key.strip()
+        self._api_key = stripped_api_key
         self._config = config
         self._base_url = clean_url
 
@@ -232,12 +237,10 @@ class ServiceHttpTransport:
             ServiceConfigurationError: If path or transport configuration is invalid.
         """
         url = self.resolve_url(path)
-        scheme = self._config.auth_scheme.strip()
-        authorization_value = f"{scheme} {self._api_key}" if scheme else self._api_key
-        headers: dict[str, str] = {
-            "Content-Type": "application/json",
-            "Authorization": authorization_value,
-        }
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self._api_key:
+            scheme = self._config.auth_scheme.strip()
+            headers["Authorization"] = f"{scheme} {self._api_key}" if scheme else self._api_key
         if extra_headers:
             for header_name, header_value in extra_headers.items():
                 headers[header_name] = header_value
@@ -251,19 +254,10 @@ class ServiceHttpTransport:
                 HTTPStatus.CREATED,
                 HTTPStatus.ACCEPTED,
             ):
-                try:
-                    result = response.json()
-                    if isinstance(result, dict):
-                        return result
-                except Exception as error:
-                    raise ServiceResponsePayloadError(
-                        f"Live {self._config.service_title} response from {url} "
-                        f"violated schema: {error}",
-                        service_name=self._config.service_name,
-                    ) from error
-                raise ServiceResponsePayloadError(
-                    f"Live {self._config.service_title} response from {url} "
-                    "returned non-dictionary JSON.",
+                return _parse_json_or_sse_response(
+                    response=response,
+                    url=url,
+                    service_title=self._config.service_title,
                     service_name=self._config.service_name,
                 )
 
@@ -321,6 +315,52 @@ class ServiceHttpTransport:
 # -----------------------------------------------------------------------------
 # Private Module Helpers (Strictly at Bottom)
 # -----------------------------------------------------------------------------
+
+
+def _parse_json_or_sse_response(
+    *,
+    response: Response,
+    url: str,
+    service_title: str,
+    service_name: str,
+) -> dict[str, Any]:
+    """Decodes standard application/json or Streamable HTTP text/event-stream responses."""
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/event-stream" in content_type:
+        for raw_line in response.text.splitlines():
+            stripped_line = raw_line.strip()
+            if not stripped_line.startswith("data:"):
+                continue
+            event_payload = stripped_line[5:].strip()
+            if not event_payload or event_payload == "[DONE]":
+                continue
+            try:
+                parsed_event = json.loads(event_payload)
+            except json.JSONDecodeError as error:
+                raise ServiceResponsePayloadError(
+                    f"Live {service_title} SSE response from {url} violated schema: {error}",
+                    service_name=service_name,
+                ) from error
+            if isinstance(parsed_event, dict):
+                return parsed_event
+        raise ServiceResponsePayloadError(
+            f"Live {service_title} SSE response from {url} contained no JSON dictionary frame.",
+            service_name=service_name,
+        )
+
+    try:
+        result = response.json()
+    except Exception as error:
+        raise ServiceResponsePayloadError(
+            f"Live {service_title} response from {url} violated schema: {error}",
+            service_name=service_name,
+        ) from error
+    if isinstance(result, dict):
+        return result
+    raise ServiceResponsePayloadError(
+        f"Live {service_title} response from {url} returned non-dictionary JSON.",
+        service_name=service_name,
+    )
 
 
 def _sync_close_client() -> None:

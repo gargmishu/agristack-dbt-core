@@ -44,6 +44,7 @@ from src.services.dpi import (
     LivePaymentRailService,
     LiveSchemePolicyService,
     PaymentRailService,
+    SchemePolicyRuntimePreflight,
     SchemePolicyService,
     build_default_fake_sovereign_registry_store,
     create_beneficiary_registry_service,
@@ -52,6 +53,7 @@ from src.services.dpi import (
     create_land_registry_service,
     create_payment_rail_service,
     create_scheme_policy_service,
+    inspect_scheme_policy_runtime_preflight,
     tokenize_citizen_identifier,
 )
 from src.services.http_transport import (
@@ -94,6 +96,7 @@ __all__ = [
     "MockBhashiniService",
     "MockSlmExtractor",
     "PaymentRailService",
+    "SchemePolicyRuntimePreflight",
     "SchemePolicyService",
     "ServiceHttpTransport",
     "ServiceTransportConfig",
@@ -117,6 +120,7 @@ __all__ = [
     "get_shared_http_client",
     "http_client_lifespan",
     "inspect_bhashini_runtime_preflight",
+    "inspect_scheme_policy_runtime_preflight",
     "inspect_slm_runtime_preflight",
     "is_shared_http_client_initialized",
     "tokenize_citizen_identifier",

@@ -42,8 +42,10 @@ from src.services.dpi.payment_rail_service import (
 )
 from src.services.dpi.scheme_policy_service import (
     LiveSchemePolicyService,
+    SchemePolicyRuntimePreflight,
     SchemePolicyService,
     create_scheme_policy_service,
+    inspect_scheme_policy_runtime_preflight,
 )
 from src.services.dpi.verifiable_credential_verifier import (
     DEFAULT_FAKE_VC_REVOKED_CREDENTIAL_IDS,
@@ -85,6 +87,7 @@ __all__ = [
     "LiveSchemePolicyService",
     "LiveVerifiableCredentialVerifier",
     "PaymentRailService",
+    "SchemePolicyRuntimePreflight",
     "SchemePolicyService",
     "VerifiableCredentialVerifierProtocol",
     "build_default_fake_sovereign_registry_store",
@@ -97,5 +100,6 @@ __all__ = [
     "create_payment_rail_service",
     "create_scheme_policy_service",
     "create_verifiable_credential_verifier",
+    "inspect_scheme_policy_runtime_preflight",
     "tokenize_citizen_identifier",
 ]
