@@ -2,18 +2,36 @@
 # ==============================================================================
 # AgriStack Zero-Trust Sovereign DPI Orchestrator - Environment Setup Script
 # ==============================================================================
-# This script sets up a fully self-healing Python virtual environment (.venv),
-# downloads and configures Python 3.13 (via uv), handles macOS code-signing,
-# installs all project & dev dependencies, and configures VS Code settings.
+# Creates or verifies a Python >=3.11 virtual environment (.venv) and installs
+# runtime + dev dependencies from pyproject.toml. Uses `uv` automatically if
+# already installed; otherwise uses standard `python3 -m venv` and `pip`.
+#
+# Usage:
+#   bash scripts/setup_environment.sh          # setup .venv + install .[dev]
+#   bash scripts/setup_environment.sh --test   # also run the pytest suite
 # ==============================================================================
 
 set -euo pipefail
 
-# Determine project root directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
 cd "${PROJECT_ROOT}"
+
+RUN_TESTS=0
+for arg in "$@"; do
+    case "${arg}" in
+        --test) RUN_TESTS=1 ;;
+        -h|--help)
+            echo "Usage: bash scripts/setup_environment.sh [--test]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: ${arg}" >&2
+            echo "Usage: bash scripts/setup_environment.sh [--test]" >&2
+            exit 2
+            ;;
+    esac
+done
 
 echo "======================================================================"
 echo "  AgriStack DPI Orchestrator - Environment & Dependency Setup"
@@ -22,114 +40,70 @@ echo "Project Root: ${PROJECT_ROOT}"
 echo "OS:           $(uname -s) ($(uname -m))"
 echo "----------------------------------------------------------------------"
 
-# Ensure PATH includes common uv locations
-export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}"
+# Include common user/Homebrew bin directories without installing anything
+export PATH="${HOME}/.local/bin:/opt/homebrew/bin:${PATH}"
 
-# Step 1: Check / Install uv
-echo "[1/6] Checking for 'uv' package manager..."
-if ! command -v uv &> /dev/null; then
-    echo "  'uv' not found. Installing uv standalone binary..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    export PATH="${HOME}/.local/bin:${PATH}"
+# Step 1: Locate an existing Python >=3.11 interpreter
+echo "[1/3] Locating Python >=3.11..."
+PYTHON_BIN=""
+for candidate in python3 python3.13 python3.12 python3.11; do
+    if command -v "${candidate}" >/dev/null 2>&1; then
+        if "${candidate}" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
+            PYTHON_BIN="$(command -v "${candidate}")"
+            break
+        fi
+    fi
+done
+
+if [ -z "${PYTHON_BIN}" ]; then
+    echo "ERROR: Python 3.11+ is required but was not found on PATH." >&2
+    echo "Install Python 3.11+ (e.g., via Homebrew, apt, or python.org) and re-run." >&2
+    exit 1
 fi
-echo "  uv version: $(uv --version)"
+echo "  Using: ${PYTHON_BIN} ($("${PYTHON_BIN}" --version))"
 
-# Step 2: Ensure Python 3.13 runtime is installed & signed
-echo "[2/6] Provisioning Python 3.13 runtime..."
-uv python install 3.13
-
-# Resolve Python 3.13 binary path
-PYTHON_BIN="$(uv python find 3.13 2>/dev/null || true)"
-if [ -z "${PYTHON_BIN}" ] || [ ! -f "${PYTHON_BIN}" ]; then
-    # Fallback search in standard uv python share directory
-    PYTHON_BIN="$(find "${HOME}/.local/share/uv/python" -name "python3.13" -type f 2>/dev/null | head -n 1 || true)"
+USE_UV=0
+if command -v uv >/dev/null 2>&1; then
+    USE_UV=1
+    echo "  Installer: uv ($(uv --version))"
+else
+    echo "  Installer: standard venv + pip"
 fi
 
-# macOS Gatekeeper / ad-hoc codesign fix for arm64/Apple Silicon
-if [[ "$(uname -s)" == "Darwin" ]] && [ -n "${PYTHON_BIN}" ]; then
-    echo "  Applying macOS quarantine removal and ad-hoc code signature..."
-    PYTHON_DIR="$(dirname "$(dirname "${PYTHON_BIN}")")"
-    xattr -r -d com.apple.quarantine "${PYTHON_DIR}" 2>/dev/null || true
-    find "${PYTHON_DIR}" \( -name "*.dylib" -o -name "*.so" -o -type f -perm +111 \) -exec codesign --force --sign - {} + 2>/dev/null || true
-fi
-
-# Step 3: Create / Rebuild virtual environment (.venv)
-echo "[3/6] Configuring virtual environment at .venv..."
+# Step 2: Create or reuse .venv
+echo "[2/3] Configuring virtual environment at .venv..."
 VENV_PYTHON="${PROJECT_ROOT}/.venv/bin/python"
-REBUILD_VENV=0
-
-if [ ! -f "${VENV_PYTHON}" ]; then
-    REBUILD_VENV=1
-elif ! "${VENV_PYTHON}" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
-    echo "  Existing .venv interpreter is broken or incompatible (< Python 3.11). Rebuilding..."
-    REBUILD_VENV=1
-fi
-
-if [ "${REBUILD_VENV}" -eq 1 ]; then
-    if [ -n "${PYTHON_BIN}" ] && [ -f "${PYTHON_BIN}" ]; then
+if [ ! -x "${VENV_PYTHON}" ] || ! "${VENV_PYTHON}" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
+    if [ "${USE_UV}" -eq 1 ]; then
         uv venv --python "${PYTHON_BIN}" .venv --clear
     else
-        uv venv --python 3.13 .venv --clear
+        "${PYTHON_BIN}" -m venv --clear .venv
     fi
 else
     echo "  Existing valid .venv found."
 fi
 
-# Step 4: Install dependencies declared in pyproject.toml
-echo "[4/6] Installing dependencies (editable + dev extras)..."
-uv pip install -e ".[dev]"
+# Step 3: Install runtime + dev dependencies from pyproject.toml
+echo "[3/3] Installing dependencies (editable + dev extras)..."
+if [ "${USE_UV}" -eq 1 ]; then
+    uv pip install --python "${VENV_PYTHON}" -e ".[dev]"
+else
+    "${VENV_PYTHON}" -m pip install -e ".[dev]"
+fi
 
-# Step 5: Configure VS Code / IDE settings
-echo "[5/6] Ensuring IDE settings (.vscode/settings.json & pyrightconfig.json)..."
-mkdir -p .vscode
-
-# Detect python minor version inside .venv for extraPaths
-PY_VER="$("${VENV_PYTHON}" -c 'import sys; print(f"python{sys.version_info.major}.{sys.version_info.minor}")')"
-
-cat <<EOF > .vscode/settings.json
-{
-  "python.defaultInterpreterPath": "\${workspaceFolder}/.venv/bin/python",
-  "python.analysis.extraPaths": [
-    "\${workspaceFolder}",
-    "\${workspaceFolder}/src",
-    "\${workspaceFolder}/.venv/lib/${PY_VER}/site-packages"
-  ],
-  "python.autoComplete.extraPaths": [
-    "\${workspaceFolder}",
-    "\${workspaceFolder}/src",
-    "\${workspaceFolder}/.venv/lib/${PY_VER}/site-packages"
-  ]
-}
-EOF
-
-cat <<EOF > pyrightconfig.json
-{
-  "include": ["src", "tests"],
-  "extraPaths": [".", ".venv/lib/${PY_VER}/site-packages"],
-  "venvPath": ".",
-  "venv": ".venv",
-  "executionEnvironments": [
-    {
-      "root": "."
-    }
-  ]
-}
-EOF
-
-# Step 6: Verify environment and run test suite
-echo "[6/6] Verifying environment & running test suite..."
 echo "----------------------------------------------------------------------"
 echo "Python: $("${VENV_PYTHON}" --version)"
 echo "Pytest: $("${PROJECT_ROOT}/.venv/bin/pytest" --version | head -n 1)"
 echo "Ruff:   $("${PROJECT_ROOT}/.venv/bin/ruff" --version)"
 echo "----------------------------------------------------------------------"
 
-echo "Running pytest..."
-"${PROJECT_ROOT}/.venv/bin/pytest"
+if [ "${RUN_TESTS}" -eq 1 ]; then
+    echo "Running pytest..."
+    "${PROJECT_ROOT}/.venv/bin/pytest"
+fi
 
 echo "======================================================================"
-echo "  Success! Environment setup is complete."
-echo "  Selected Interpreter: ${PROJECT_ROOT}/.venv/bin/python"
-echo "  To activate in your shell, run:"
-echo "    source .venv/bin/activate"
+echo "  Setup complete."
+echo "  Run sandbox: PYTHONPATH=. .venv/bin/python scripts/run_e2e_webapp.py"
+echo "  Run tests:   .venv/bin/pytest"
 echo "======================================================================"
