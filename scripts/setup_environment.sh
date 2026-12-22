@@ -62,6 +62,8 @@ if [ -z "${PYTHON_BIN}" ]; then
 fi
 echo "  Using: ${PYTHON_BIN} ($("${PYTHON_BIN}" --version))"
 
+# Prefer `uv` (faster package installer) if already installed on PATH; never
+# download or install it automatically. Otherwise fall back to built-in venv + pip.
 USE_UV=0
 if command -v uv >/dev/null 2>&1; then
     USE_UV=1
